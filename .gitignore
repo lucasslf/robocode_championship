@@ -1,5 +1,11 @@
 /battle-service/.idea/
 /.idea/
 /battle-service/target/
-**/__pycache__
+**/__pycache__/
 /battle-service/mongo/
+__pycache__/
+*.pyc
+.DS_Store
+.env
+target/
+.idea/
