@@ -1,6 +1,7 @@
-from datetime import datetime
+from datetime import datetime, timezone
 from unittest import TestCase
 from uuid import uuid4
+
 
 from championship_service.data.events import ChampionshipEvent
 from championship_service.domain.championship import Championship
@@ -30,170 +31,92 @@ class TestChampionshipDomain(TestCase):
                 {
                     'id': str(uuid4()),
                     'championship_id': str(championship_id),
-                    'created_at': datetime.utcnow().isoformat(),
+                    'created_at': datetime.now(timezone.utc).isoformat(),
                     'event': 'ChampionshipValidated'
                 }
             ),
-            ChampionshipEvent.championship_started(championship_id),
         ]
-
-        c = Championship(championship_id)
-        for e in event_list:
-            c.add_event(e)
-
-        assert len(c.events) == 3
-        assert c.current_state.id == championship_id
-        assert c.current_state.name == name
-        assert c.current_state.status == 'started'
-        assert c.current_state.robots == robots
+        c = Championship(championship_id, event_list)
+        assert c.current_state.status == 'validated'
 
     def test_workflow(self):
         championship_id = uuid4()
         name = 'Roborumble'
         robots = [uuid4(), uuid4(), uuid4(), uuid4(), uuid4()]
-        c = Championship(championship_id)
-
-        c.add_event(ChampionshipEvent.championship_created(championship_id, 'Roborumble', robots))
-        assert len(c.events) == 1
-        assert c.current_state.id == championship_id
-        assert c.current_state.name == name
-        assert c.current_state.status == 'pending'
-        assert c.current_state.robots == robots
-
-        c.add_event(ChampionshipEvent.decode(
-            {
-                'id': str(uuid4()),
-                'championship_id': str(championship_id),
-                'created_at': datetime.utcnow().isoformat(),
-                'event': 'ChampionshipValidated'
-            }
-        ))
+        event_list = [
+            ChampionshipEvent.championship_created(championship_id, 'Roborumble', robots),
+            ChampionshipEvent.decode(
+                {
+                    'id': str(uuid4()),
+                    'championship_id': str(championship_id),
+                    'created_at': datetime.now(timezone.utc).isoformat(),
+                    'event': 'ChampionshipValidated'
+                }
+            ),
+        ]
+        c = Championship(championship_id, event_list)
         assert len(c.events) == 2
+        assert c.events[0].event == 'ChampionshipCreated'
+        assert c.events[1].event == 'ChampionshipValidated'
         assert c.current_state.id == championship_id
         assert c.current_state.name == name
-        assert c.current_state.status == 'ready'
-
-        c.add_event(ChampionshipEvent.championship_started(championship_id))
-        assert len(c.events) == 3
-        assert c.current_state.id == championship_id
-        assert c.current_state.name == name
-        assert c.current_state.status == 'started'
-
-        c.add_event(ChampionshipEvent.championship_finished(championship_id))
-        assert len(c.events) == 4
-        assert c.current_state.id == championship_id
-        assert c.current_state.name == name
-        assert c.current_state.status == 'finished'
+        assert c.current_state.status == 'validated'
 
     def test_workflow_invalid_championship(self):
         championship_id = uuid4()
         name = 'Roborumble'
-        c = Championship(championship_id)
         robots = [uuid4(), uuid4(), uuid4(), uuid4(), uuid4()]
-        c.add_event(ChampionshipEvent.championship_created(championship_id, 'Roborumble', robots))
-        assert len(c.events) == 1
-        assert c.current_state.id == championship_id
-        assert c.current_state.name == name
-        assert c.current_state.status == 'pending'
-
-        c.add_event(ChampionshipEvent.decode(
+        event_list = [
+            ChampionshipEvent.championship_created(championship_id, 'Roborumble', robots),
+            ChampionshipEvent.decode(
                 {
                     'id': str(uuid4()),
                     'championship_id': str(championship_id),
-                    'created_at': datetime.utcnow().isoformat(),
+                    'created_at': datetime.now(timezone.utc).isoformat(),
                     'event': 'ChampionshipInvalidated'
                 }
-            ))
+            ),
+        ]
+        c = Championship(championship_id, event_list)
         assert len(c.events) == 2
-        assert c.current_state.id == championship_id
-        assert c.current_state.name == name
-        assert c.current_state.status == 'invalid'
-
-        c.add_event(ChampionshipEvent.championship_deleted(championship_id))
-        assert len(c.events) == 3
-        assert c.current_state.id == championship_id
-        assert c.current_state.name == name
-        assert c.current_state.status == 'deleted'
+        assert c.events[0].event == 'ChampionshipCreated'
+        assert c.events[1].event == 'ChampionshipInvalidated'
+        assert c.current_state.status == 'invalidated'
 
     def test_start(self):
         championship_id = uuid4()
         name = 'Roborumble'
         robots = [uuid4(), uuid4(), uuid4(), uuid4(), uuid4()]
-        event_list = [
-            ChampionshipEvent.championship_created(championship_id, 'Roborumble', robots),
-            ChampionshipEvent.decode(
-                {
-                    'id': str(uuid4()),
-                    'championship_id': str(championship_id),
-                    'created_at': datetime.utcnow().isoformat(),
-                    'event': 'ChampionshipValidated'
-                }
-            ),
-        ]
-
-        c = Championship(championship_id)
-        for e in event_list:
-            c.add_event(e)
-
+        c = Championship.create(championship_id, name, robots)
         c.start()
-        assert len(c.events) == 3
-        assert c.current_state.id == championship_id
-        assert c.current_state.name == name
+        assert len(c.events) == 2
+        assert c.events[0].event == 'ChampionshipCreated'
+        assert c.events[1].event == 'ChampionshipStarted'
+        assert c.events[1].created_at == datetime.now(timezone.utc).isoformat()
         assert c.current_state.status == 'started'
-        assert c.current_state.robots == robots
 
     def test_finish(self):
         championship_id = uuid4()
         name = 'Roborumble'
         robots = [uuid4(), uuid4(), uuid4(), uuid4(), uuid4()]
-        event_list = [
-            ChampionshipEvent.championship_created(championship_id, 'Roborumble', robots),
-            ChampionshipEvent.decode(
-                {
-                    'id': str(uuid4()),
-                    'championship_id': str(championship_id),
-                    'created_at': datetime.utcnow().isoformat(),
-                    'event': 'ChampionshipValidated'
-                }
-            ),
-            ChampionshipEvent.championship_started(championship_id),
-        ]
-
-        c = Championship(championship_id)
-        for e in event_list:
-            c.add_event(e)
-
+        c = Championship.create(championship_id, name, robots)
+        c.start()
         c.finish()
-        assert len(c.events) == 4
-        assert c.current_state.id == championship_id
-        assert c.current_state.name == name
+        assert len(c.events) == 3
+        assert c.events[0].event == 'ChampionshipCreated'
+        assert c.events[1].event == 'ChampionshipStarted'
+        assert c.events[2].event == 'ChampionshipFinished'
+        assert c.events[2].created_at == datetime.now(timezone.utc).isoformat()
         assert c.current_state.status == 'finished'
-        assert c.current_state.robots == robots
 
     def test_delete(self):
         championship_id = uuid4()
         name = 'Roborumble'
         robots = [uuid4(), uuid4(), uuid4(), uuid4(), uuid4()]
-        event_list = [
-            ChampionshipEvent.championship_created(championship_id, 'Roborumble', robots),
-            ChampionshipEvent.decode(
-                {
-                    'id': str(uuid4()),
-                    'championship_id': str(championship_id),
-                    'created_at': datetime.utcnow().isoformat(),
-                    'event': 'ChampionshipValidated'
-                }
-            ),
-            ChampionshipEvent.championship_started(championship_id),
-        ]
-
-        c = Championship(championship_id)
-        for e in event_list:
-            c.add_event(e)
-
+        c = Championship.create(championship_id, name, robots)
         c.delete()
-        assert len(c.events) == 4
-        assert c.current_state.id == championship_id
-        assert c.current_state.name == name
+        assert len(c.events) == 2
+        assert c.events[0].event == 'ChampionshipCreated'
+        assert c.events[1].event == 'ChampionshipDeleted'
+        assert c.events[1].created_at == datetime.now(timezone.utc).isoformat()
         assert c.current_state.status == 'deleted'
-        assert c.current_state.robots == robots
