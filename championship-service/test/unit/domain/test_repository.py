@@ -9,7 +9,7 @@ from championship_service.infra.kafka import ChampionshipKafkaProducer, Champion
 
 
 class TestChampionshipRepository(TestCase):
-
+    
     def setUp(self) -> None:
         self.mock_kafka_consumer = MagicMock(spec=ChampionshipKafkaConsumer)
         self.mock_kafka_producer = MagicMock(spec=ChampionshipKafkaProducer)
