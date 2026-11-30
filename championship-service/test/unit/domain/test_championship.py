@@ -34,7 +34,7 @@ class TestChampionshipDomain(TestCase):
                     'event': 'ChampionshipValidated'
                 }
             ),
-            ChampionshipEvent.championship_started(championship_id),
+            ChampionshipEvent.championship_started(championship_id, robots),
         ]
 
         c = Championship(championship_id)
@@ -73,7 +73,7 @@ class TestChampionshipDomain(TestCase):
         assert c.current_state.name == name
         assert c.current_state.status == 'ready'
 
-        c.add_event(ChampionshipEvent.championship_started(championship_id))
+        c.add_event(ChampionshipEvent.championship_started(championship_id, robots))
         assert len(c.events) == 3
         assert c.current_state.id == championship_id
         assert c.current_state.name == name
@@ -156,7 +156,7 @@ class TestChampionshipDomain(TestCase):
                     'event': 'ChampionshipValidated'
                 }
             ),
-            ChampionshipEvent.championship_started(championship_id),
+            ChampionshipEvent.championship_started(championship_id, robots),
         ]
 
         c = Championship(championship_id)
@@ -184,7 +184,7 @@ class TestChampionshipDomain(TestCase):
                     'event': 'ChampionshipValidated'
                 }
             ),
-            ChampionshipEvent.championship_started(championship_id),
+            ChampionshipEvent.championship_started(championship_id, robots),
         ]
 
         c = Championship(championship_id)
