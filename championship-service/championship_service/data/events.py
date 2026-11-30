@@ -43,7 +43,7 @@ class BattleEvent:
             battle_result_robot_1=message[
                 'battle_result_robot_1'] if 'battle_result_robot_1' in message else None,
             battle_result_robot_2=message[
-                'battle_result_robot_1'] if 'battle_result_robot_2' in message else None,
+                'battle_result_robot_2'] if 'battle_result_robot_2' in message else None,
             created_at=datetime.fromisoformat(message['created_at']),
             event=message['event'],
         )
