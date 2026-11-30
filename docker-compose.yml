@@ -2,33 +2,35 @@
 # Docker compose for local development
 # version: 2021.01.15
 
+
 # by default docker-compose assumes it is in your parent directory of your projects
 # by default docker-compose assumes you have all the projects repositories locally.
 # Please make sure to create .env from env.example before starting docker-compose
 
 
-version: "3.9"
-
 services:
-    zookeeper:
-        container_name: robot-championship-zookeeper
-        image: wurstmeister/zookeeper
-        ports:
-            - "2181:2181"
-
     kafka:
         container_name: robot-championship-kafka
-        image: wurstmeister/kafka
+        image: apache/kafka:4.0.0
         ports:
             - "9092:9092"
         environment:
-            KAFKA_ADVERTISED_HOST_NAME: robot-championship-kafka
-            KAFKA_ZOOKEEPER_CONNECT: robot-championship-zookeeper:2181
-        volumes:
-            - /var/run/docker.sock:/var/run/docker.sock
+            KAFKA_NODE_ID: 1
+            KAFKA_PROCESS_ROLES: broker,controller
+            KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:29093
+            KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:29093
+            KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://robot-championship-kafka:9092
+            KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+            KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+            KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+            KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+            KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+            KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+            CLUSTER_ID: 5f3e8a1b-2c4d-4e6f-9a0b-1c2d3e4f5a6b
+
 
     database:
-        image: mysql:5.7
+        image: mysql:8.4
         container_name: robot-service-db
         restart: always
         ports:
@@ -42,13 +44,15 @@ services:
             - ./robot-service/db/entrypoint:/docker-entrypoint-initdb.d
             - ./robot-service/db/data:/var/lib/mysql
 
+
     battle-service-mongo:
         container_name: battle-service-mongo
-        image: mongo
+        image: mongo:8
         ports:
             - "27017:27017"
         volumes:
             - ./battle-service/mongo/data:/data/db
+
 
     robot-service:
         image: lucasslf/robot-service:latest
@@ -64,8 +68,8 @@ services:
             - "8080:8080"
         depends_on:
             - database
-            - zookeeper
             - kafka
+
 
     championship-service:
         image: lucasslf/championship-service:latest
@@ -80,11 +84,12 @@ services:
         ports:
             - "8081:8081"
         depends_on:
-            - zookeeper
             - kafka
+
 
     battle-service:
         image: lucasslf/battle-service:latest
+
 
         volumes:
             - ./battle-service/robots/:/robots
@@ -94,6 +99,5 @@ services:
             dockerfile: Dockerfile
         container_name: battle-service
         depends_on:
-            - zookeeper
             - kafka
             - battle-service-mongo
