@@ -30,6 +30,16 @@ ROBOT_B_ID=$($CURL -F "name=SmokeBotB" -F "file=@smoke-test/smoke.SmokeBotB_1.0.
 echo "robot A: $ROBOT_A_ID"
 echo "robot B: $ROBOT_B_ID"
 
+echo "== waiting for championship-service =="
+# Any HTTP response (even a 404 for a bogus id) proves the service is up;
+# curl without -f exits 0 on any response, non-zero on connection failure.
+for _ in $(seq 1 60); do
+  if curl -s --max-time 5 -o /dev/null "$CHAMP_URL/championship/00000000-0000-0000-0000-000000000000"; then break; fi
+  sleep 2
+done
+curl -s --max-time 5 -o /dev/null "$CHAMP_URL/championship/00000000-0000-0000-0000-000000000000" || { echo "championship-service never became ready"; exit 1; }
+echo "championship-service is up"
+
 echo "== creating championship =="
 CHAMP_ID=$($CURL -X POST -H 'Content-Type: application/json' \
   -d "{\"name\":\"smoke\",\"robots\":[\"$ROBOT_A_ID\",\"$ROBOT_B_ID\"]}" \
