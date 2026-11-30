@@ -13,7 +13,9 @@ first `_`, so `smoke.SmokeBotA_1.0.jar` becomes `smoke.SmokeBotA`.
 Run the smoke test locally with Docker:
 
 ```sh
-cd battle-service && sh ./mvnw -q -B package -DskipTests && cd ..
+cd battle-service && mvn -q -B package -DskipTests && cd ..
+# (the repo's mvnw is broken — its .mvn/wrapper/ files were never committed —
+# so use a system Maven install instead)
 # build the robot jars (needs a JDK on PATH)
 mkdir -p smoke-test/build
 javac -cp battle-service/lib/robocode.jar -d smoke-test/build smoke-test/SmokeBotA.java smoke-test/SmokeBotB.java
