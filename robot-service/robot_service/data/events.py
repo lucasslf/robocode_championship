@@ -36,8 +36,7 @@ class ChampionshipEvent:
     event: str
 
     @classmethod
-    def championship_invalidated(cls, championship_id):
-
+    def championship_invalidated(cls, championship_id: UUID):
         return cls(
             id=uuid4(),
             championship_id=championship_id,
@@ -46,8 +45,7 @@ class ChampionshipEvent:
         )
 
     @classmethod
-    def championship_validated(cls, championship_id):
-
+    def championship_validated(cls, championship_id: UUID):
         return cls(
             id=uuid4(),
             championship_id=championship_id,
