@@ -65,13 +65,26 @@ jobs:
           docker compose ps
           docker compose logs --no-color > compose-logs.txt || true
           tail -n 200 compose-logs.txt || true
+          # Per-service logs too: the combined log is dominated by Kafka,
+          # which hides a crashing service's traceback in the tail.
+          docker compose logs --no-color championship-service > championship-service-logs.txt || true
+          docker compose logs --no-color robot-service > robot-service-logs.txt || true
+          docker compose logs --no-color battle-service > battle-service-logs.txt || true
+          echo "--- championship-service (last 100 lines) ---"
+          tail -n 100 championship-service-logs.txt || true
+          echo "--- robot-service (last 100 lines) ---"
+          tail -n 100 robot-service-logs.txt || true
 
       - name: Upload compose logs on failure
         if: failure() || cancelled()
         uses: actions/upload-artifact@v4
         with:
           name: compose-logs
-          path: compose-logs.txt
+          path: |
+            compose-logs.txt
+            championship-service-logs.txt
+            robot-service-logs.txt
+            battle-service-logs.txt
 
       - name: Stop the stack
         if: always()
