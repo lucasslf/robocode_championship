@@ -22,6 +22,7 @@ logger = logging.getLogger(__name__)
 )
 def root():
     data = request.get_json()
+   
     try:
         _validate_new_data(data)
         robots = list(map(UUID, data['robots']))
@@ -37,7 +38,7 @@ def root():
         repo.save(c)
         return json_response(c.current_state)
     except Exception as e:
-        logger.error(e)
+        logger.error(str(e))
         raise HTTPException(
             description=str(e),
             response=Response(
@@ -57,10 +58,20 @@ def start_championship(championship_id):
         championship_event_one_time_consumer_factory(),
         championship_message_sender,
     )
-    championship = repo.get_by_id(championship_id)
-    championship.start()
-    repo.save(championship)
-    return json_response(championship.current_state)
+    championship = repo.get(championship_id)
+    try:
+        championship.start()
+        repo.save(championship)
+        return json_response(championship.current_state)
+    except Exception as e:
+        logger.error(str(e))
+        raise HTTPException(
+            description=str(e),
+            response=Response(
+                status=400,
+                response=str(e),
+            )
+        )
 
 
 @bp.route(
@@ -68,19 +79,14 @@ def start_championship(championship_id):
     methods=['GET', 'DELETE']
 )
 def championship_by_id(championship_id):
+    repo = ChampionshipEventRepository(
+        championship_event_one_time_consumer_factory(),
+        championship_message_sender,
+    )
+    championship = repo.get(championship_id)
     if request.method == 'GET':
-        repo = ChampionshipEventRepository(
-            championship_event_one_time_consumer_factory(),
-            championship_message_sender,
-        )
-        championship = repo.get_by_id(championship_id)
         return json_response(championship.current_state)
     if request.method == 'DELETE':
-        repo = ChampionshipEventRepository(
-            championship_event_one_time_consumer_factory(),
-            championship_message_sender,
-        )
-        championship = repo.get_by_id(championship_id)
         championship.delete()
         repo.save(championship)
 
