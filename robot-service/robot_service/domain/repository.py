@@ -35,6 +35,9 @@ class Repository:
     def delete(cls, robot_id):
         robot = db.session.get(Robot, robot_id)
         if robot:
-            db.session.delete(robot)
-            db.session.commit()
-        return None
+            try:
+                db.session.delete(robot)
+                db.session.commit()
+            except Exception as err:
+                db.session.rollback()
+                raise err
