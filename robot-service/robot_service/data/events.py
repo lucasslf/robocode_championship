@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from uuid import uuid4, UUID
 
 from robot_service.domain.robot import RobotDomain
@@ -23,7 +23,7 @@ class RobotEvent:
             robot_id=robot_data['id'],
             robot_name=robot_data['name'],
             robot_url=robot_data['url'],
-            created_at=datetime.utcnow(),
+            created_at=datetime.now(timezone.utc),
             event='RobotCreated',
         )
 
@@ -41,7 +41,7 @@ class ChampionshipEvent:
         return cls(
             id=uuid4(),
             championship_id=championship_id,
-            created_at=datetime.utcnow(),
+            created_at=datetime.now(timezone.utc),
             event='ChampionshipInvalidated',
         )
 
@@ -51,6 +51,6 @@ class ChampionshipEvent:
         return cls(
             id=uuid4(),
             championship_id=championship_id,
-            created_at=datetime.utcnow(),
+            created_at=datetime.now(timezone.utc),
             event='ChampionshipValidated',
         )

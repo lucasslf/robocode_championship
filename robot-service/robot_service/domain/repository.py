@@ -8,14 +8,15 @@ class Repository:
 
     @classmethod
     def get(cls, robot_id=None):
-        query = Robot.query
         if robot_id:
             if not isinstance(robot_id, list):
-                return RobotDomain(query.get(robot_id))
-            else:
-                query = query.filter(Robot.id.in_(robot_id))
-
-        return [RobotDomain(r) for r in query.all()]
+                return RobotDomain(db.session.get(Robot, robot_id))
+            robots = db.session.execute(
+                db.select(Robot).where(Robot.id.in_(robot_id))
+            ).scalars().all()
+            return [RobotDomain(robot) for robot in robots]
+        robots = db.session.execute(db.select(Robot)).scalars().all()
+        return [RobotDomain(robot) for robot in robots]
 
     @classmethod
     def save(cls, domain: RobotDomain):
@@ -32,7 +33,7 @@ class Repository:
 
     @classmethod
     def delete(cls, robot_id):
-        robot = Robot.query.get(robot_id)
+        robot = db.session.get(Robot, robot_id)
         if robot:
             try:
                 db.session.delete(robot)

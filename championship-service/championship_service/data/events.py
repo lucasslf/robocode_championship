@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timezone
 from dataclasses import dataclass
 from logging import getLogger
 from typing import Optional
@@ -28,7 +28,7 @@ class BattleEvent:
             robot_2=robot_2,
             battle_result_robot_1=None,
             battle_result_robot_2=None,
-            created_at=datetime.utcnow(),
+            created_at=datetime.now(timezone.utc),
             event='BattleCreated',
         )
 
@@ -43,7 +43,7 @@ class BattleEvent:
             battle_result_robot_1=message[
                 'battle_result_robot_1'] if 'battle_result_robot_1' in message else None,
             battle_result_robot_2=message[
-                'battle_result_robot_1'] if 'battle_result_robot_2' in message else None,
+                'battle_result_robot_2'] if 'battle_result_robot_2' in message else None,
             created_at=datetime.fromisoformat(message['created_at']),
             event=message['event'],
         )
@@ -66,7 +66,7 @@ class ChampionshipEvent:
             championship_id=championship_id,
             championship_name=championship_name,
             robots=robots,
-            created_at=datetime.utcnow(),
+            created_at=datetime.now(timezone.utc),
             event='ChampionshipCreated',
         )
 
@@ -78,7 +78,7 @@ class ChampionshipEvent:
             championship_id=championship_id,
             championship_name=None,
             robots=robots,
-            created_at=datetime.utcnow(),
+            created_at=datetime.now(timezone.utc),
             event='ChampionshipStarted',
         )
 
@@ -90,7 +90,7 @@ class ChampionshipEvent:
             championship_id=championship_id,
             championship_name=None,
             robots=None,
-            created_at=datetime.utcnow(),
+            created_at=datetime.now(timezone.utc),
             event='ChampionshipFinished',
         )
 
@@ -102,7 +102,7 @@ class ChampionshipEvent:
             championship_id=championship_id,
             championship_name=None,
             robots=None,
-            created_at=datetime.utcnow(),
+            created_at=datetime.now(timezone.utc),
             event='ChampionshipDeleted',
         )
 

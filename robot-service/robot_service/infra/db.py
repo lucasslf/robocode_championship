@@ -16,14 +16,7 @@ class UUID(TypeDecorator):
 
     impl = VARBINARY(16)
 
-    def result_processor(self, dialect, coltype):
-        return lambda value: self.process_result_value(value, dialect)
-
-    def bind_processor(self, dialect):
-        """ Simple override to avoid pre-processing before
-        process_bind_param. This is for when the Python type can't
-        be easily coerced into the `impl` type."""
-        return lambda value: self.process_bind_param(value, dialect)
+    cache_ok = True
 
     def process_bind_param(self, value, dialect):
         """ Emit the param in hex notation. """

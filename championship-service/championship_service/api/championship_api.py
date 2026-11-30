@@ -110,5 +110,5 @@ def _validate_new_data(data):
 def json_response(data):
     return current_app.response_class(
         serializer.dumps(data) + "\n",
-        mimetype=current_app.config["JSONIFY_MIMETYPE"],
+        mimetype=current_app.json.mimetype,
     )
