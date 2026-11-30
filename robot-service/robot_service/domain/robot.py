@@ -1,6 +1,5 @@
 from uuid import uuid4
 
-
 from robot_service.infra.db import db, UUID
 from robot_service.infra.upload import robot_file_url, save_robot_file
 
