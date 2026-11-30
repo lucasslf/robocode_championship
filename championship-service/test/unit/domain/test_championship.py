@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timezone
 from unittest import TestCase
 from uuid import uuid4
 
@@ -30,7 +30,7 @@ class TestChampionshipDomain(TestCase):
                 {
                     'id': str(uuid4()),
                     'championship_id': str(championship_id),
-                    'created_at': datetime.utcnow().isoformat(),
+                    'created_at': datetime.now(timezone.utc).isoformat(),
                     'event': 'ChampionshipValidated'
                 }
             ),
@@ -64,7 +64,7 @@ class TestChampionshipDomain(TestCase):
             {
                 'id': str(uuid4()),
                 'championship_id': str(championship_id),
-                'created_at': datetime.utcnow().isoformat(),
+                'created_at': datetime.now(timezone.utc).isoformat(),
                 'event': 'ChampionshipValidated'
             }
         ))
@@ -97,13 +97,13 @@ class TestChampionshipDomain(TestCase):
         assert c.current_state.status == 'pending'
 
         c.add_event(ChampionshipEvent.decode(
-                {
-                    'id': str(uuid4()),
-                    'championship_id': str(championship_id),
-                    'created_at': datetime.utcnow().isoformat(),
-                    'event': 'ChampionshipInvalidated'
-                }
-            ))
+            {
+                'id': str(uuid4()),
+                'championship_id': str(championship_id),
+                'created_at': datetime.now(timezone.utc).isoformat(),
+                'event': 'ChampionshipInvalidated'
+            }
+        ))
         assert len(c.events) == 2
         assert c.current_state.id == championship_id
         assert c.current_state.name == name
@@ -125,7 +125,7 @@ class TestChampionshipDomain(TestCase):
                 {
                     'id': str(uuid4()),
                     'championship_id': str(championship_id),
-                    'created_at': datetime.utcnow().isoformat(),
+                    'created_at': datetime.now(timezone.utc).isoformat(),
                     'event': 'ChampionshipValidated'
                 }
             ),
@@ -152,7 +152,7 @@ class TestChampionshipDomain(TestCase):
                 {
                     'id': str(uuid4()),
                     'championship_id': str(championship_id),
-                    'created_at': datetime.utcnow().isoformat(),
+                    'created_at': datetime.now(timezone.utc).isoformat(),
                     'event': 'ChampionshipValidated'
                 }
             ),
@@ -180,7 +180,7 @@ class TestChampionshipDomain(TestCase):
                 {
                     'id': str(uuid4()),
                     'championship_id': str(championship_id),
-                    'created_at': datetime.utcnow().isoformat(),
+                    'created_at': datetime.now(timezone.utc).isoformat(),
                     'event': 'ChampionshipValidated'
                 }
             ),

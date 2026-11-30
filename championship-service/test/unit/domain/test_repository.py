@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timezone
 from unittest import TestCase
 from unittest.mock import MagicMock
 from uuid import uuid4
@@ -24,7 +24,7 @@ class TestChampionshipRepository(TestCase):
                 'championship_id': str(championship_id),
                 'championship_name': name,
                 'robots': [str(r) for r in robots],
-                'created_at': datetime.utcnow().isoformat(),
+                'created_at': datetime.now(timezone.utc).isoformat(),
                 'event': 'ChampionshipCreated'
             },
         ]
@@ -50,13 +50,13 @@ class TestChampionshipRepository(TestCase):
                 'championship_id': str(championship_id),
                 'championship_name': name,
                 'robots': [str(r) for r in robots],
-                'created_at': datetime.utcnow().isoformat(),
+                'created_at': datetime.now(timezone.utc).isoformat(),
                 'event': 'ChampionshipCreated'
             },
             {
                 'id': str(uuid4()),
                 'championship_id': str(championship_id),
-                'created_at': datetime.utcnow().isoformat(),
+                'created_at': datetime.now(timezone.utc).isoformat(),
                 'event': 'ChampionshipValidated'
             },
         ]
@@ -82,13 +82,13 @@ class TestChampionshipRepository(TestCase):
                 'championship_id': str(championship_id),
                 'championship_name': name,
                 'robots': [str(r) for r in robots],
-                'created_at': datetime.utcnow().isoformat(),
+                'created_at': datetime.now(timezone.utc).isoformat(),
                 'event': 'ChampionshipCreated'
             },
             {
                 'id': str(uuid4()),
                 'championship_id': str(championship_id),
-                'created_at': datetime.utcnow().isoformat(),
+                'created_at': datetime.now(timezone.utc).isoformat(),
                 'event': 'ChampionshipInvalidated'
             },
         ]
@@ -114,19 +114,19 @@ class TestChampionshipRepository(TestCase):
                 'championship_id': str(championship_id),
                 'championship_name': name,
                 'robots': [str(r) for r in robots],
-                'created_at': datetime.utcnow().isoformat(),
+                'created_at': datetime.now(timezone.utc).isoformat(),
                 'event': 'ChampionshipCreated'
             },
             {
                 'id': str(uuid4()),
                 'championship_id': str(championship_id),
-                'created_at': datetime.utcnow().isoformat(),
+                'created_at': datetime.now(timezone.utc).isoformat(),
                 'event': 'ChampionshipInvalidated'
             },
             {
                 'id': str(uuid4()),
                 'championship_id': str(championship_id),
-                'created_at': datetime.utcnow().isoformat(),
+                'created_at': datetime.now(timezone.utc).isoformat(),
                 'event': 'ChampionshipDeleted'
             },
         ]
@@ -152,19 +152,19 @@ class TestChampionshipRepository(TestCase):
                 'championship_id': str(championship_id),
                 'championship_name': name,
                 'robots': [str(r) for r in robots],
-                'created_at': datetime.utcnow().isoformat(),
+                'created_at': datetime.now(timezone.utc).isoformat(),
                 'event': 'ChampionshipCreated'
             },
             {
                 'id': str(uuid4()),
                 'championship_id': str(championship_id),
-                'created_at': datetime.utcnow().isoformat(),
+                'created_at': datetime.now(timezone.utc).isoformat(),
                 'event': 'ChampionshipValidated'
             },
             {
                 'id': str(uuid4()),
                 'championship_id': str(championship_id),
-                'created_at': datetime.utcnow().isoformat(),
+                'created_at': datetime.now(timezone.utc).isoformat(),
                 'event': 'ChampionshipStarted'
             },
         ]
@@ -190,25 +190,25 @@ class TestChampionshipRepository(TestCase):
                 'championship_id': str(championship_id),
                 'championship_name': name,
                 'robots': [str(r) for r in robots],
-                'created_at': datetime.utcnow().isoformat(),
+                'created_at': datetime.now(timezone.utc).isoformat(),
                 'event': 'ChampionshipCreated'
             },
             {
                 'id': str(uuid4()),
                 'championship_id': str(championship_id),
-                'created_at': datetime.utcnow().isoformat(),
+                'created_at': datetime.now(timezone.utc).isoformat(),
                 'event': 'ChampionshipValidated'
             },
             {
                 'id': str(uuid4()),
                 'championship_id': str(championship_id),
-                'created_at': datetime.utcnow().isoformat(),
+                'created_at': datetime.now(timezone.utc).isoformat(),
                 'event': 'ChampionshipStarted'
             },
             {
                 'id': str(uuid4()),
                 'championship_id': str(championship_id),
-                'created_at': datetime.utcnow().isoformat(),
+                'created_at': datetime.now(timezone.utc).isoformat(),
                 'event': 'ChampionshipFinished'
             },
         ]
@@ -235,13 +235,13 @@ class TestChampionshipRepository(TestCase):
                 'championship_id': str(championship_id),
                 'championship_name': name,
                 'robots': [str(r) for r in robots],
-                'created_at': datetime.utcnow().isoformat(),
+                'created_at': datetime.now(timezone.utc).isoformat(),
                 'event': 'ChampionshipCreated'
             },
             {
                 'id': str(uuid4()),
                 'championship_id': str(championship_id),
-                'created_at': datetime.utcnow().isoformat(),
+                'created_at': datetime.now(timezone.utc).isoformat(),
                 'event': 'ChampionshipValidated'
             },
         ]

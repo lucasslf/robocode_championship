@@ -1,5 +1,5 @@
 # pull official base image
-FROM python:3.8-slim
+FROM python:3.13-slim
 
 # Add gcc for python libraries and add media-types to support extra mime-types in python
 RUN apt-get update \

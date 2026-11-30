@@ -1,7 +1,24 @@
-from ext.flask_uploads import UploadSet, configure_uploads
+import os
 
-robot_files = UploadSet('robots', ('jar',))
+from flask import current_app
+from werkzeug.utils import secure_filename
+
+ALLOWED_EXTENSIONS = {'jar'}
 
 
-def init_upload(app):
-    configure_uploads(app, (robot_files,))
+def _upload_dest():
+    return current_app.config.get('UPLOADED_ROBOTS_DEST', '/var/files/')
+
+
+def save_robot_file(file):
+    filename = secure_filename(file.filename)
+    if '.' not in filename or filename.rsplit('.', 1)[1].lower() not in ALLOWED_EXTENSIONS:
+        raise ValueError('Only jar files are allowed')
+    dest = _upload_dest()
+    os.makedirs(dest, exist_ok=True)
+    file.save(os.path.join(dest, filename))
+    return filename
+
+
+def robot_file_url(file_name):
+    return f'/_uploads/robots/{file_name}'
