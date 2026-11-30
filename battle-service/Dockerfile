@@ -1,8 +1,17 @@
-# openjdk:11 no longer exists on Docker Hub; eclipse-temurin:11-jre is the
-# same Java 11 runtime. Phase 3 moves this to Java 21.
-FROM eclipse-temurin:11-jre
+# syntax=docker/dockerfile:1
+
+# Build stage: compile and package battle-service with Maven on JDK 21.
+# (The repo's mvnw wrapper is broken — it was committed without its .mvn
+# files — so the build uses the Maven from the base image instead.)
+FROM maven:3.9-eclipse-temurin-21 AS build
+WORKDIR /build
+COPY pom.xml ./
+COPY src ./src
+RUN mvn -q package -DskipTests
+
+# Runtime stage: JRE 21 only, no build tools.
+FROM eclipse-temurin:21-jre
 VOLUME /tmp
-ARG JAR_FILE=target/battle-service-0.0.1.jar
-COPY ${JAR_FILE} app.jar
+COPY --from=build /build/target/battle-service-0.0.1.jar app.jar
 ENTRYPOINT ["java","-Djava.security.egd=file:/dev/./urandom","-jar","/app.jar"]
 EXPOSE 8081
