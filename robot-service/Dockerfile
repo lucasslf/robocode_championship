@@ -1,10 +1,10 @@
 # pull official base image
 FROM python:3.13-slim
 
-# Add gcc for python libraries and add mime-support to support extra mime-types in python
+# Add gcc for python libraries and add media-types to support extra mime-types in python
 RUN apt-get update \
  && apt-get install gcc -y \
- && apt-get install mime-support -y \
+ && apt-get install media-types -y \
  && apt-get clean
 
 RUN mkdir /var/files

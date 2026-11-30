@@ -1,0 +1,91 @@
+name: Smoke test
+
+# Runs the full stack from docker-compose and exercises the baseline flow:
+# upload two robots, create a championship, start it, and wait for a battle
+# result. Runs on every PR and on pushes to master. Public repos get
+# standard GitHub-hosted runners free, so this costs nothing.
+on:
+  pull_request:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+jobs:
+  smoke-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 11 (battle-service still targets Java 11)
+        uses: actions/setup-java@v4
+        with:
+          java-version: "11"
+          distribution: temurin
+
+      - name: Build battle-service jar (needed by its Dockerfile)
+        # The repo's mvnw is broken: it was committed without its
+        # .mvn/wrapper/ files, so the wrapper cannot start. Use the
+        # system Maven preinstalled on the GitHub runner instead.
+        run: cd battle-service && mvn -q -B package -DskipTests
+
+      - name: Build smoke robot jars
+        run: |
+          mkdir -p smoke-test/build
+          javac -cp battle-service/lib/robocode.jar -d smoke-test/build smoke-test/SmokeBotA.java smoke-test/SmokeBotB.java
+          # Robocode only recognises a robot jar that contains its
+          # .properties file alongside the class; a jar with the class
+          # alone is rejected as "invalid robot or team".
+          cp smoke-test/SmokeBotA.properties smoke-test/build/smoke/
+          cp smoke-test/SmokeBotB.properties smoke-test/build/smoke/
+          (cd smoke-test/build && jar cf ../smoke.SmokeBotA_1.0.jar smoke/SmokeBotA.class smoke/SmokeBotA.properties)
+          (cd smoke-test/build && jar cf ../smoke.SmokeBotB_1.0.jar smoke/SmokeBotB.class smoke/SmokeBotB.properties)
+          ls -l smoke-test/*.jar
+
+      - name: Create .env for compose
+        run: |
+          # robot-service hardcodes its DB credentials in
+          # robot-service/robot_service/infra/db.py, so the compose .env must
+          # match them until that is moved to environment variables. Read the
+          # password out of db.py instead of duplicating it here.
+          DB_PASSWORD=$(python3 -c "import re; print(re.search(r'mysql\+pymysql://[^:]+:([^@]+)@', open('robot-service/robot_service/infra/db.py').read()).group(1))")
+          printf 'MYSQL_ROOT_PASSWORD=%s\nMYSQL_DATABASE=robot-service\nMYSQL_USER=robot-service\nMYSQL_PASSWORD=%s\n' "$DB_PASSWORD" "$DB_PASSWORD" > .env
+
+      - name: Start the stack
+        run: docker compose up -d --build
+
+      - name: Run smoke test
+        run: bash scripts/smoke-test.sh
+
+      - name: Dump compose logs on failure
+        # cancelled() too: a timeout cancels the job without failure(),
+        # and that is exactly when the logs are most needed.
+        if: failure() || cancelled()
+        run: |
+          docker compose ps
+          docker compose logs --no-color > compose-logs.txt || true
+          tail -n 200 compose-logs.txt || true
+          # Per-service logs too: the combined log is dominated by Kafka,
+          # which hides a crashing service's traceback in the tail.
+          docker compose logs --no-color championship-service > championship-service-logs.txt || true
+          docker compose logs --no-color robot-service > robot-service-logs.txt || true
+          docker compose logs --no-color battle-service > battle-service-logs.txt || true
+          echo "--- championship-service (last 100 lines) ---"
+          tail -n 100 championship-service-logs.txt || true
+          echo "--- robot-service (last 100 lines) ---"
+          tail -n 100 robot-service-logs.txt || true
+
+      - name: Upload compose logs on failure
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@v4
+        with:
+          name: compose-logs
+          path: |
+            compose-logs.txt
+            championship-service-logs.txt
+            robot-service-logs.txt
+            battle-service-logs.txt
+
+      - name: Stop the stack
+        if: always()
+        run: docker compose down -v || true
