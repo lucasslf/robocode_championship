@@ -9,6 +9,8 @@
 # for a BattleResult in the battle-service logs.
 set -euo pipefail
 
+CURL="curl -fsS --max-time 10"
+
 ROBOT_URL="${ROBOT_URL:-http://localhost:8080}"
 CHAMP_URL="${CHAMP_URL:-http://localhost:8081}"
 
@@ -16,20 +18,20 @@ json_field() { python3 -c "import sys,json; print(json.load(sys.stdin)$1)"; }
 
 echo "== waiting for robot-service =="
 for _ in $(seq 1 60); do
-  if curl -fsS "$ROBOT_URL/robots/" >/dev/null 2>&1; then break; fi
+  if $CURL "$ROBOT_URL/robots/" >/dev/null 2>&1; then break; fi
   sleep 2
 done
-curl -fsS "$ROBOT_URL/robots/" >/dev/null || { echo "robot-service never became ready"; exit 1; }
+$CURL "$ROBOT_URL/robots/" >/dev/null || { echo "robot-service never became ready"; exit 1; }
 echo "robot-service is up"
 
 echo "== uploading smoke robots =="
-ROBOT_A_ID=$(curl -fsS -F "name=SmokeBotA" -F "file=@smoke-test/smoke.SmokeBotA_1.0.jar" "$ROBOT_URL/robots/" | json_field "['id']")
-ROBOT_B_ID=$(curl -fsS -F "name=SmokeBotB" -F "file=@smoke-test/smoke.SmokeBotB_1.0.jar" "$ROBOT_URL/robots/" | json_field "['id']")
+ROBOT_A_ID=$($CURL -F "name=SmokeBotA" -F "file=@smoke-test/smoke.SmokeBotA_1.0.jar" "$ROBOT_URL/robots/" | json_field "['id']")
+ROBOT_B_ID=$($CURL -F "name=SmokeBotB" -F "file=@smoke-test/smoke.SmokeBotB_1.0.jar" "$ROBOT_URL/robots/" | json_field "['id']")
 echo "robot A: $ROBOT_A_ID"
 echo "robot B: $ROBOT_B_ID"
 
 echo "== creating championship =="
-CHAMP_ID=$(curl -fsS -X POST -H 'Content-Type: application/json' \
+CHAMP_ID=$($CURL -X POST -H 'Content-Type: application/json' \
   -d "{\"name\":\"smoke\",\"robots\":[\"$ROBOT_A_ID\",\"$ROBOT_B_ID\"]}" \
   "$CHAMP_URL/championship/" | json_field "['id']")
 echo "championship: $CHAMP_ID"
@@ -37,7 +39,7 @@ echo "championship: $CHAMP_ID"
 echo "== waiting for championship to become ready =="
 STATUS=""
 for _ in $(seq 1 60); do
-  STATUS=$(curl -fsS "$CHAMP_URL/championship/$CHAMP_ID" | json_field "['status']")
+  STATUS=$($CURL "$CHAMP_URL/championship/$CHAMP_ID" | json_field "['status']")
   echo "status: $STATUS"
   [ "$STATUS" = "ready" ] && break
   [ "$STATUS" = "invalid" ] && { echo "championship was invalidated"; exit 1; }
@@ -46,8 +48,8 @@ done
 [ "$STATUS" = "ready" ] || { echo "championship never became ready (last status: $STATUS)"; exit 1; }
 
 echo "== starting championship =="
-curl -fsS -X POST "$CHAMP_URL/championship/$CHAMP_ID/start" >/dev/null
-STATUS=$(curl -fsS "$CHAMP_URL/championship/$CHAMP_ID" | json_field "['status']")
+$CURL -X POST "$CHAMP_URL/championship/$CHAMP_ID/start" >/dev/null
+STATUS=$($CURL "$CHAMP_URL/championship/$CHAMP_ID" | json_field "['status']")
 echo "status after start: $STATUS"
 [ "$STATUS" = "started" ] || { echo "championship did not start (status: $STATUS)"; exit 1; }
 
