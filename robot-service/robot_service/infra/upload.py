@@ -21,4 +21,7 @@ def save_robot_file(file):
 
 
 def robot_file_url(file_name):
-    return f'/_uploads/robots/{file_name}'
+    # Absolute URL: battle-service downloads the jar over HTTP with
+    # `new URL(...)`, which needs a scheme and host, and it rewrites
+    # "localhost" to "robot-service" for in-network fetching.
+    return f'http://localhost:8080/_uploads/robots/{file_name}'
