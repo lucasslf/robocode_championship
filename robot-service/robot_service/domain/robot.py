@@ -1,7 +1,8 @@
 from uuid import uuid4
 
+
 from robot_service.infra.db import db, UUID
-from robot_service.infra.upload import robot_files
+from robot_service.infra.upload import robot_file_url, save_robot_file
 
 
 class Robot(db.Model):
@@ -29,7 +30,7 @@ class RobotDomain:
         return self._robot
 
     def add_file(self, file):
-        file_name = robot_files.save(file)
+        file_name = save_robot_file(file)
         self._robot.file_name = file_name
 
     def serialize(self):
@@ -39,5 +40,5 @@ class RobotDomain:
             'id': self._robot.id,
             'name': self._robot.name,
             'file_name': self._robot.file_name,
-            'url': robot_files.url(self._robot.file_name)
+            'url': robot_file_url(self._robot.file_name)
         }
