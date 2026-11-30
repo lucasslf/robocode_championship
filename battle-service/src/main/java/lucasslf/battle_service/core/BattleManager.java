@@ -39,7 +39,14 @@ public class BattleManager {
         try {
             Runtime rt = Runtime.getRuntime();
             String[] commands = {
-                    "java", "-cp", "robocode_libs/*", "StandAloneRobocodeBattleRunner", battle.getId().toString(), robotMap.get(battle.getRobot1()).getRobocodeName(), robotMap.get(battle.getRobot2()).getRobocodeName()
+                    // Robocode 1.9.3.9 needs two flags to run on Java 21:
+                    // -Djava.security.manager=allow so it may install its
+                    // security manager (setting one throws by default since
+                    // Java 17), and --add-opens for the jar-protocol package
+                    // its URLJarCollector reflectively accesses.
+                    "java", "-Djava.security.manager=allow",
+                    "--add-opens", "java.base/sun.net.www.protocol.jar=ALL-UNNAMED",
+                    "-cp", "robocode_libs/*", "StandAloneRobocodeBattleRunner", battle.getId().toString(), robotMap.get(battle.getRobot1()).getRobocodeName(), robotMap.get(battle.getRobot2()).getRobocodeName()
             };
             System.out.println("Command: "+ Arrays.stream(commands).reduce("", (command, element) -> command+" "+element));
             System.out.println("Starting");
