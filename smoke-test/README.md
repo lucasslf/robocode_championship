@@ -19,8 +19,12 @@ cd battle-service && mvn -q -B package -DskipTests && cd ..
 # build the robot jars (needs a JDK on PATH)
 mkdir -p smoke-test/build
 javac -cp battle-service/lib/robocode.jar -d smoke-test/build smoke-test/SmokeBotA.java smoke-test/SmokeBotB.java
-(cd smoke-test/build && jar cf ../smoke.SmokeBotA_1.0.jar smoke/SmokeBotA.class)
-(cd smoke-test/build && jar cf ../smoke.SmokeBotB_1.0.jar smoke/SmokeBotB.class)
+cp smoke-test/SmokeBotA.properties smoke-test/build/smoke/
+cp smoke-test/SmokeBotB.properties smoke-test/build/smoke/
+(cd smoke-test/build && jar cf ../smoke.SmokeBotA_1.0.jar smoke/SmokeBotA.class smoke/SmokeBotA.properties)
+(cd smoke-test/build && jar cf ../smoke.SmokeBotB_1.0.jar smoke/SmokeBotB.class smoke/SmokeBotB.properties)
+# Each jar must contain its .properties file next to the class, or Robocode
+# rejects the robot as invalid.
 # .env must match the DB credentials hardcoded in
 # robot-service/robot_service/infra/db.py (see the CI workflow for how)
 docker compose up -d --build
