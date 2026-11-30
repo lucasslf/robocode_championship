@@ -35,9 +35,16 @@ class TestChampionshipDomain(TestCase):
                     'event': 'ChampionshipValidated'
                 }
             ),
+            ChampionshipEvent.championship_started(championship_id, robots)
         ]
-        c = Championship(championship_id, event_list)
-        assert c.current_state.status == 'validated'
+        c = Championship(championship_id)
+        for e in event_list:
+            c.add_event(e)
+        assert len(c.events) == 3
+        assert c.events[0].event == 'ChampionshipCreated'
+        assert c.events[1].event == 'ChampionshipValidated'
+        assert c.events[2].event == 'ChampionshipStarted'
+        assert c.current_state.status == 'started'
 
     def test_workflow(self):
         championship_id = uuid4()
@@ -54,13 +61,15 @@ class TestChampionshipDomain(TestCase):
                 }
             ),
         ]
-        c = Championship(championship_id, event_list)
+        c = Championship(championship_id)
+        for e in event_list:
+            c.add_event(e)
         assert len(c.events) == 2
         assert c.events[0].event == 'ChampionshipCreated'
         assert c.events[1].event == 'ChampionshipValidated'
         assert c.current_state.id == championship_id
         assert c.current_state.name == name
-        assert c.current_state.status == 'validated'
+        assert c.current_state.status == 'ready'
 
     def test_workflow_invalid_championship(self):
         championship_id = uuid4()
@@ -77,11 +86,13 @@ class TestChampionshipDomain(TestCase):
                 }
             ),
         ]
-        c = Championship(championship_id, event_list)
+        c = Championship(championship_id)
+        for e in event_list:
+            c.add_event(e)
         assert len(c.events) == 2
         assert c.events[0].event == 'ChampionshipCreated'
         assert c.events[1].event == 'ChampionshipInvalidated'
-        assert c.current_state.status == 'invalidated'
+        assert c.current_state.status == 'invalid'
 
     def test_start(self):
         championship_id = uuid4()
