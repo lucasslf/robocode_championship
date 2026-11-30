@@ -49,6 +49,7 @@ def robot_by_id(robot_id):
     if request.method == 'GET':
         robots = get_robots_by_id(robot_id)
         return json_response(robots)
+
     if request.method == 'DELETE':
         delete_robot(robot_id)
         return current_app.response_class(
@@ -59,8 +60,10 @@ def robot_by_id(robot_id):
 def _validate_new_robot_data(data, files):
     if not data:
         raise Exception('Robot data is required')
+
     if 'name' not in data:
         raise Exception('Robot name is required')
+
     if not files or 'file' not in files:
         raise Exception('Robot jar file is required')
 
