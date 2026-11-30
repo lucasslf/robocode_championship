@@ -24,7 +24,8 @@ jobs:
           distribution: temurin
 
       - name: Build battle-service jar (needed by its Dockerfile)
-        run: cd battle-service && ./mvnw -q -B package -DskipTests
+        # mvnw is committed without the executable bit, so run it via sh.
+        run: cd battle-service && sh ./mvnw -q -B package -DskipTests
 
       - name: Build smoke robot jars
         run: |
