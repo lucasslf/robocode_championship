@@ -13,3 +13,9 @@ spring:
     # to spring.mongodb; the old spring.data.mongodb.host/databaseName are
     # silently ignored and the client defaults to localhost:27017.
     uri: mongodb://battle-service-mongo:27017/battle-service
+    representation:
+      # The MongoDB 5.x driver requires a uuidRepresentation, or encoding
+      # a UUID throws CodecConfigurationException. java-legacy matches the
+      # old driver 4.x default, so documents written by the old stack stay
+      # readable.
+      uuid: java-legacy
