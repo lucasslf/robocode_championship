@@ -24,8 +24,13 @@
             <artifactId>spring-boot-starter-data-mongodb</artifactId>
         </dependency>
         <dependency>
-            <groupId>org.springframework.kafka</groupId>
-            <artifactId>spring-kafka</artifactId>
+            <!-- spring-boot-starter-kafka, not bare spring-kafka: in Boot 4
+                 the Kafka auto-configuration (KafkaTemplate, listener
+                 containers) lives in spring-boot-kafka, which only the
+                 starter brings in. With bare spring-kafka no KafkaTemplate
+                 bean is created and the app fails to start. -->
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-kafka</artifactId>
         </dependency>
         <dependency>
             <groupId>org.springframework.boot</groupId>
