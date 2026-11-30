@@ -9,7 +9,7 @@ from championship_service.infra.kafka import ChampionshipKafkaProducer, Champion
 
 
 class TestChampionshipRepository(TestCase):
-    
+
     def setUp(self) -> None:
         self.mock_kafka_consumer = MagicMock(spec=ChampionshipKafkaConsumer)
         self.mock_kafka_producer = MagicMock(spec=ChampionshipKafkaProducer)
@@ -35,9 +35,9 @@ class TestChampionshipRepository(TestCase):
         c = repo.get(championship_id)
 
         assert len(c.events) == 1
-        assert c.current_state.status == 'pending'
         assert c.current_state.id == championship_id
         assert c.current_state.name == name
+        assert c.current_state.status == 'pending'
         assert c.current_state.robots == robots
 
     def test_repository_get_championship_ready(self):
@@ -250,9 +250,7 @@ class TestChampionshipRepository(TestCase):
         repo = ChampionshipEventRepository(self.mock_kafka_consumer, self.mock_kafka_producer)
 
         c = repo.get(championship_id)
-
         c.start()
-
         repo.save(c)
 
         self.mock_kafka_producer.send.assert_called_once_with(c.events[2])
