@@ -2,7 +2,6 @@ import logging
 
 from flask import Flask
 
-
 from robot_service.infra.db import init_db
 from robot_service.infra.kafka import init_message_listening
 
@@ -16,6 +15,7 @@ app = Flask(__name__)
 app.config['UPLOADED_ROBOTS_DEST'] = '/var/files/'
 
 init_db(app)
+
 
 with app.app_context():
     from robot_service.infra.web import init_web
