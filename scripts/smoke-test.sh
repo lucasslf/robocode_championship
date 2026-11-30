@@ -6,7 +6,7 @@
 #
 # Flow: upload two robots -> create a championship -> wait for it to become
 # ready (robot-service validates the robots over Kafka) -> start it -> wait
-# for a BattleResult in the battle-service logs.
+# for battle-service to send the Battle Finished event.
 set -euo pipefail
 
 CURL="curl -fsS --max-time 10"
@@ -64,12 +64,21 @@ echo "status after start: $STATUS"
 [ "$STATUS" = "started" ] || { echo "championship did not start (status: $STATUS)"; exit 1; }
 
 echo "== waiting for a battle result (up to 10 minutes) =="
+# BattleManager consumes the runner's {"BattleResult": ...} lines and only
+# prints "RESULT" for them, so the literal string "BattleResult" never
+# appears in battle-service's logs. The reliable success marker is the
+# Battle Finished event it sends afterwards; "FAILED!" is the fast-fail.
 for _ in $(seq 1 300); do
-  if docker compose logs battle-service 2>/dev/null | grep -q "BattleResult"; then
-    echo "battle result found:"
-    docker compose logs battle-service 2>/dev/null | grep "BattleResult" | tail -5
+  if docker compose logs battle-service 2>/dev/null | grep -q "Sending Battle Finished event"; then
+    echo "battle finished:"
+    docker compose logs battle-service 2>/dev/null | grep "Sending Battle Finished event" | tail -2
     echo "SMOKE TEST PASSED"
     exit 0
+  fi
+  if docker compose logs battle-service 2>/dev/null | grep -q "FAILED!"; then
+    echo "battle failed"
+    docker compose logs battle-service 2>/dev/null | tail -n 100 || true
+    exit 1
   fi
   sleep 2
 done
