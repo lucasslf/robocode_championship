@@ -22,7 +22,7 @@ logger = logging.getLogger(__name__)
 )
 def root():
     data = request.get_json()
-
+   
     try:
         _validate_new_data(data)
         robots = list(map(UUID, data['robots']))
@@ -111,4 +111,4 @@ def json_response(data):
     return current_app.response_class(
         serializer.dumps(data) + "\n",
         mimetype=current_app.json.mimetype,
-        )
+    )
