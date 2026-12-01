@@ -1,22 +1,27 @@
 package lucasslf.battle_service.core;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import lucasslf.battle_engine.BattleConfig;
+import lucasslf.battle_engine.BattleEngine;
+import lucasslf.battle_engine.RobotSpec;
+import lucasslf.battle_engine.recording.RecordingWriter;
 import lucasslf.battle_service.domain.Battle;
 import lucasslf.battle_service.domain.Robot;
 import lucasslf.battle_service.domain.RobotRepository;
-
 import lucasslf.battle_service.event.BattleFinishedEvent;
+import lucasslf.battle_service.infra.BufferingRecordingWriter;
 import lucasslf.battle_service.infra.KafkaSender;
+import lucasslf.battle_service.infra.RecordingStore;
+import lucasslf.battle_service.infra.RobotDownloader;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
-import java.io.BufferedReader;
 import java.io.IOException;
-import java.io.InputStreamReader;
-import java.util.*;
-import java.util.function.Function;
-import java.util.stream.Collectors;
+import java.nio.file.Paths;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
 
 @Component
 public class BattleManager {
@@ -27,6 +32,14 @@ public class BattleManager {
     @Autowired
     KafkaSender messageSender;
 
+    @Autowired
+    RecordingStore recordingStore;
+
+    /**
+     * Battle config: 800x600, 50 rounds by default. Package-visible
+     * so tests can run a short fixed-seed battle instead.
+     */
+    BattleConfig battleConfig = BattleConfig.defaults();
 
     public void runBattle(Battle battle){
         System.out.println("Preparing battle "+battle);
@@ -51,68 +64,94 @@ public class BattleManager {
             return;
         }
 
-        try {
-            Runtime rt = Runtime.getRuntime();
-            String[] commands = {
-                    // Robocode 1.9.3.9 needs two flags to run on Java 21:
-                    // -Djava.security.manager=allow so it may install its
-                    // security manager (setting one throws by default since
-                    // Java 17), and --add-opens for the jar-protocol package
-                    // its URLJarCollector reflectively accesses.
-                    "java", "-Djava.security.manager=allow",
-                    "--add-opens", "java.base/sun.net.www.protocol.jar=ALL-UNNAMED",
-                    "-cp", "robocode_libs/*", "StandAloneRobocodeBattleRunner", battle.getId().toString(), robot1.getRobocodeName(), robot2.getRobocodeName()
-            };
-            System.out.println("Command: "+ Arrays.stream(commands).reduce("", (command, element) -> command+" "+element));
-            System.out.println("Starting");
-            Process battleProcess = rt.exec(commands);
-            Thread newThread = new Thread(() -> {
-                BufferedReader stdInput = new BufferedReader(new
-                        InputStreamReader(battleProcess.getInputStream()));
-
-                BufferedReader stdError = new BufferedReader(new
-                        InputStreamReader(battleProcess.getErrorStream()));
-
-                // Read the output from the command
-                System.out.println("Robocode battle output:\n");
-                String s = null;
-                Map<String, BattleResult> battleResults = new HashMap<String, BattleResult>();
-                try{
-                    while ((s = stdInput.readLine()) != null) {
-                        if(s.contains("BattleResult")){
-                            System.out.println("RESULT");
-                            ObjectMapper mapper = new ObjectMapper();
-                            Map<String, BattleResult> mapResult = mapper.readValue(s, new TypeReference<Map<String, BattleResult>>() {});
-                            battleResults.put(mapResult.get("BattleResult").getRobotName(), mapResult.get("BattleResult"));
-                        }
-                    }
-                    String robot1Name = robot1.getRobocodeName();
-                    String robot2Name = robot2.getRobocodeName();
-
-                    if(battleResults.size() == 2) {
-
-                        BattleFinishedEvent event = new BattleFinishedEvent(battle.getChampionshipId(), battle.getRobot1(), battle.getRobot2(), battleResults.get(robot1Name), battleResults.get(robot2Name) );
-                        messageSender.sendBattleFinishedEvent(event);
-                    }else{
-                        System.out.println("BATTLE "+battle+" "+robot1Name+" vs "+robot2Name+ " FAILED!");
-                    }
-                    // Read any errors from the attempted command
-                    System.out.println("Errors:\n");
-                    while ((s = stdError.readLine()) != null) {
-                        System.out.println(s);
-                    }
-                }catch (IOException ex){
-                    ex.printStackTrace();
-                }
-            });
-            newThread.start();
-        }catch (IOException ex){
-            ex.printStackTrace();
-        }
-
+        // Battles run on their own thread, as before: the Kafka consumer
+        // must not block for a whole battle. The old code spawned a
+        // runner process here; the new engine runs in-process instead
+        // (Phase 4 slice 9), so there is no process and no Robocode jar
+        // left to spawn.
+        Thread battleThread = new Thread(() -> runBattleInProcess(battle, robot1, robot2));
+        battleThread.start();
     }
 
+    /**
+     * Runs one battle in-process on the lean engine and sends the
+     * BattleFinished event. The two robots' jars (already downloaded
+     * into {@code robots/} by RobotDownloader) load through the
+     * engine's RobotLoader, which reads the robot class from each
+     * jar's .properties file — existing jars run unchanged.
+     *
+     * <p>The recording is stored in Mongo through {@link RecordingStore}
+     * when one is wired in (production); without one (unit tests) the
+     * recording is discarded. Recording storage is best-effort and
+     * runs after the results are computed, so a recording failure can
+     * never lose the BattleFinished event.
+     */
+    void runBattleInProcess(Battle battle, Robot robot1, Robot robot2) {
+        List<RobotSpec> specs = List.of(
+                RobotSpec.fromJar(Paths.get(RobotDownloader.BASE_DIR, robot1.getFileName())),
+                RobotSpec.fromJar(Paths.get(RobotDownloader.BASE_DIR, robot2.getFileName())));
+        RecordingWriter recording = recordingStore == null
+                ? discardingRecording()
+                : new BufferingRecordingWriter(battle.getId(), recordingStore);
+        List<lucasslf.battle_engine.BattleResult> results;
+        try {
+            BattleEngine engine = new BattleEngine(battle.getId(), battleConfig, recording);
+            results = engine.runBattle(specs);
+        } catch (IOException e) {
+            // A jar that cannot be loaded, a robot that cannot be
+            // instantiated, or any other engine failure: the battle
+            // fails, no event is sent — same as the old runner failing.
+            System.out.println("BATTLE " + battle + " FAILED! " + e.getMessage());
+            return;
+        } finally {
+            try {
+                recording.close();
+            } catch (Exception e) {
+                System.err.println("BATTLE " + battle + ": failed to close recording: " + e);
+            }
+        }
+        if (results.size() != 2) {
+            System.out.println("BATTLE " + battle + " " + robot1.getRobocodeName()
+                    + " vs " + robot2.getRobocodeName() + " FAILED!");
+            return;
+        }
+        // The engine returns results in spec order (robot1, robot2), so
+        // map positionally — not by robot name, which the old code did
+        // and which breaks when a jar's file name and its robot class
+        // disagree.
+        BattleResult result1 = toBattleResult(results.get(0));
+        BattleResult result2 = toBattleResult(results.get(1));
+        BattleFinishedEvent event = new BattleFinishedEvent(
+                battle.getChampionshipId(), battle.getRobot1(), battle.getRobot2(),
+                result1, result2);
+        messageSender.sendBattleFinishedEvent(event);
+    }
 
+    /** Maps an engine result onto the BattleFinished payload (same fields, same meaning). */
+    static BattleResult toBattleResult(lucasslf.battle_engine.BattleResult engineResult) {
+        return new BattleResult(
+                engineResult.battleId().toString(),
+                engineResult.robotName(),
+                engineResult.score(),
+                engineResult.survival(),
+                engineResult.survivalBonus(),
+                engineResult.bulletDamage(),
+                engineResult.ramDamageTimes2(),
+                engineResult.ramBonus(),
+                engineResult.firsts(),
+                engineResult.seconds());
+    }
+
+    /** A recording writer that throws the recording away (unit tests without a store). */
+    private static RecordingWriter discardingRecording() {
+        return new RecordingWriter() {
+            @Override
+            public void writeEvent(String json) {
+            }
+
+            @Override
+            public void close() {
+            }
+        };
+    }
 }
-
-
