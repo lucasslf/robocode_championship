@@ -23,7 +23,7 @@ robot_id_by_name() { $CURL "$ROBOT_URL/robots/" | python3 -c "import sys,json; p
 ROBOT_A_ID=$(robot_id_by_name SmokeBotA)
 ROBOT_B_ID=$(robot_id_by_name SmokeBotB)
 echo "== uploading the third robot for the multi-robot test =="
-ROBOT_C_ID=$($CURL -F "name=SmokeBotC" -F "file=@smoke-test/smoke.SmokeBotA_1.0.jar" "$ROBOT_URL/robots/" | json_field "['id']")
+ROBOT_C_ID=$($CURL -F "name=SmokeBotC" -F "file=@smoke-test/smoke.SmokeBotC_1.0.jar" "$ROBOT_URL/robots/" | json_field "['id']")
 echo "robots: $ROBOT_A_ID $ROBOT_B_ID $ROBOT_C_ID"
 
 echo "== failure path: championship with a bogus robot =="
