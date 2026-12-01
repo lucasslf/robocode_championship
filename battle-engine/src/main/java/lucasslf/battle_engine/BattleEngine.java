@@ -35,8 +35,8 @@ import robocode.Droid;
  * <h2>Turn order (per turn)</h2>
  * <ol>
  *   <li>Pending fires from {@code fire()}/{@code setFire()} are executed, in host order.</li>
+ *   <li>Bullets move; bullet-robot and bullet-wall collisions — before robots move (turn-order slice): the old engine updates bullets first, so the robot hit test uses the robots' pre-move positions and a robot killed by a bullet this turn never moves this turn.</li>
  *   <li>Robots move: velocity, body/gun/radar turns, walls.</li>
- *   <li>Bullets move; bullet-robot and bullet-wall collisions.</li>
  *   <li>Robot-robot collisions.</li>
  *   <li>Radar sweeps generate scan events.</li>
  *   <li>Gun heat cools; then the inactivity rule runs (slice 5):
@@ -318,14 +318,21 @@ public final class BattleEngine {
             }
             host.state.pendingFires.clear();
         }
-        // 2. Movement.
+        // 2. Bullets — before robots move (turn-order slice): the
+        // old engine updates bullets first, so the robot hit test
+        // uses the robots' pre-move positions, a robot killed by a
+        // bullet this turn never moves this turn, and a robot that
+        // moves into a bullet's path this turn is not hit until the
+        // bullet moves again next turn. moveBullets() itself is
+        // unchanged (slice 7: shuffled per-bullet processing, wall
+        // -> robot -> bullet checks, segment crossing).
+        moveBullets();
+        // 3. Movement.
         for (RobotHost host : hosts) {
             if (host.state.alive) {
                 updateMovement(host);
             }
         }
-        // 3. Bullets.
-        moveBullets();
         // 4. Robot-robot collisions.
         checkRobotCollisions();
         // 5. Radar.
