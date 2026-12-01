@@ -3,6 +3,7 @@ import logging
 from flask import Blueprint, request, Response, current_app
 from werkzeug.exceptions import HTTPException
 
+from robot_service.infra.scanner import scan_robot_jar
 from robot_service.service.robot import (
     add_robot,
     get_robots,
@@ -27,6 +28,10 @@ def root():
         data = request.form
         try:
             _validate_new_robot_data(data, request.files)
+            # Security gate: scan the jar before anything is saved or
+            # announced. A rejection raises here, so no row is created
+            # and no RobotCreated event is emitted.
+            scan_robot_jar(request.files['file'])
             return json_response(add_robot(data, request.files['file']))
         except Exception as e:
             logger.error(e)
