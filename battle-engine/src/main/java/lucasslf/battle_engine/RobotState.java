@@ -59,7 +59,11 @@ final class RobotState {
     /** Radar heading before this turn's rotation (for sweep detection). */
     double prevRadarHeading;
 
-    void reset(double x, double y, double heading, double initialEnergy) {
+    /** Position before this turn's movement (for collision resolution). */
+    double prevX;
+    double prevY;
+
+    void reset(double x, double y, double heading, double initialEnergy, double initialGunHeat) {
         this.x = x;
         this.y = y;
         this.heading = heading;
@@ -67,7 +71,7 @@ final class RobotState {
         this.radarHeading = heading;
         this.velocity = 0;
         this.energy = initialEnergy;
-        this.gunHeat = 0;
+        this.gunHeat = initialGunHeat;
         this.alive = true;
         this.moveRemaining = 0;
         this.bodyTurnRemaining = 0;
@@ -76,5 +80,7 @@ final class RobotState {
         this.pendingFires.clear();
         this.stopped = false;
         this.rescanRequested = false;
+        this.prevX = x;
+        this.prevY = y;
     }
 }

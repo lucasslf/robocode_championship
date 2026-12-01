@@ -9,6 +9,7 @@ import java.util.UUID;
 import lucasslf.battle_engine.recording.RecordingWriter;
 import robocode.BattleEndedEvent;
 import robocode.Bullet;
+import robocode.BulletHitBulletEvent;
 import robocode.BulletHitEvent;
 import robocode.BulletMissedEvent;
 import robocode.HitByBulletEvent;
@@ -49,16 +50,24 @@ import robocode.Droid;
  * {@code Math.random()} or {@code Utils.getRandom()}, are outside
  * the engine's control, exactly as in Robocode).
  *
- * <h2>Physics (slice 2)</h2>
+ * <h2>Physics (slices 2–4)</h2>
  * Standard Robocode formulas (see {@link Rules}), measured on the
  * real 1.9.3.9 engine with probe robots (see
  * {@code reference-battles/probe/README.md}): the smooth
  * deceleration profile ({@link MovementPhysics}), the body turn rate
  * computed from the velocity at the start of the turn, and the fixed
- * {@code robotSize/2} wall margin. The remaining slice-1
- * approximation is the bullet-hit circle (radius
- * {@code robotSize/2}) instead of Robocode's bounding-box check —
- * slice 4.
+ * {@code robotSize/2} wall margin. Slice 4 adds the bullet model:
+ * a bullet starts at the firing robot's centre (not the muzzle),
+ * first moves on the turn after it is created, flies at
+ * {@code 20 - 3*power} px/turn, and hits when its position enters
+ * the target's axis-aligned 36x36 bounding box (the same box the
+ * scan rule uses); opposing bullets destroy each other when their
+ * end-of-turn positions come within the configured distance; a
+ * robot-robot collision cancels the ramming robot's move (it stays
+ * at its pre-move position, its {@code ahead()} returns, both
+ * robots take 0.6 damage and stop). The gun starts each round hot
+ * (3.0) and cools 0.1/turn; a bullet hit adds {@code 3*power}
+ * energy to the shooter with no 100 cap.
  */
 public final class BattleEngine {
 
@@ -176,7 +185,7 @@ public final class BattleEngine {
         double x = margin + random.nextDouble() * (config.battlefieldWidth() - 2 * margin);
         double y = margin + random.nextDouble() * (config.battlefieldHeight() - 2 * margin);
         double heading = random.nextDouble() * 2 * Math.PI;
-        host.state.reset(x, y, heading, config.initialEnergy());
+        host.state.reset(x, y, heading, config.initialEnergy(), config.initialGunHeat());
         host.state.prevRadarHeading = heading;
         host.dead = false;
         host.done = false;
@@ -345,11 +354,14 @@ public final class BattleEngine {
         }
         s.energy -= power;
         s.gunHeat = Rules.getGunHeat(power);
-        double muzzle = config.robotSize() / 2;
-        double bx = s.x + Math.sin(s.gunHeading) * muzzle;
-        double by = s.y + Math.cos(s.gunHeading) * muzzle;
+        // Slice 4: the bullet starts at the firing robot's centre,
+        // not at the muzzle. Measured on the old engine: a
+        // bullet-bullet collision's logged bullet position is exactly
+        // N * speed px from the firing robot's centre (8 * 17 px in
+        // the probe), i.e. the bullet starts at (x, y) and first
+        // moves on the turn after it is created (see moveBullets).
         BulletState bullet = new BulletState(nextBulletId++, host.name, power,
-                Rules.getBulletSpeed(power), bx, by, s.gunHeading);
+                Rules.getBulletSpeed(power), s.x, s.y, s.gunHeading, turn);
         bullets.add(bullet);
         recordShot(host, bullet);
         return bullet.toBullet(null);
@@ -362,6 +374,11 @@ public final class BattleEngine {
     private void updateMovement(RobotHost host) {
         RobotState s = host.state;
         s.prevRadarHeading = s.radarHeading;
+        // Snapshot for the collision check (slice 4): a ramming
+        // robot is restored to this position when its move is
+        // cancelled by a collision.
+        s.prevX = s.x;
+        s.prevY = s.y;
 
         // The body turn rate for this turn uses the velocity at the
         // START of the turn, before this turn's velocity update
@@ -484,10 +501,30 @@ public final class BattleEngine {
     // Bullets (caller holds the lock)
     // ------------------------------------------------------------------
 
+    /**
+     * Bullets (slice 4). A bullet first moves on the turn after it is
+     * created (it is created in the fires phase of its creation turn
+     * and skipped here that turn — measured on the old engine: a
+     * bullet fired on turn T is N * speed px from the firing robot
+     * after N moves, with the first move on turn T+1). It then flies
+     * at {@code 20 - 3*power} px/turn and hits when its position
+     * enters the target's axis-aligned 36x36 bounding box (the same
+     * box the scan rule uses — the old engine's circle of radius 18
+     * is wrong: a power-1 bullet hits while still 20.3 px from the
+     * target's centre, outside the circle but inside the box). After
+     * the robot/wall pass, surviving bullets are checked pairwise:
+     * two live bullets whose end-of-turn positions are within the
+     * configured distance destroy each other (BulletHitBulletEvent
+     * for both owners, no BulletMissedEvent).
+     */
     private void moveBullets() {
-        double radius = config.robotSize() / 2;
+        double half = config.robotSize() / 2;
         for (BulletState bullet : List.copyOf(bullets)) {
             if (!bullet.active) {
+                continue;
+            }
+            // Created this turn: it does not move until next turn.
+            if (bullet.createdTurn == turn) {
                 continue;
             }
             bullet.x += Math.sin(bullet.heading) * bullet.speed;
@@ -506,8 +543,9 @@ public final class BattleEngine {
                 if (!target.state.alive || target.name.equals(bullet.owner)) {
                     continue;
                 }
-                double d = Math.hypot(bullet.x - target.state.x, bullet.y - target.state.y);
-                if (d <= radius) {
+                // Axis-aligned bounding box (36x36), not a circle.
+                if (Math.abs(bullet.x - target.state.x) <= half
+                        && Math.abs(bullet.y - target.state.y) <= half) {
                     bullet.active = false;
                     double damage = Rules.getBulletDamage(bullet.power);
                     RobotHost owner = hostByName(bullet.owner);
@@ -515,7 +553,10 @@ public final class BattleEngine {
                     // per-round damage map, which must include this hit.
                     if (owner != null) {
                         owner.score.scoreBulletDamage(target.name, damage);
-                        owner.state.energy = Math.min(100, owner.state.energy + Rules.getBulletHitBonus(bullet.power));
+                        // No 100 cap: the old engine lets the hit bonus
+                        // push energy above 100 (probe: a shooter
+                        // reached 110 from five power-1 hit bonuses).
+                        owner.state.energy = owner.state.energy + Rules.getBulletHitBonus(bullet.power);
                     }
                     damageRobot(target, damage, owner, "bullet");
                     // Events carry post-damage energy.
@@ -529,13 +570,60 @@ public final class BattleEngine {
                 }
             }
         }
+        checkBulletBulletCollisions();
         bullets.removeIf(b -> !b.active);
+    }
+
+    /** Bullet-bullet collisions among the bullets still live after the robot/wall pass. */
+    private void checkBulletBulletCollisions() {
+        double maxDist = config.bulletHitBulletDistance();
+        for (int i = 0; i < bullets.size(); i++) {
+            BulletState a = bullets.get(i);
+            if (!a.active) {
+                continue;
+            }
+            for (int j = i + 1; j < bullets.size(); j++) {
+                BulletState b = bullets.get(j);
+                if (!b.active) {
+                    continue;
+                }
+                if (Math.hypot(a.x - b.x, a.y - b.y) <= maxDist) {
+                    a.active = false;
+                    b.active = false;
+                    RobotHost ownerA = hostByName(a.owner);
+                    RobotHost ownerB = hostByName(b.owner);
+                    if (ownerA != null) {
+                        ownerA.queueEvent(new BulletHitBulletEvent(
+                                a.toBullet(b.owner), b.toBullet(a.owner)));
+                    }
+                    if (ownerB != null && ownerB != ownerA) {
+                        ownerB.queueEvent(new BulletHitBulletEvent(
+                                b.toBullet(a.owner), a.toBullet(b.owner)));
+                    }
+                    recordBulletHitBullet(a, b);
+                }
+            }
+        }
     }
 
     // ------------------------------------------------------------------
     // Robot-robot collisions (caller holds the lock)
     // ------------------------------------------------------------------
 
+    /**
+     * Robot-robot collisions (slice 4). The old engine CANCELS the
+     * ramming robot's move: a probe robot driving into a stationary
+     * one stops dead at its pre-move position (43.3 px away — the
+     * move that would have overlapped is never applied), its
+     * {@code ahead()} returns on the collision turn, both robots
+     * take 0.6 damage and their velocities go to 0, and the pair
+     * never grinds (one ram event per encounter, not one per turn).
+     * So here a robot that moved toward the other this turn is
+     * restored to its pre-move position and its move is cleared;
+     * only when neither robot moved toward the other (they started
+     * the turn already overlapping, e.g. a spawn overlap) do we
+     * fall back to separating them to just touching.
+     */
     private void checkRobotCollisions() {
         double minDist = config.robotSize();
         for (int i = 0; i < hosts.size(); i++) {
@@ -551,17 +639,41 @@ public final class BattleEngine {
                 if (dist >= minDist || dist == 0) {
                     continue;
                 }
-                // Separate so they just touch, along the line of centers.
-                double push = (minDist - dist) / 2;
-                double nx = dx / dist;
-                double ny = dy / dist;
-                a.state.x -= nx * push;
-                a.state.y -= ny * push;
-                b.state.x += nx * push;
-                b.state.y += ny * push;
-                // Who is the rammer: whoever moves toward the other.
+                // Who is the rammer: whoever moved toward the other
+                // this turn (displacement, not velocity — the velocity
+                // is already 0 when a move completes on this turn).
                 boolean aRams = movingToward(a, b);
                 boolean bRams = movingToward(b, a);
+                if (aRams || bRams) {
+                    // Cancel the ramming move(s): restore the
+                    // pre-move position and clear the move, so the
+                    // robot's ahead()/back() returns.
+                    if (aRams) {
+                        a.state.x = a.state.prevX;
+                        a.state.y = a.state.prevY;
+                        a.state.moveRemaining = 0;
+                    }
+                    if (bRams) {
+                        b.state.x = b.state.prevX;
+                        b.state.y = b.state.prevY;
+                        b.state.moveRemaining = 0;
+                    }
+                    // If they are still overlapping (both moved into
+                    // each other from an already-close start), fall
+                    // back to separating them to just touching.
+                    dx = b.state.x - a.state.x;
+                    dy = b.state.y - a.state.y;
+                    dist = Math.hypot(dx, dy);
+                    if (dist < minDist && dist != 0) {
+                        separateToTouching(a, b, dx, dy, dist, minDist);
+                        a.state.moveRemaining = 0;
+                        b.state.moveRemaining = 0;
+                    }
+                } else {
+                    // Started the turn already overlapping: separate
+                    // so they just touch, along the line of centers.
+                    separateToTouching(a, b, dx, dy, dist, minDist);
+                }
                 // Score first: the ram kill bonus is computed from the
                 // per-round damage map, which must include this hit.
                 if (aRams) {
@@ -584,14 +696,31 @@ public final class BattleEngine {
         }
     }
 
+    /** Push the pair apart along the line of centers so they just touch. */
+    private void separateToTouching(RobotHost a, RobotHost b, double dx, double dy, double dist, double minDist) {
+        double push = (minDist - dist) / 2;
+        double nx = dx / dist;
+        double ny = dy / dist;
+        a.state.x -= nx * push;
+        a.state.y -= ny * push;
+        b.state.x += nx * push;
+        b.state.y += ny * push;
+    }
+
+    /**
+     * True when the mover's displacement this turn has a component
+     * toward the other robot. A robot that did not move this turn
+     * cannot be the rammer.
+     */
     private boolean movingToward(RobotHost mover, RobotHost other) {
-        if (mover.state.velocity == 0) {
+        double mx = mover.state.x - mover.state.prevX;
+        double my = mover.state.y - mover.state.prevY;
+        if (mx == 0 && my == 0) {
             return false;
         }
-        double dx = other.state.x - mover.state.x;
-        double dy = other.state.y - mover.state.y;
-        double dot = Math.sin(mover.state.heading) * dx + Math.cos(mover.state.heading) * dy;
-        return Math.signum(dot) == Math.signum(mover.state.velocity);
+        double dx = other.state.x - mover.state.prevX;
+        double dy = other.state.y - mover.state.prevY;
+        return mx * dx + my * dy > 0;
     }
 
     // ------------------------------------------------------------------
@@ -914,8 +1043,20 @@ public final class BattleEngine {
                 + ",\"round\":" + round + ",\"turn\":" + turn
                 + ",\"shooter\":" + Json.string(bullet.owner)
                 + ",\"victim\":" + Json.string(victim.name)
+                + ",\"power\":" + Json.number(bullet.power)
                 + ",\"damage\":" + Json.number(damage)
                 + ",\"victimEnergy\":" + Json.number(victim.state.energy) + "}");
+    }
+
+    private void recordBulletHitBullet(BulletState a, BulletState b) {
+        writeEventOrThrow("{\"type\":\"bullet_hit_bullet\",\"battleId\":" + Json.string(battleId.toString())
+                + ",\"round\":" + round + ",\"turn\":" + turn
+                + ",\"robotA\":" + Json.string(a.owner)
+                + ",\"robotB\":" + Json.string(b.owner)
+                + ",\"powerA\":" + Json.number(a.power)
+                + ",\"powerB\":" + Json.number(b.power)
+                + ",\"x\":" + Json.number(a.x)
+                + ",\"y\":" + Json.number(a.y) + "}");
     }
 
     private void recordBulletMissed(BulletState bullet) {

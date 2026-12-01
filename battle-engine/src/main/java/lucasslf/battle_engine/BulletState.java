@@ -12,9 +12,11 @@ final class BulletState {
     /** Heading in radians, 0 = north, clockwise. */
     double heading;
     boolean active = true;
+    /** Turn the bullet was created on; it first moves the next turn (slice 4). */
+    final long createdTurn;
 
     BulletState(int id, String owner, double power, double speed,
-                double x, double y, double heading) {
+                double x, double y, double heading, long createdTurn) {
         this.id = id;
         this.owner = owner;
         this.power = power;
@@ -22,6 +24,7 @@ final class BulletState {
         this.x = x;
         this.y = y;
         this.heading = heading;
+        this.createdTurn = createdTurn;
     }
 
     /** A snapshot in the public API shape, for events. */

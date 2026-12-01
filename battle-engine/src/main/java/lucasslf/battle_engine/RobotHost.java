@@ -570,8 +570,9 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
      * the real bullet is created at the next turn, when gun heat
      * and energy are checked, and the shot may still be refused
      * there. (Slice 1 deviation from Robocode, where fire() creates
-     * the bullet immediately; the bullet's first move happens on the
-     * same turn either way, since the robot only fires between turns.)
+     * the bullet immediately.) Slice 4: the bullet starts at the
+     * firing robot's centre and first moves on the turn after it is
+     * created, matching the old engine's probe-measured timing.
      */
     private Bullet queueFire(double power) {
         if (power < robocode.Rules.MIN_BULLET_POWER || power > robocode.Rules.MAX_BULLET_POWER) {
