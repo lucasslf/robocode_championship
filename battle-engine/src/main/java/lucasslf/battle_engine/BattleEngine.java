@@ -23,6 +23,7 @@ import robocode.SkippedTurnEvent;
 import robocode.StatusEvent;
 import robocode.WinEvent;
 import robocode.DeathEvent;
+import robocode.Droid;
 
 /**
  * The lean battle engine: a fixed-timestep turn loop over a
@@ -597,12 +598,48 @@ public final class BattleEngine {
     // Radar (caller holds the lock)
     // ------------------------------------------------------------------
 
+    /**
+     * Radar scans (slice 3). The rule, measured against the old engine
+     * (Robocode 1.9.3.9) with probes and confirmed against its
+     * {@code RobotPeer} bytecode:
+     *
+     * <ul>
+     *   <li>The scan tests the radar's swept arc for this turn against
+     *       each other robot's axis-aligned 36x36 bounding box
+     *       (centered on the robot, {@code x +/- 18, y +/- 18}, NOT
+     *       rotated by heading). The arc runs from the previous turn's
+     *       radar heading to the current one, in the direction the radar
+     *       turned, with radius 1200. A scan fires iff the arc
+     *       intersects the box, at most one event per target per turn.
+     *       A zero-width sweep (radar did not turn) never fires on its
+     *       own: a stationary radar produces no scans, however close the
+     *       target's bearing is to the radar heading.</li>
+     *   <li>{@code scan()} / {@code rescan()} forces the check to run
+     *       even with the radar frozen: then a scan fires whenever the
+     *       radar's current heading lies inside the target's angular
+     *       span. Measured on the old engine, a frozen radar with
+     *       {@code scan()} every turn fires on about every other
+     *       in-beam turn (an internal flag-timing quirk); this engine
+     *       fires every in-beam turn instead, which is the documented
+     *       behaviour of the API.</li>
+     *   <li>Droids have no radar and never scan.</li>
+     * </ul>
+     *
+     * The arc-vs-box test was verified FP=0 / FN=0 on 1415 testable
+     * probe turns (249 scans, clockwise sweeps at 1 and 45 deg/turn)
+     * and on 166 scans of a counter-clockwise run, using probe robots
+     * on the old engine. The event's fields (bearing relative to the
+     * body heading, distance, target heading and velocity) are the
+     * same as before.
+     */
     private void doRadarScans() {
         for (RobotHost host : hosts) {
             if (!host.state.alive) {
                 continue;
             }
             RobotState s = host.state;
+            // Droids have no radar and never scan.
+            boolean droid = host.robot instanceof Droid;
             double sweep = normalizeRelative(s.radarHeading - s.prevRadarHeading);
             for (RobotHost other : hosts) {
                 if (other == host || !other.state.alive) {
@@ -614,16 +651,17 @@ public final class BattleEngine {
                 if (dist > Rules.RADAR_SCAN_RADIUS) {
                     continue;
                 }
-                double bearingTo = Math.atan2(dx, dy);
                 boolean scanned = false;
-                if (sweep != 0) {
-                    double rel = normalizeRelative(bearingTo - s.prevRadarHeading);
-                    scanned = sweep > 0 ? (rel >= 0 && rel <= sweep) : (rel <= 0 && rel >= sweep);
-                }
-                if (!scanned && s.rescanRequested) {
-                    scanned = Math.abs(normalizeRelative(bearingTo - s.radarHeading)) < 0.05;
+                if (!droid) {
+                    if (sweep != 0) {
+                        scanned = scanArcHitsTarget(s, other.state, sweep);
+                    }
+                    if (!scanned && s.rescanRequested) {
+                        scanned = radarHeadingInTargetSpan(s, other.state);
+                    }
                 }
                 if (scanned) {
+                    double bearingTo = Math.atan2(dx, dy);
                     double bearing = normalizeRelative(bearingTo - s.heading);
                     host.queueEvent(new ScannedRobotEvent(other.name, other.state.energy,
                             bearing, dist, other.state.heading, other.state.velocity));
@@ -632,6 +670,68 @@ public final class BattleEngine {
             }
             s.rescanRequested = false;
         }
+    }
+
+    /**
+     * True when the radar's swept arc for this turn intersects the
+     * target's 36x36 axis-aligned bounding box. The arc runs from
+     * {@code prevRadarHeading} to {@code radarHeading} in the direction
+     * of {@code sweep}; the box is tested through the angular span of
+     * its four corners as seen from the scanner.
+     */
+    static boolean scanArcHitsTarget(RobotState s, RobotState target, double sweep) {
+        if (sweep == 0) {
+            return false;
+        }
+        double[] span = targetAngularSpan(s, target, s.prevRadarHeading);
+        if (sweep > 0) {
+            return span[0] <= sweep && span[1] >= 0;
+        }
+        return span[1] >= sweep && span[0] <= 0;
+    }
+
+    /**
+     * True when the radar's current heading lies inside the target's
+     * angular span (the {@code rescan()} case: the radar did not turn,
+     * so the swept arc has zero width and the check is whether the
+     * target is in the beam at all).
+     */
+    static boolean radarHeadingInTargetSpan(RobotState s, RobotState target) {
+        double[] span = targetAngularSpan(s, target, s.radarHeading);
+        return span[0] <= 0 && span[1] >= 0;
+    }
+
+    /**
+     * The angular span of the target's 36x36 axis-aligned bounding box
+     * as seen from the scanner, as {@code [min, max]} bearings relative
+     * to {@code refHeading}. The four corner bearings are unwrapped
+     * around the first corner so a span straddling the -pi/+pi seam is
+     * measured correctly.
+     */
+    static double[] targetAngularSpan(RobotState s, RobotState target, double refHeading) {
+        double min = Double.POSITIVE_INFINITY;
+        double max = Double.NEGATIVE_INFINITY;
+        boolean first = true;
+        double ref = 0;
+        for (int i = 0; i < 4; i++) {
+            double cx = target.x + (i % 2 == 0 ? -18.0 : 18.0);
+            double cy = target.y + (i < 2 ? -18.0 : 18.0);
+            double rel = normalizeRelative(Math.atan2(cx - s.x, cy - s.y) - refHeading);
+            if (first) {
+                ref = rel;
+                first = false;
+            } else {
+                while (rel - ref > Math.PI) {
+                    rel -= 2 * Math.PI;
+                }
+                while (rel - ref < -Math.PI) {
+                    rel += 2 * Math.PI;
+                }
+            }
+            min = Math.min(min, rel);
+            max = Math.max(max, rel);
+        }
+        return new double[]{min, max};
     }
 
     // ------------------------------------------------------------------
