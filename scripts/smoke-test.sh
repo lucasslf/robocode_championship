@@ -64,10 +64,9 @@ echo "status after start: $STATUS"
 [ "$STATUS" = "started" ] || { echo "championship did not start (status: $STATUS)"; exit 1; }
 
 echo "== waiting for a battle result (up to 10 minutes) =="
-# BattleManager consumes the runner's {"BattleResult": ...} lines and only
-# prints "RESULT" for them, so the literal string "BattleResult" never
-# appears in battle-service's logs. The reliable success marker is the
-# Battle Finished event it sends afterwards; "FAILED!" is the fast-fail.
+# BattleManager sends the Battle Finished event after the in-process
+# engine run; "FAILED!" is the fast-fail it prints when the battle
+# cannot run (missing robot, unloadable jar, engine error).
 for _ in $(seq 1 300); do
   if docker compose logs battle-service 2>/dev/null | grep -q "Sending Battle Finished event"; then
     echo "battle finished:"
