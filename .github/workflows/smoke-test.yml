@@ -1,9 +1,12 @@
 name: Smoke test
 
-# Runs the full stack from docker-compose and exercises the baseline flow:
-# upload two robots, create a championship, start it, and wait for a battle
-# result. Runs on every PR and on pushes to master. Public repos get
+# CI for the Robocode Championship stack. Four jobs, each failing on its
+# own thing; all run on every PR and on pushes to master. Public repos get
 # standard GitHub-hosted runners free, so this costs nothing.
+#
+# The workflow and job names are deliberately unchanged from the original
+# single-job version: the smoke-test job keeps its name so any branch
+# protection pinning "Smoke test / smoke-test" keeps working.
 on:
   pull_request:
   push:
@@ -11,7 +14,100 @@ on:
   workflow_dispatch:
 
 jobs:
+  python-tests:
+    name: Python tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.13 (matches the service Dockerfiles)
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install service dependencies and test tools
+        run: |
+          pip install -r robot-service/requirements.txt
+          pip install -r championship-service/requirements.txt
+          pip install pytest-cov ruff
+
+      - name: Lint Python (pyflakes rules only)
+        # Full ruff has 89 findings on this 2021-era codebase, mostly
+        # import order and style; the pyflakes subset (unused imports,
+        # undefined names, ...) is clean and is the gate. Widen the rule
+        # set only after a dedicated formatting pass.
+        run: ruff check --select F robot-service championship-service
+
+      - name: Test robot-service
+        working-directory: robot-service
+        run: |
+          python -m pytest test -q \
+            --cov=robot_service --cov-report=term-missing \
+            --cov-report=xml:coverage-robot.xml
+
+      - name: Test championship-service
+        working-directory: championship-service
+        run: |
+          python -m pytest test -q \
+            --cov=championship_service --cov-report=term-missing \
+            --cov-report=xml:coverage-championship.xml
+
+      - name: Upload coverage reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-xml
+          path: |
+            robot-service/coverage-robot.xml
+            championship-service/coverage-championship.xml
+
+  engine-self-test:
+    name: Battle-engine self-test
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 21 (battle-engine targets Java 21)
+        uses: actions/setup-java@v4
+        with:
+          java-version: "21"
+          distribution: temurin
+
+      - name: Build and self-test battle-engine
+        # Plain javac/java, no Maven downloads: the engine has zero
+        # dependencies by design.
+        run: sh battle-engine/build.sh
+
+  battle-service-tests:
+    name: Battle-service tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 21 with Maven cache
+        uses: actions/setup-java@v4
+        with:
+          java-version: "21"
+          distribution: temurin
+          cache: maven
+
+      - name: Test battle-service
+        # Cannot run locally on this project's dev VM: Maven cannot reach
+        # Maven Central there (Java HTTP clients are blocked from the
+        # egress proxy). CI is the verification for this suite.
+        run: mvn -B -f battle-service/pom.xml test
+
+      - name: Upload test reports on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: battle-service-surefire-reports
+          path: battle-service/target/surefire-reports/
+
   smoke-test:
+    name: Smoke test
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -26,22 +122,23 @@ jobs:
       # No separate battle-service build step: its Dockerfile is
       # multi-stage and builds the jar itself with Maven on JDK 21.
       - name: Build and self-test battle-engine
-        # Plain javac/java, no Maven downloads: the engine has zero
-        # dependencies by design. Runs first so a broken engine fails
-        # the job before the (slow) Docker stack starts.
+        # Also runs as its own job; repeated here so a broken engine fails
+        # this job before the (slow) Docker stack starts.
         run: sh battle-engine/build.sh
 
       - name: Build smoke robot jars
         run: |
           mkdir -p smoke-test/build
-          javac -cp battle-service/lib/robocode.jar -d smoke-test/build smoke-test/SmokeBotA.java smoke-test/SmokeBotB.java
+          javac -cp battle-service/lib/robocode.jar -d smoke-test/build smoke-test/SmokeBotA.java smoke-test/SmokeBotB.java smoke-test/SmokeBotC.java
           # Robocode only recognises a robot jar that contains its
           # .properties file alongside the class; a jar with the class
           # alone is rejected as "invalid robot or team".
           cp smoke-test/SmokeBotA.properties smoke-test/build/smoke/
           cp smoke-test/SmokeBotB.properties smoke-test/build/smoke/
+          cp smoke-test/SmokeBotC.properties smoke-test/build/smoke/
           (cd smoke-test/build && jar cf ../smoke.SmokeBotA_1.0.jar smoke/SmokeBotA.class smoke/SmokeBotA.properties)
           (cd smoke-test/build && jar cf ../smoke.SmokeBotB_1.0.jar smoke/SmokeBotB.class smoke/SmokeBotB.properties)
+          (cd smoke-test/build && jar cf ../smoke.SmokeBotC_1.0.jar smoke/SmokeBotC.class smoke/SmokeBotC.properties)
           ls -l smoke-test/*.jar
 
       - name: Create .env for compose
@@ -58,6 +155,12 @@ jobs:
 
       - name: Run smoke test
         run: bash scripts/smoke-test.sh
+
+      - name: Run extended smoke test
+        # Failure path (bogus robot invalidates the championship) and
+        # multi-robot (3 robots, 3 round-robin battles) against the same
+        # running stack.
+        run: bash scripts/smoke-test-extended.sh
 
       - name: Dump compose logs on failure
         # cancelled() too: a timeout cancels the job without failure(),

@@ -27,23 +27,23 @@ class ChampionshipKafkaConsumer(threading.Thread):
                     self._handle_championship_created(message)
 
     def _handle_championship_created(self, event):
-        logger.info(f'Handling championship created')
+        logger.info('Handling championship created')
         if 'championship_id' not in event:
             return
         championship_id = event['championship_id']
         if 'robots' not in event:
-            logger.info(f'No Robot list, invalid championship')
+            logger.info('No Robot list, invalid championship')
             self._invalidate_championship(championship_id)
         else:
             robot_ids = event['robots']
             if len(robot_ids) < 2:
-                logger.info(f'Only one Robot in list, invalid championship')
+                logger.info('Only one Robot in list, invalid championship')
                 self._invalidate_championship(championship_id)
             elif robot.check_robots_existence([UUID(robot_id) for robot_id in robot_ids]):
-                logger.info(f'Valid championship')
+                logger.info('Valid championship')
                 self._validate_championship(championship_id)
             else:
-                logger.info(f'Robots not found')
+                logger.info('Robots not found')
                 self._invalidate_championship(championship_id)
 
     def _invalidate_championship(self, championship_id):

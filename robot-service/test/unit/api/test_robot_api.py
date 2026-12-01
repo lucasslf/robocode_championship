@@ -1,6 +1,3 @@
-from unittest.mock import patch
-from uuid import uuid4
-
 from pytest import fail
 
 from robot_service.api.robot import _validate_new_robot_data
