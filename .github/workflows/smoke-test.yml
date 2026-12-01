@@ -129,14 +129,16 @@ jobs:
       - name: Build smoke robot jars
         run: |
           mkdir -p smoke-test/build
-          javac -cp battle-service/lib/robocode.jar -d smoke-test/build smoke-test/SmokeBotA.java smoke-test/SmokeBotB.java
+          javac -cp battle-service/lib/robocode.jar -d smoke-test/build smoke-test/SmokeBotA.java smoke-test/SmokeBotB.java smoke-test/SmokeBotC.java
           # Robocode only recognises a robot jar that contains its
           # .properties file alongside the class; a jar with the class
           # alone is rejected as "invalid robot or team".
           cp smoke-test/SmokeBotA.properties smoke-test/build/smoke/
           cp smoke-test/SmokeBotB.properties smoke-test/build/smoke/
+          cp smoke-test/SmokeBotC.properties smoke-test/build/smoke/
           (cd smoke-test/build && jar cf ../smoke.SmokeBotA_1.0.jar smoke/SmokeBotA.class smoke/SmokeBotA.properties)
           (cd smoke-test/build && jar cf ../smoke.SmokeBotB_1.0.jar smoke/SmokeBotB.class smoke/SmokeBotB.properties)
+          (cd smoke-test/build && jar cf ../smoke.SmokeBotC_1.0.jar smoke/SmokeBotC.class smoke/SmokeBotC.properties)
           ls -l smoke-test/*.jar
 
       - name: Create .env for compose
