@@ -38,19 +38,27 @@ Next steps:
 
 Event driven - Document DB - Kafka - Spring/spring-boot - Java
 
-Responsible for running battles on Robocode. It runs a battle at a time when it detects a battle created event.
-It downloads the Robots to store them in the Robocode local storage when it detects a Robot Created event.
+Responsible for running battles on the lean in-process engine
+(`battle-engine`). It runs a battle at a time when it detects a battle
+created event. It downloads the Robots to store them locally when it
+detects a Robot Created event. Every battle produces a replayable
+recording, stored in MongoDB (`battle_recordings` collection, one
+document per event).
 
 Next steps:
 
 - Error handling
 - Send robot downloaded event
 
-## robocode-battle-runner
+## battle-engine
 
-Pure Java - Robocode
-
-Wrapper around Robocode, it is necessary because Robocode needs to run as a stand alone process due to it having its own classloader and it not working well with spring-boot's class loader.
+Pure Java 21, zero dependencies — the lean Robocode-core replacement
+(Phase 4). It runs battles in-process (loaded by battle-service), so
+there is no separate runner process and no Robocode jar left in the
+system. Existing Java robot jars keep working: the engine provides
+the `robocode.*` base classes they were compiled against. Battles
+are recorded turn by turn as JSON Lines; see
+`battle-engine/README.md` and the `RecordingReader` replay tool.
 
 ---
 
@@ -76,9 +84,12 @@ python -m pytest championship-service/test -q
 # Battle engine (no dependencies, plain javac/java)
 sh battle-engine/build.sh
 
-# Battle-service unit tests need Maven Central, which the dev VM cannot
-# reach (Java HTTP clients are blocked from the egress proxy there).
-# They run in CI; see the workflow for the exact command.
+# Battle-service unit tests need the engine installed first, and
+# Maven Central, which the dev VM cannot reach (Java HTTP clients
+# are blocked from the egress proxy there). They run in CI; see the
+# workflow for the exact commands.
+mvn -B -f battle-engine/pom.xml install -DskipTests
+mvn -B -f battle-service/pom.xml test
 
 Robot uploads are scanned for malicious code at submission time (see
 `robot-service/robot_service/infra/scanner.py`): the scan rejects jars
@@ -89,14 +100,14 @@ upload — audit them with the read-only backfill
 hits and never deletes anything.
 ```
 
-Known limits: battle-service's `BattleManager` happy path (spawning the
-Robocode runner process) is covered only by the end-to-end smoke test —
-there is no seam to unit-test the process spawn. Two `@Disabled` tests in
-`battle-service/src/test` document real bugs found while writing this
-suite instead of fixing them here: `BattleManager` throws
-NullPointerException when a robot is missing from the repository, and
-`RobotDownloader` never creates the `robots/` directory, so a download
-fails silently when the directory does not exist.
+Known limits: battle-service's `BattleManager` happy path (running a
+battle in-process on the engine) is covered by a unit test that
+compiles two test robots, jars them, runs a short fixed-seed battle
+and checks the BattleFinished event plus a replayable recording —
+but a full 50-round battle is still covered only by the end-to-end
+smoke test. Two tests in `battle-service/src/test` need a real local
+HTTP server and fail on the dev VM, where Java TCP is blocked; they
+pass in CI.
 
 General roadmap:
 
