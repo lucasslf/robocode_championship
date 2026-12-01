@@ -3,10 +3,20 @@
 # Build stage: compile and package battle-service with Maven on JDK 21.
 # (The repo's mvnw wrapper is broken — it was committed without its .mvn
 # files — so the build uses the Maven from the base image instead.)
+#
+# The build context is the REPO ROOT (see docker-compose.yml): the
+# engine lives in battle-engine/ and must be installed into the local
+# Maven repo first, because battle-service depends on the
+# lucasslf:battle-engine:1.0-SNAPSHOT artifact and it is never
+# published anywhere. The engine has zero dependencies, so this is
+# fast and needs no network beyond the base image.
 FROM maven:3.9-eclipse-temurin-21 AS build
 WORKDIR /build
-COPY pom.xml ./
-COPY src ./src
+COPY battle-engine/pom.xml battle-engine/
+COPY battle-engine/src battle-engine/src
+RUN mvn -q -f battle-engine/pom.xml install -DskipTests
+COPY battle-service/pom.xml ./
+COPY battle-service/src ./src
 RUN mvn -q package -DskipTests
 
 # Runtime stage: JRE 21 only, no build tools.
