@@ -425,10 +425,13 @@ What is faithful now:
   every 13 turns, with 0 bullet hits in that round (every volley
   collided mid-air); the round lasted 1726 turns and both died
   with 0 energy. At a collision the two bullets were ~9.4 px
-  apart, headings exactly opposite. This engine checks pairwise
+  apart, headings exactly opposite. This engine checked pairwise
   end-of-turn distance ≤ `BattleConfig.bulletHitBulletDistance`
-  (default 10.0) and destroys both bullets, queuing a
+  (default 10.0) and destroyed both bullets, queuing a
   `BulletHitBulletEvent` for both owners (no `BulletMissedEvent`).
+  **Superseded by slice 7** (below): the distance check was
+  wrong, and the probe result it was built on does not reproduce
+  — see the slice-7 section.
 - **Robot–robot collision cancels the move.** Probed: exactly
   one ram event per robot in round 1; the ramming robot's
   `ahead(400)` returned after 15 turns (the collision cancelled
@@ -758,11 +761,187 @@ both measured, neither fully explained:
   moving case against the new engine's. Do not change the
   bullet-bullet check speculatively; the slice-4 probe pins the
   simultaneous case and the moving case is not yet understood.
+  **Resolved by slice 7** (below): the slice-4 probe result does
+  not reproduce, the offset probe does not reproduce either, and
+  the old engine's rule is a segment-crossing test, not a
+  distance threshold.
 - Related: rounds now run 2,670 turns/round vs the old engine's
   2,028, and 434/1032 deaths (42%) are inactivity — robots stop
   firing after ~3,500 turns in long rounds (backfix-check seed 1:
   last shot ~3514, death ~3965 = last activity + 451). Why firing
-  stops in long rounds is still open.
+  stops in long rounds is still open. **Diagnosed in slice 7**
+  (below): energy depletion, not an engine bug — the robots reach
+  ~0 energy and cannot afford to fire.
+
+## Slice 7: bullet-bullet is a segment-crossing test, not a distance check
+
+Slice 7 replaces the slice-4 end-of-turn distance check with the
+old engine's actual rule, and closes most of the remaining score
+gap. The work is in `reference-battles/slice7-batch/` (probe
+scripts, the 20-battle batch) and `reference-battles/probe/`; the
+behavioral spec the implementation follows is
+`reference-battles/slice7-bullet-bullet-spec.md` (local-only, never
+uploaded; plain-English behavior, no copied code or comments).
+
+**The old engine's rule.** Two bullets collide only when the
+straight-line paths they travelled during their most recent
+movement actually cross. Coming close is not enough; ending the
+turn near each other is not enough. A bullet that has not moved
+yet has no segment and cannot collide until after its first
+movement. Parallel — including collinear/overlapping — segments
+never intersect, even if they overlap. Per turn, bullets are
+processed one at a time in shuffled order (seeded, so
+deterministic); per bullet the checks run wall, then robot, then
+bullet, and the first hit stops the rest. The bullet check
+compares this bullet's current segment against the other bullet's
+most recent segment (this turn's if already processed, else last
+turn's). Same-robot bullets never collide. On a collision both
+bullets are destroyed at once, each reported position rewound to
+the start of its own most recent movement; both owners get a
+bullet-hit-bullet event; the destroyed bullet stays in explosion
+state 17 turns, then is removed. The same segment is what the
+robot hit test uses: a bullet hits a robot when its movement
+segment passes through the robot's 36x36 box, not merely when it
+ends the turn inside the box. A bullet whose new position is
+within 3 px of an arena edge is destroyed as a wall hit (no
+further checks).
+
+**Why the probes forced this.** The slice-4 stationary probe
+(100 BBB, 0 hits, `bbb-0009`) does NOT reproduce: re-running the
+same robots gives 0 BBB and 48-49 hits, and the slice-6 offset
+probe (100 BBB, 0 hits) does not reproduce either. Fresh probes
+all agree: single head-on volleys, 30 rounds — 0 BBB, both
+bullets hit every time (min end-of-turn distance 1.87 px, min
+swept distance 0.25 px, segments parallel, offset ~0.003 px);
+repeated firing, rounds 0 and 1, 3 battles — 0 BBB in both
+rounds, ~50 volleys per robot per round, all hit; lateral-offset
+volleys (exp1a, offsets 6/12/20/30 px, 3 rounds each) — 0 BBB at
+every offset, 291-293 of ~300 bullets hit. Head-on volleys are
+essentially exactly collinear (lateral offset ~1e-6 px), so under
+the segment rule they never cross and never collide — which is
+what the old engine does. The old engine's snapshot data agrees
+in shape: colliders cluster at 10-17 px end-of-turn distance, not
+0-10 (inverted vs a distance rule), and only 2 of 11,064 pairs
+had same-turn segments that cross.
+
+**What changed in the engine.** `BattleConfig.bulletHitBulletDistance`
+is gone; `bulletWallMargin` (default 3.0) and
+`bulletExplosionTurns` (default 17) are added. `BulletState`
+gains `prevX`/`prevY` (start of the most recent movement),
+`hasSegment` (false until the first move) and
+`explosionTurnsLeft`. `BattleEngine.moveBullets()` now processes
+bullets one at a time in `Collections.shuffle(order, random)`
+order; per bullet: record the segment start, move, wall check
+(within 3 px of an edge), robot check via `segmentHitsBox`
+(Liang-Barsky, 36x36 box), bullet check via `segmentsIntersect`
+(parametric crossing, `denom == 0` means parallel/collinear and
+never intersects, epsilon only guards exact endpoint touch). On a
+bullet-bullet collision both bullets are destroyed, positions
+rewound to segment starts, events for both owners, and the check
+stops at the first collision (one per bullet per turn). The old
+`checkBulletBulletCollisions()` (end-of-turn distance) is deleted.
+Only live bullets are written to the turn event's bullets list;
+exploding bullets are tracked internally for 17 turns and not
+rendered, so the recording format and size are stable.
+One deliberate deviation from the spec, documented here: the
+turn order is NOT restructured — robots still move before bullets
+in `applyTurnLocked` (fires, movement, bullets, robot collisions,
+radar, cooling), while the spec has bullets before robot movement.
+So the robot hit test uses the robots' post-move positions. This
+is the leading suspect for the remaining hit-rate gap (below).
+
+**20-battle batch (seeds 1-20, 50 rounds, 800x600, no cap).**
+`reference-battles/slice7-batch/` (run-batch.py, summarize.py,
+results.txt, batch-totals.json, summary.json; rec-1.jsonl kept as
+the sample, the rest deleted after aggregating).
+
+| | slice 7 | slice 6 | old-engine baseline |
+|---|---|---|---|
+| A score mean | 5649.7 | 3863.1 | 6087 |
+| B score mean | 5590.6 | 4107.1 | 5926 |
+| A bullet damage | 3703.0 | 2185.4 | 4117 |
+| B bullet damage | 3659.8 | 2314.4 | 3988 |
+| A survival | 1262.5 | 1187.5 | 1238 |
+| B survival | 1212.5 | 1232.5 | 1208 |
+| A wins by score | 12 | 9 | 12 |
+| bullet_hit_bullet (total) | 552 | 40,859 | ~1,320 (~66/battle) |
+| hit rate A / B | 0.355 / 0.349 | 0.384 / 0.400 | 0.418 / 0.424 |
+| damage/turn A / B | 0.0365 / 0.0361 | 0.0164 / 0.0173 | 0.0414 / 0.0423 |
+| shots/turn A / B | 0.0262 / 0.0263 | 0.0260 / 0.0262 | 0.0253 / 0.0255 |
+| turns/round | 2,027 | 2,670 | 2,028 |
+| inactivity deaths | 281 | 434 | — |
+| drawn rounds (total) | 10 | 32 | — |
+
+Scores are now 93% (A) and 94% (B) of baseline, bullet damage
+90% / 92%, survival essentially at baseline, turns/round 2,027 vs
+the old engine's 2,028. The bullet-bullet rate fell from 58.5%
+of shots to 0.52% (552 of 106,313), vs the old engine's ~1.3%.
+The self-test is 126 checks, all passing (was 111).
+
+**The ~3,500-turn firing stop, diagnosed (open item b).** It is
+energy depletion, not an engine bug. In long rounds both robots
+lose ~25 energy per 1,000 turns (firing costs + bullet and wall
+damage, minus hit bonuses) and reach ~0 energy at ~3,500-3,600
+turns; at 0 energy a robot cannot afford to fire (power 1 costs
+1), so all firing stops even though both robots are alive, still
+moving, and still scanning (rec-1.jsonl round 1: A energy 1 at
+t=3590, 0 at t=3594; gun still spinning 20 deg/turn; scans
+continue at t=3623/3628/3629 but no shots). With no bullets
+flying neither robot is hit, so neither is "active", and after
+450 inactive turns the inactivity detector drains them and the
+round ends — the detector working as designed, ending a
+stalemate the old engine's inactivity rule would end the same
+way. No engine fix; the smoke robots are simply evenly matched
+enough to stalemate. Inactivity deaths fell 434 to 281 because
+rounds are shorter now (robots die by bullets faster).
+
+**getRoundNum 0-based (open item a).** The fix landed in slice 6
+(`RobotHost.getRoundNum()` returns `engine.round - 1`); slice 7
+adds the missing self-test check (`RoundNumRobot` records
+[0, 1, 2] over 3 rounds). Done.
+
+**What is still open — read before claiming parity.**
+- Hit rate is 0.355/0.349 vs the old engine's 0.418/0.424, and
+  it FELL from slice 6 (0.384/0.400) even though the bullet-bullet
+  rate collapsed. The segment robot-hit test is a superset of the
+  point test (snapshot validation: it adds ~40 hits), so it is not
+  the cause. The leading suspect is the turn-order deviation
+  above (robots move before bullets, so the hit test uses
+  post-move positions; the old engine checks bullets before the
+  robots move). Restructuring `applyTurnLocked` to bullets-before-
+  robots is the follow-up slice to test this; it was not done
+  here because it is a separate, riskier change and the scores are
+  already at 93-94% of baseline.
+- The spec's exact segment rule, as reconstructed from snapshot
+  data, does NOT predict the snapshot bullet-bullet pairs
+  (validate-spec.py: TP=1, FP=38, FN=98, recall 0.010 against 99
+  ground-truth pairs). The snapshot reconstruction cannot recover
+  the per-turn shuffled processing order or which segment was
+  "most recent" at check time, so this is a limitation of the
+  reconstruction, not necessarily of the spec — but it is an
+  honest gap: the batch (scores, damage, BBB rate) is the
+  validation that matters, and it moved strongly toward the old
+  engine. The worked example (a pair that missed by a hair under
+  the reconstruction yet collided in the real engine) is in the
+  slice-7 notes.
+- The spec's head-on regression constraint (the stationary
+  head-on case "must still collide") does not hold as stated:
+  fresh probes show head-on volleys essentially never collide on
+  the old engine, and the slice-4 probe result it rested on does
+  not reproduce. The geometric explanation in the spec (the two
+  firing headings are not exactly opposite, so the segments cross
+  at a shallow angle) is insufficient as stated: for head-on
+  volleys the two lines intersect at the firing robot, not
+  mid-flight, unless the heading deviations are same-sign. The
+  engine implements the spec's rule (parallel never intersects),
+  which matches the fresh probes; the constraint as worded is
+  superseded by the probe evidence.
+- The bullet-bullet rate is now 27.6/battle vs the old engine's
+  ~66/battle (42% of it). Same order of magnitude, but the old
+  engine collides more often than the segment rule alone
+  predicts — consistent with the snapshot-validation gap above.
+  Whether the difference is the shuffled-order segment choice or
+  something else is not pinned down.
 
 ## API surface
 
@@ -852,24 +1031,21 @@ stdout, exactly as the old runner did.
 
 ## What's deferred (later slices)
 
-- Slice 6 (remaining): bullet-bullet collisions in the moving
-  case. Scoring verification is DONE in the sense that the
-  per-turn rates are now measured on both engines (old: shots/turn
-  0.0253–0.0255, hit rate 0.418–0.424, damage/turn 0.0414–0.0423;
-  new: shots/turn 0.0260–0.0262, hit rate 0.384–0.400,
-  damage/turn 0.0164–0.0173) and two real bugs are fixed (back()
-  never completing; scan-triggered fire using the wrong gun
-  heading). What remains is the bullet-bullet check: 58.5% of our
-  shots die to it vs 1.3% on the old engine, and the old engine's
-  check is not a plain distance check (it rarely collides bullets
-  even at ≤3 px in smoke battles, yet collides them at 9.38 px in
-  the stationary probe). The firing offset was ruled out by a fresh
-  probe; the moving-case geometry is the next investigation. Also
-  still open: why robots stop firing after ~3,500 turns in long
-  rounds (42% of deaths are inactivity), and the stale
-  heat-shooter drain discrepancy (13 turns), which does not affect
-  the inactivity rule. The RoboRumble-style APS mirror ladder is
-  still unbuilt.
+- Slice 7 (remaining): the hit-rate gap and the turn order.
+  The bullet-bullet check is done (slice 7): 0.52% of shots die
+  to it vs 1.3% on the old engine, scores 93-94% of baseline.
+  What remains is the hit rate (0.355/0.349 vs the old engine's
+  0.418/0.424) — the leading suspect is the turn-order deviation
+  (robots move before bullets; the old engine checks bullets
+  before the robots move). Restructuring `applyTurnLocked` to
+  bullets-before-robots is the follow-up slice to test this. The
+  ~3,500-turn firing stop is diagnosed (energy depletion, not a
+  bug) and needs no fix. The stale heat-shooter drain discrepancy
+  (13 turns) is still open but does not affect the inactivity
+  rule. The RoboRumble-style APS mirror ladder is still unbuilt.
+  The old engine's bullet-bullet rate (~66/battle) is still above
+  ours (27.6/battle); whether the difference is the shuffled-order
+  segment choice is not pinned down (see the slice-7 section).
 - Mongo recording writer (battle-service integration).
 - Sandboxing: data-directory confinement, quota enforcement,
   CPU/memory limits.
