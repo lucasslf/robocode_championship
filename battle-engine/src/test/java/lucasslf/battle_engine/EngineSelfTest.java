@@ -3,13 +3,17 @@ package lucasslf.battle_engine;
 import java.io.StringWriter;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import lucasslf.battle_engine.recording.JsonLinesRecordingWriter;
 import lucasslf.battle_engine.test.AccelRobot;
+import lucasslf.battle_engine.test.DroidSweeperRobot;
 import lucasslf.battle_engine.test.GunRadarRobot;
 import lucasslf.battle_engine.test.MoverRobot;
 import lucasslf.battle_engine.test.NoOpRobot;
+import lucasslf.battle_engine.test.RescanRobot;
+import lucasslf.battle_engine.test.ScanLoggerRobot;
 import lucasslf.battle_engine.test.ShooterRobot;
 import lucasslf.battle_engine.test.TurnMoveRobot;
 import lucasslf.battle_engine.test.WallRobot;
@@ -37,6 +41,11 @@ public final class EngineSelfTest {
         testTurnRateVsVelocity();
         testWallStop();
         testGunRadarTurnRates();
+        testScanRuleGeometry();
+        testSlowSweepScans();
+        testStationaryRadarNoScan();
+        testRescanFrozenRadar();
+        testDroidNeverScans();
         if (failures == 0) {
             System.out.println("EngineSelfTest: ALL CHECKS PASSED");
         } else {
@@ -312,6 +321,166 @@ public final class EngineSelfTest {
         check("gun/radar: radar turns 45 deg/turn for 8 inter-turn steps, gun still", radarOk);
     }
 
+    // --- slice 3: radar / scan rule -----------------------------------
+
+    /**
+     * Slice 3: the scan rule's geometry, unit-checked directly on the
+     * helpers. Scanner at (400, 300); target due north at (400, 500),
+     * so the target's 36x36 box spans about +/-5.6 degrees around
+     * bearing 0.
+     */
+    private static void testScanRuleGeometry() {
+        RobotState scanner = new RobotState();
+        scanner.x = 400;
+        scanner.y = 300;
+        scanner.prevRadarHeading = 0;
+        scanner.radarHeading = Math.toRadians(45);
+        RobotState target = new RobotState();
+        target.x = 400;
+        target.y = 500;
+
+        // A 45-degree clockwise sweep from bearing 0 crosses the span.
+        check("scan geometry: 45 deg CW sweep across the span hits",
+                BattleEngine.scanArcHitsTarget(scanner, target, Math.toRadians(45)));
+        // Same sweep, target at bearing 60 degrees: the arc misses.
+        RobotState farTarget = new RobotState();
+        farTarget.x = 400 + 200 * Math.sin(Math.toRadians(60));
+        farTarget.y = 300 + 200 * Math.cos(Math.toRadians(60));
+        check("scan geometry: 45 deg CW sweep misses a target at 60 deg",
+                !BattleEngine.scanArcHitsTarget(scanner, farTarget, Math.toRadians(45)));
+        // Counter-clockwise sweep across the span hits; the 60-degree
+        // target is missed on that side too.
+        scanner.radarHeading = Math.toRadians(-45);
+        check("scan geometry: 45 deg CCW sweep across the span hits",
+                BattleEngine.scanArcHitsTarget(scanner, target, Math.toRadians(-45)));
+        check("scan geometry: 45 deg CCW sweep misses a target at 60 deg",
+                !BattleEngine.scanArcHitsTarget(scanner, farTarget, Math.toRadians(-45)));
+        // A zero-width sweep never fires, however close the bearing.
+        check("scan geometry: zero sweep never hits",
+                !BattleEngine.scanArcHitsTarget(scanner, target, 0));
+        // rescan(): fires when the radar heading is inside the span.
+        scanner.radarHeading = 0;
+        check("scan geometry: rescan fires with the heading inside the span",
+                BattleEngine.radarHeadingInTargetSpan(scanner, target));
+        scanner.radarHeading = Math.toRadians(30);
+        check("scan geometry: rescan does not fire 30 deg off the target",
+                !BattleEngine.radarHeadingInTargetSpan(scanner, target));
+        // A span straddling the -180/+180 seam is measured, not wrapped.
+        RobotState southTarget = new RobotState();
+        southTarget.x = 400;
+        southTarget.y = 100;
+        double[] span = BattleEngine.targetAngularSpan(scanner, southTarget, 0);
+        check("scan geometry: span straddling the seam contains -180 deg",
+                span[0] <= -Math.PI && span[1] >= -Math.PI);
+        check("scan geometry: seam span is narrow (5..15 deg)",
+                Math.toDegrees(span[1] - span[0]) > 5 && Math.toDegrees(span[1] - span[0]) < 15);
+    }
+
+    /**
+     * Slice 3: a 1-degree/turn sweep across a stationary target must
+     * produce runs of scans on consecutive turns (the target is in
+     * the beam for several turns in a row), and the events must arrive
+     * in turn order with none dropped. A small arena keeps the target's
+     * angular span wide enough (over 4 degrees at any placement) for
+     * a run of at least 4 consecutive scans.
+     */
+    private static void testSlowSweepScans() throws Exception {
+        UUID battleId = UUID.fromString("66666666-6666-6666-6666-666666666666");
+        BattleConfig config = BattleConfig.builder().seed(5).rounds(1)
+                .battlefieldWidth(300).battlefieldHeight(300).build();
+        ScanLoggerRobot sweeper = new ScanLoggerRobot(true);
+        String recording = runSpecsToString(battleId, config,
+                RobotSpec.fromInstance("Sweeper", sweeper),
+                RobotSpec.fromInstance("Target", new NoOpRobot()));
+        List<Long> turns = scanTurns(recording, "Sweeper");
+        check("slow sweep: scans recorded", !turns.isEmpty());
+        check("slow sweep: a run of at least 4 consecutive scan turns",
+                longestConsecutiveRun(turns) >= 4);
+        List<Long> delivered = sweeper.scanTimes();
+        boolean increasing = true;
+        for (int i = 1; i < delivered.size(); i++) {
+            if (delivered.get(i) <= delivered.get(i - 1)) {
+                increasing = false;
+            }
+        }
+        check("slow sweep: scan events delivered in increasing turn order", increasing);
+        check("slow sweep: delivered scans == recorded scans",
+                delivered.size() == turns.size());
+
+        // Counter-clockwise: the arc is direction-aware, so a left
+        // sweep scans just as well.
+        UUID ccwId = UUID.fromString("77777777-7777-7777-7777-777777777777");
+        BattleConfig ccwConfig = BattleConfig.builder().seed(6).rounds(1)
+                .battlefieldWidth(300).battlefieldHeight(300).build();
+        String ccwRecording = runSpecsToString(ccwId, ccwConfig,
+                RobotSpec.fromInstance("Sweeper", new ScanLoggerRobot(false)),
+                RobotSpec.fromInstance("Target", new NoOpRobot()));
+        List<Long> ccwTurns = scanTurns(ccwRecording, "Sweeper");
+        check("slow sweep CCW: scans recorded", !ccwTurns.isEmpty());
+        check("slow sweep CCW: a run of at least 4 consecutive scan turns",
+                longestConsecutiveRun(ccwTurns) >= 4);
+    }
+
+    /** Slice 3: a stationary radar with no rescan() never scans. */
+    private static void testStationaryRadarNoScan() throws Exception {
+        UUID battleId = UUID.fromString("88888888-8888-8888-8888-888888888888");
+        BattleConfig config = BattleConfig.builder().seed(5).rounds(1).maxTurnsPerRound(100).build();
+        String recording = runSpecsToString(battleId, config,
+                RobotSpec.fromInstance("StillA", new NoOpRobot()),
+                RobotSpec.fromInstance("StillB", new NoOpRobot()));
+        check("stationary radar: no scans at all", scanTurns(recording, "StillA").isEmpty()
+                && scanTurns(recording, "StillB").isEmpty());
+    }
+
+    /**
+     * Slice 3: rescan() with a frozen radar fires on (nearly) every
+     * turn the target is in the beam, and every such scan really has
+     * the radar heading inside the target's angular span.
+     */
+    private static void testRescanFrozenRadar() throws Exception {
+        UUID battleId = UUID.fromString("99999999-9999-9999-9999-999999999999");
+        BattleConfig config = BattleConfig.builder().seed(5).rounds(1).build();
+        String recording = runSpecsToString(battleId, config,
+                RobotSpec.fromInstance("Rescanner", new RescanRobot()),
+                RobotSpec.fromInstance("Target", new NoOpRobot()));
+        List<Long> turns = scanTurns(recording, "Rescanner");
+        check("rescan: scans recorded", !turns.isEmpty());
+        long firstScan = turns.get(0);
+        long lastTurn = lastTurnInRecording(recording);
+        long afterFreeze = turns.stream().filter(t -> t > firstScan).count();
+        check("rescan: scans on at least 95% of the turns after the freeze",
+                afterFreeze >= 0.95 * (lastTurn - firstScan));
+        boolean allInBeam = true;
+        for (long t : turns) {
+            if (t <= firstScan) {
+                continue;
+            }
+            TurnState s = turnState(recording, "Rescanner", t);
+            TurnState target = turnState(recording, "Target", t);
+            if (!radarHeadingInSpanDegrees(s, target)) {
+                allInBeam = false;
+                System.out.println("  rescan not in beam at turn " + t);
+            }
+        }
+        check("rescan: every post-freeze scan has the radar heading in the target span", allInBeam);
+    }
+
+    /**
+     * Slice 3: a droid never scans, even while its radar sweeps with
+     * its body.
+     */
+    private static void testDroidNeverScans() throws Exception {
+        UUID battleId = UUID.fromString("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
+        BattleConfig config = BattleConfig.builder().seed(5).rounds(1).build();
+        String recording = runSpecsToString(battleId, config,
+                RobotSpec.fromInstance("Droid", new DroidSweeperRobot()),
+                RobotSpec.fromInstance("Target", new NoOpRobot()));
+        check("droid: radar really sweeps with the body (test is not vacuous)",
+                radarHeadingDelta(recording, "Droid", 0, 10) > 0);
+        check("droid: no scans despite the radar sweeping with the body",
+                scanTurns(recording, "Droid").isEmpty());
+    }
+
     // --- helpers ------------------------------------------------------
 
     private static String runToString(UUID battleId, BattleConfig config, String nameA, String nameB) throws Exception {
@@ -334,6 +503,104 @@ public final class EngineSelfTest {
         try (var lines = Files.lines(file)) {
             return lines.filter(line -> line.contains(needle)).count();
         }
+    }
+
+    /** Turns on which the named scanner recorded a scan event, in order. */
+    private static List<Long> scanTurns(String recording, String scanner) {
+        List<Long> turns = new ArrayList<>();
+        String marker = "\"type\":\"scan\"";
+        int i = recording.indexOf(marker);
+        while (i >= 0) {
+            int lineEnd = recording.indexOf('\n', i);
+            String line = lineEnd < 0 ? recording.substring(i) : recording.substring(i, lineEnd);
+            if (line.contains("\"scanner\":\"" + scanner + "\"")) {
+                int t = line.indexOf("\"turn\":") + 7;
+                int e = t;
+                while (e < line.length() && Character.isDigit(line.charAt(e))) {
+                    e++;
+                }
+                turns.add(Long.parseLong(line.substring(t, e)));
+            }
+            i = recording.indexOf(marker, i + 1);
+        }
+        return turns;
+    }
+
+    /** Longest run of consecutive turns in the given (ordered) list. */
+    private static long longestConsecutiveRun(List<Long> turns) {
+        long best = 0;
+        long run = 0;
+        long prev = Long.MIN_VALUE;
+        for (long t : turns) {
+            run = (t == prev + 1) ? run + 1 : 1;
+            best = Math.max(best, run);
+            prev = t;
+        }
+        return best;
+    }
+
+    /** Largest turn number on a round-1 turn line. */
+    private static long lastTurnInRecording(String recording) {
+        long last = -1;
+        int i = recording.indexOf("\"type\":\"turn\"");
+        while (i >= 0) {
+            int lineEnd = recording.indexOf('\n', i);
+            String line = lineEnd < 0 ? recording.substring(i) : recording.substring(i, lineEnd);
+            if (line.contains("\"round\":1")) {
+                int t = line.indexOf("\"turn\":") + 7;
+                int e = t;
+                while (e < line.length() && Character.isDigit(line.charAt(e))) {
+                    e++;
+                }
+                last = Math.max(last, Long.parseLong(line.substring(t, e)));
+            }
+            i = recording.indexOf("\"type\":\"turn\"", i + 1);
+        }
+        return last;
+    }
+
+    /**
+     * True when the scanner's recorded radar heading (degrees) lies
+     * inside the target's 36x36 angular span, computed from the
+     * recorded positions.
+     */
+    private static boolean radarHeadingInSpanDegrees(TurnState scanner, TurnState target) {
+        double min = Double.POSITIVE_INFINITY;
+        double max = Double.NEGATIVE_INFINITY;
+        boolean first = true;
+        double ref = 0;
+        for (int i = 0; i < 4; i++) {
+            double cx = target.x() + (i % 2 == 0 ? -18.0 : 18.0);
+            double cy = target.y() + (i < 2 ? -18.0 : 18.0);
+            double rel = normalizeDegrees(Math.toDegrees(Math.atan2(cx - scanner.x(), cy - scanner.y()))
+                    - scanner.radarHeading());
+            if (first) {
+                ref = rel;
+                first = false;
+            } else {
+                while (rel - ref > 180) {
+                    rel -= 360;
+                }
+                while (rel - ref < -180) {
+                    rel += 360;
+                }
+            }
+            min = Math.min(min, rel);
+            max = Math.max(max, rel);
+        }
+        return min <= 0 && max >= 0;
+    }
+
+    /** Normalizes degrees to (-180, 180]. */
+    private static double normalizeDegrees(double d) {
+        d %= 360;
+        if (d <= -180) {
+            d += 360;
+        }
+        if (d > 180) {
+            d -= 360;
+        }
+        return d;
     }
 
     private static long countOccurrences(String text, String needle) {
