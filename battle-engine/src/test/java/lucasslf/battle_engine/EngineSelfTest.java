@@ -7,6 +7,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import lucasslf.battle_engine.recording.JsonLinesRecordingWriter;
+import lucasslf.battle_engine.recording.RecordingReader;
 import lucasslf.battle_engine.test.AccelRobot;
 import lucasslf.battle_engine.test.AimerRobot;
 import lucasslf.battle_engine.test.BackMoverRobot;
@@ -70,6 +71,7 @@ public final class EngineSelfTest {
         testGetRoundNumZeroBased();
         testTurnOrderBulletsBeforeRobots();
         testRobotCollisionCancelsMove();
+        testRecordingReplays();
         if (failures == 0) {
             System.out.println("EngineSelfTest: ALL CHECKS PASSED");
         } else {
@@ -1007,6 +1009,58 @@ public final class EngineSelfTest {
         TurnState later = turnState(recording, "Rammer", 450);
         check("robot collision: rammer stays at its pre-move position after the collision",
                 Math.abs(atHit.x() - later.x()) < 0.01 && Math.abs(atHit.y() - later.y()) < 0.01);
+    }
+
+    /**
+     * Slice 9 (watchability check): a recording produced by a real
+     * battle replays through RecordingReader and reconstructs the
+     * same battle — same participants, same rounds and turns, same
+     * final scores as the engine returned. The reader itself validates
+     * turn/round ordering and battle_ended coverage while replaying,
+     * so a corrupt recording fails here instead of replaying garbage.
+     */
+    private static void testRecordingReplays() throws Exception {
+        UUID battleId = UUID.fromString("22222222-2222-2222-2222-222222222222");
+        BattleConfig config = BattleConfig.builder().seed(7).rounds(2).build();
+        Path recordingFile = Files.createTempFile("replay-battle-", ".jsonl");
+        List<BattleResult> results;
+        try (JsonLinesRecordingWriter recording = new JsonLinesRecordingWriter(recordingFile)) {
+            BattleEngine engine = new BattleEngine(battleId, config, recording);
+            // Two DuelRobots under distinct names: they fight forever
+            // (fire whenever cool), so both rounds run to a death and
+            // the battle completes — robots that stop acting (Shooter,
+            // Mover) get the match killed for inactivity instead.
+            results = engine.runBattle(List.of(
+                    RobotSpec.fromInstance("DuelA", new DuelRobot()),
+                    RobotSpec.fromInstance("DuelB", new DuelRobot())));
+        }
+        RecordingReader.Replay replay = RecordingReader.replay(recordingFile);
+        check("replay: battleId matches", battleId.toString().equals(replay.battleId));
+        check("replay: participants are the two robots",
+                replay.participants.equals(List.of("DuelA", "DuelB")));
+        check("replay: 2 rounds", replay.rounds == 2);
+        check("replay: turn events present", replay.turns > 0);
+        check("replay: battle_ended reason is completed", "completed".equals(replay.endReason));
+        for (BattleResult result : results) {
+            RecordingReader.Result replayed = replay.results.get(result.robotName());
+            check("replay: final score matches engine for " + result.robotName(),
+                    replayed != null && replayed.score == result.score());
+            check("replay: bullet damage matches engine for " + result.robotName(),
+                    replayed != null && replayed.bulletDamage == result.bulletDamage());
+            RecordingReader.RobotState last = replay.lastStates.get(result.robotName());
+            check("replay: last turn state present for " + result.robotName(), last != null);
+        }
+        // A truncated recording (no battle_ended) must fail loudly.
+        Path truncated = Files.createTempFile("replay-truncated-", ".jsonl");
+        List<String> lines = Files.readAllLines(recordingFile);
+        Files.write(truncated, lines.subList(0, lines.size() / 2));
+        boolean failed = false;
+        try {
+            RecordingReader.replay(truncated);
+        } catch (IllegalStateException e) {
+            failed = true;
+        }
+        check("replay: truncated recording fails instead of replaying", failed);
     }
 
     // --- helpers ------------------------------------------------------
