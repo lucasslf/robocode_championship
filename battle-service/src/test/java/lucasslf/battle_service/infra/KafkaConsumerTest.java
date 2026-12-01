@@ -1,0 +1,107 @@
+package lucasslf.battle_service.infra;
+
+import lucasslf.battle_service.event.BattleCreatedEvent;
+import lucasslf.battle_service.event.RobotCreatedEvent;
+import lucasslf.battle_service.service.BattleService;
+import lucasslf.battle_service.service.RobotService;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+
+import java.util.UUID;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+@ExtendWith(MockitoExtension.class)
+class KafkaConsumerTest {
+
+    @Mock
+    BattleService battleService;
+
+    @Mock
+    RobotService robotService;
+
+    private KafkaConsumer consumer() {
+        KafkaConsumer consumer = new KafkaConsumer();
+        consumer.battleService = battleService;
+        consumer.robotService = robotService;
+        return consumer;
+    }
+
+    @Test
+    void battleCreatedDispatchesToBattleService() throws Exception {
+        UUID id = UUID.randomUUID();
+        UUID battleId = UUID.randomUUID();
+        UUID championshipId = UUID.randomUUID();
+        UUID robot1 = UUID.randomUUID();
+        UUID robot2 = UUID.randomUUID();
+        String json = "{\"id\":\"" + id + "\""
+                + ",\"battle_id\":\"" + battleId + "\""
+                + ",\"championship_id\":\"" + championshipId + "\""
+                + ",\"robot_1\":\"" + robot1 + "\""
+                + ",\"robot_2\":\"" + robot2 + "\""
+                + ",\"event\":\"BattleCreated\"}";
+
+        consumer().listenToChampionshipEvents(json);
+
+        ArgumentCaptor<BattleCreatedEvent> captor =
+                ArgumentCaptor.forClass(BattleCreatedEvent.class);
+        verify(battleService).handle(captor.capture());
+        BattleCreatedEvent event = captor.getValue();
+        assertEquals(id, event.getId());
+        assertEquals(battleId, event.getBattleId());
+        assertEquals(championshipId, event.getChampionshipId());
+        assertEquals(robot1, event.getRobot1());
+        assertEquals(robot2, event.getRobot2());
+        verifyNoInteractions(robotService);
+    }
+
+    @Test
+    void robotCreatedDispatchesToRobotService() throws Exception {
+        UUID id = UUID.randomUUID();
+        UUID robotId = UUID.randomUUID();
+        String json = "{\"id\":\"" + id + "\""
+                + ",\"robot_id\":\"" + robotId + "\""
+                + ",\"robot_name\":\"SmokeBotA\""
+                + ",\"robot_url\":\"http://localhost:8080/_uploads/robots/smoke.SmokeBotA_1.0.jar\""
+                + ",\"event\":\"RobotCreated\"}";
+
+        consumer().listenToRobotsEvents(json);
+
+        ArgumentCaptor<RobotCreatedEvent> captor =
+                ArgumentCaptor.forClass(RobotCreatedEvent.class);
+        verify(robotService).handle(captor.capture());
+        RobotCreatedEvent event = captor.getValue();
+        assertEquals(id, event.getId());
+        assertEquals(robotId, event.getRobotId());
+        assertEquals("SmokeBotA", event.getRobotName());
+        assertEquals("http://localhost:8080/_uploads/robots/smoke.SmokeBotA_1.0.jar",
+                event.getRobotURL());
+        verifyNoInteractions(battleService);
+    }
+
+    @Test
+    void unknownChampionshipEventIsIgnored() throws Exception {
+        consumer().listenToChampionshipEvents(
+                "{\"id\":\"" + UUID.randomUUID() + "\",\"event\":\"BattleFinished\"}");
+
+        verifyNoInteractions(battleService, robotService);
+    }
+
+    @Test
+    void unknownRobotEventIsIgnored() throws Exception {
+        consumer().listenToRobotsEvents(
+                "{\"id\":\"" + UUID.randomUUID() + "\",\"event\":\"RobotDeleted\"}");
+
+        verifyNoInteractions(battleService, robotService);
+    }
+
+    @Test
+    void malformedJsonThrows() {
+        assertThrows(Exception.class,
+                () -> consumer().listenToChampionshipEvents("not json"));
+    }
+}
