@@ -178,19 +178,23 @@ slice 3/4/5 work):**
 - Data-file quota (200,000) is reported but not enforced; robot data
   files are not confined to their data directory yet.
 
-Observable effect today: the smoke bots (see below) score ~3,080 /
-~2,768 per 50-round battle here vs ~6,000 on the old engine, with
-rounds now resolving by death (0.1 draws/50 rounds) instead of
+Observable effect today: the smoke bots (see below) score ~3,863 /
+~4,107 per 50-round battle here vs ~6,000 on the old engine, with
+rounds now resolving by death (1.6 draws/battle) instead of
 drawing at the cap. Slice 2 proved the gap is **not** movement,
 slice 3 proved it is **not** the scan rule, slice 4 proved it is
 **not** bullets/collisions/energy, and slice 5 proved it is **not**
-round length either (rounds run 1137 turns on average with no cap,
-yet scores went down, not up). The gap is in hit rate (19.9% here)
-and in how much damage each battle accumulates — the per-turn
-bullet damage rate is 0.0222/robot/turn here vs the baseline's
-implied 0.0405–0.0713, so the old engine deals ~1.8–3.2× more
-damage per turn. Scoring itself is the bytecode-derived model;
-the gap is hit rate and/or shots per turn, not scoring.
+round length either (rounds run 2,670 turns on average with no cap,
+yet scores are still ~31–36% low). Slice 6 fixed two real bugs — a
+`back()` that never completed (wall grind) and scan-triggered fire
+using the wrong gun heading (aim error +5° → 0°) — which doubled
+the hit rate (19.9% → ~39%, old engine 42%) and raised bullet
+damage ~76–81% (1244/1280 → 2185/2314). The remaining gap is
+bullet damage per turn: 0.0164–0.0173/robot/turn here vs the old
+engine's **measured** 0.0414–0.0423. Scoring itself is the
+bytecode-derived model; the gap is now dominated by bullet-bullet
+collisions (58.5% of our shots die to them vs 1.3% on the old
+engine) — see "Slice 6" below.
 
 ## Slice 2: movement/physics fidelity
 
@@ -468,8 +472,9 @@ probe, and the collision grind is fixed (ram damage down 5.4×,
 robot_hit down 5.8×), but fewer deaths means more rounds hit
 the 1000-turn cap and draw. **The gap is NOT in
 bullets/collisions/energy.** Decomposing it: our bullet damage
-per turn is 0.0233/robot vs the baseline's implied ~0.0405/robot
-(if old-engine rounds average ~2000 turns), so the old engine
+per turn is 0.0233/robot vs the baseline's 0.0406–0.0423/robot
+(now measured in slice 6: old-engine rounds average 2,028 turns,
+so the baseline rate is 0.0406–0.0423), so the old engine
 deals ~1.7× more damage per turn AND has ~2.1× more turns
 (100k vs 48k per battle) — the two multiply to the 3.7× damage
 gap. Both the per-turn rate difference (more shots/turn? higher
@@ -593,12 +598,171 @@ round-length/draw hypothesis is closed: survival is now in the
 baseline's ballpark (A 1390 vs 1238, B 1105 vs 1208) and the
 remaining gap is almost entirely bullet damage — A 1244 vs
 4117 (3.3×), B 1280 vs 3988 (3.1×). Per-turn damage rate is
-0.0222/robot/turn vs the baseline's implied 0.0405–0.0713
-(depending on the old engine's true average round length,
-unmeasured) — the old engine deals ~1.8–3.2× more bullet damage
-per turn. The gap is now in hit rate and/or shots per turn, not
-round length. The match kill never fired on a real fight (0/20),
-which validates the default thresholds: no false kills.
+0.0222/robot/turn vs the baseline's 0.0406–0.0423 — **now measured
+in slice 6** (old engine's true average round length is ~2,028
+turns/round, so the baseline rate is 0.0406–0.0423, not the
+0.0405–0.0713 range quoted here before measurement) — the old
+engine deals ~1.8–1.9× more bullet damage per turn. The gap is now
+in hit rate and/or shots per turn, not round length. The match kill
+never fired on a real fight (0/20), which validates the default
+thresholds: no false kills.
+
+## Slice 6: scoring verification — two real bugs, gap moved, not closed
+
+Slice 6 measured both engines apples-to-apples and closed most
+of the bullet-damage gap, but not all of it. The work is in
+`reference-battles/slice6-batch/` (scripts, snapshot batches and
+the final 20-battle batch) and `reference-battles/probe/`.
+
+**Measuring the old engine (SnapshotRunner).** The old engine's
+true per-turn rates had never been measured — only implied from
+the baseline totals. `reference-battles/probe/SnapshotRunner.java`
+observes from outside via the public `robocode.control` API: every
+`TurnEndedEvent` snapshot (per-robot energy, gun heat, headings,
+positions, score) and every bullet (id, owner, power, heading,
+position, state, victim). It derives per round per robot: turns,
+shots, hits, misses, bullet-bullet hits, bullet damage (from the
+score snapshot), scans (re-derived with the slice-3 arc-vs-36×36-box
+rule), aim error at fire (bullet heading vs bearing to the victim on
+its creation turn) and flight time. No robot-side logging, so every
+round is complete. Bullet ids are per-robot — key by owner+id, not
+id alone, or most of one robot's bullets are silently dropped.
+Bullet `getHeading()` is **radians** (verified against position
+tracking). A bullet can pass through several terminal states
+(`HIT_VICTIM` then `EXPLODED`) — count resolution once, on first
+terminal sighting. `EXPLODED` bullets (3 in the 3-round validation)
+have victim = owner, not the real victim, and are not hits.
+
+Old engine, 10 battles × 50 rounds, smoke bots
+(`reference-battles/slice6-batch/snapshot-old/`, 1,014,045 turns,
+~2,028 turns/round): A shots/turn 0.0253, hit rate 0.418, damage
+41,967, damage/turn 0.0414, damage/battle 4,197; B shots/turn
+0.0255, hit rate 0.424, damage 42,861, damage/turn 0.0423,
+damage/battle 4,286. Combined shots/turn 0.0508. Aim error mean
+0.02° median 0.00, |err|>10 frac 0.000 (n=50,286). Fire distance
+mean 363 px median 368. Bullet-bullet hits: 660 total over the 10
+battles (66/battle, 1.3% of shots); per round, 411/500 rounds have
+zero, and the per-round destroyed fraction is bimodal-low (mean
+0.022, median 0.000). **This pins the baseline's true damage
+rate: 0.0406–0.0423/robot/turn, not the 0.0405–0.0713 range
+quoted in slice 5 (which depended on the old engine's average
+round length, now measured at ~2,028 turns/round).**
+
+Scoring itself was verified NOT to be the bug: the slice-5
+recording's bullet damage matches `BattleResult` exactly, and
+`ScoreKeeper` is `4·power+2·max(power−1,0)` per hit.
+
+**Fix 1 — `back()` never completes (movement bug).**
+`BattleEngine.updateMovement` consumed remaining distance as
+`moveRemaining -= Math.abs(step)`. For a backward move
+`moveRemaining` is negative and `step` is negative, so subtracting
+`|step|` makes it *more* negative forever — the move never
+completes. Evidence: the new engine's robots ping-ponged into the
+same wall every ~70 turns (wall hits perfectly periodic, ~30/round
+vs ~1/round on the old engine), and wall deaths were half of all
+deaths. `reference-battles/probe/BackProbe.java` (BackRobot does
+`back(100)` then idles): before the fix the robot travelled
+499.7 px and `back(100)` only "returned" via the wall; after,
+99.0 px and returned on turn 18. Fix: `s.moveRemaining -= step;`
+(signed). `testBackMoveCompletes` pins it.
+
+**Fix 2 — scan-triggered fire used the wrong gun heading (aim
+bug).** The new engine dispatches events only after the turn, so
+by dispatch time the gun has swept ~5° past the target (gun turns
+20°/turn; a scan fires the arc-crossing, the fire executes next
+turn). Before the fix the new engine's aim error was mean +5.00°
+median 6.26°, 38.5% of shots |error|>10° (n=3165), while the old
+engine fires with the gun on target (aim mean 0.02°). Fix, no
+config change, no hardcoded angle: `RobotState.PendingFire`
+(power, heading); `RobotHost.scanFireHeading` is set only while
+dispatching a `ScannedRobotEvent`, to the body heading plus the
+event bearing read under the engine lock, and cleared in `finally`;
+`RobotHost.queueFire` captures that heading when set (else the
+gun heading at call time) and `BattleEngine.fireBullet` takes the
+heading as a parameter. `testScanTriggeredFireUsesScanHeading`
+pins it (first shot flies along the scan bearing, err 0.00°).
+JuniorRobots do not get this — they poll the scanned event and
+fire later from `run()`, outside any dispatch.
+
+Also fixed in passing: `getRoundNum()` is 0-based on the old
+engine (trace proves the first round is 0) but the new engine
+returned 1-based; `RobotHost.getRoundNum()` and
+`BattleEngine.buildRobotStatus` now return `round − 1`.
+`RoundEndedEvent.getRound()` is still unpinned — unknown whether
+it is 0-based on the old engine.
+
+**Batch (slice6-batch, both fixes, seeds 1–20, 50 rounds,
+800×600, no cap):** A mean 3863 (2689–4765), B mean 4107
+(3170–5032), A wins 9/20 by score, firsts A 23.8 / B 24.6, bullet
+damage A 2185 / B 2314, survival A 1187 / B 1232, drawn rounds
+1.6/battle, turns 2,669,869 (2,670/round), shots 139,458,
+hit rate A 0.384 / B 0.400, aim error mean 0.0 median 0.0 stdev
+0.25, |err|>10 frac 0.0, fire distance mean 357 px, deaths 1032
+(inactivity 434, bullet 598), wall hits 344, `endReason`
+completed 20/20, 0 match kills. Raw results:
+`reference-battles/slice6-batch/results.txt`, stats:
+`reference-battles/slice6-batch/summary.json`, sample recording
+`reference-battles/slice6-batch/rec-1.jsonl` (other recordings
+deleted after aggregating).
+
+**Honest result: the gap moved a lot but did NOT close.** Vs
+slice 5 (A 3080 / B 2768, damage 1244/1280, hit rate 0.199):
+scores up ~25–48%, damage up ~76–81%, hit rate ~doubled to
+~0.39 (old engine 0.42), aim error to 0, wall hits to ~0.3/round.
+Vs baseline (6087/5926, damage 4117/3988): scores still ~36–31%
+low, damage still ~47–42% low. Survival now matches baseline
+(1187 vs 1238, 1232 vs 1208).
+
+**What remains open — bullet-bullet collisions (the next
+suspect).** New engine: 40,859 `bullet_hit_bullet` events over the
+20 battles (~2,043/battle, 58.5% of shots destroyed) vs old
+engine 660 over 10 battles (66/battle, 1.3%). Per-round destroyed
+fraction is bimodal on the new engine (0, ~0.5, ~1.0) and mostly
+zero on the old engine. Geometry differs AND the check differs —
+both measured, neither fully explained:
+
+- Shot-event path reconstruction (straight line, 17 px/turn,
+  anchored at the bullet's own first-sighting position):
+  opposing pairs within 25 turns — old engine frac min-dist ≤10 px
+  0.329, ≤17 px 0.513, median 16.7 px (n=8,324); new engine ≤10 px
+  0.541, ≤17 px 0.845, median 9.1 px (n=3,851). New bullets do
+  come closer more often, but old bullets also come within 10 px
+  in ~33% of pairs yet collide only ~2% of the time — a plain
+  end-of-turn distance ≤10 check cannot explain the old engine.
+- ROC-style, old engine (min distance to any opposing live
+  bullet, excluding the resolution turn, 2 battles): even bullets
+  coming within 3 px collide only 1.9% of the time (32/1698);
+  3–6 px 1.3%, 6–10 px 1.1%, 10–17 px 4.1%, 17–34 px 11.9%
+  (n=67, noisy), far 0%. The old engine's check is NOT a simple
+  distance check on end-of-turn positions.
+- Slice-4 probe constraint (still the best direct evidence):
+  `reference-battles/slice4-batch/probe-logs/bbb-0009/` (two
+  stationary robots firing power 1 at each other every 13 turns):
+  100 ok fires each, 100 BBB events each, first fire t=40, first
+  BBB t=48, spacing 13 turns. Bullets were 43.38 px apart at t=47
+  (no collision) and 9.38 apart at t=48 (collision), and had not
+  yet crossed — so a distance threshold in [9.38, 43.38), not a
+  segment-crossing test; 10.0 was chosen as default inside that
+  range, exact value unmeasured. Simultaneous head-on volleys DO
+  collide reliably on the old engine.
+- Fresh slice-6 offset probe
+  (`ProbeBulletBulletOffA/B`, A fires on t%13==0, B on t%13==5 —
+  the smoke bots' typical 5-turn offset, stationary): 100 ok fires
+  each, **100 BBB events each, 0 hits taken** — offset volleys
+  collide just as readily as simultaneous ones. **The firing
+  offset is NOT the reason smoke battles have so few
+  bullet-bullet collisions.** The difference must be the robots'
+  movement (trajectories / firing positions while moving), which
+  is the next investigation — a volley-by-volley comparison of the
+  old engine's bullet trajectories and collision outcomes in the
+  moving case against the new engine's. Do not change the
+  bullet-bullet check speculatively; the slice-4 probe pins the
+  simultaneous case and the moving case is not yet understood.
+- Related: rounds now run 2,670 turns/round vs the old engine's
+  2,028, and 434/1032 deaths (42%) are inactivity — robots stop
+  firing after ~3,500 turns in long rounds (backfix-check seed 1:
+  last shot ~3514, death ~3965 = last activity + 451). Why firing
+  stops in long rounds is still open.
 
 ## API surface
 
@@ -622,7 +786,7 @@ the internet from here), so the local build is plain `javac`/`java`
 — no downloads, no test framework. CI runs the same script.
 
 ```sh
-sh battle-engine/build.sh        # compile + EngineSelfTest (108 checks)
+sh battle-engine/build.sh        # compile + EngineSelfTest (111 checks)
 sh battle-engine/build.sh demo   # full battle, SmokeBotA vs SmokeBotB
 ```
 
@@ -688,19 +852,24 @@ stdout, exactly as the old runner did.
 
 ## What's deferred (later slices)
 
-- Slice 5 (remaining): scoring verification against the reference
-  battles and the RoboRumble-style APS mirror ladder. The
-  inactivity rule and match kill are DONE (this slice). The
-  round-length question is answered: with no cap our rounds run
-  1137 turns on average (was 961 at the 1000-turn cap) and resolve
-  instead of drawing (draws 34.8 → 0.1/battle), but scores went
-  DOWN, not toward baseline — the gap is now the per-turn bullet
-  damage rate (ours 0.0222/robot/turn vs the baseline's implied
-  0.0405–0.0713), i.e. hit rate and/or shots per turn, not round
-  length. The baseline's turn/shot counts were never instrumented,
-  so pinning the old engine's true per-turn rate needs that work.
-  The stale heat-shooter drain discrepancy (13 turns) is also
-  still open, but it does not affect the rule.
+- Slice 6 (remaining): bullet-bullet collisions in the moving
+  case. Scoring verification is DONE in the sense that the
+  per-turn rates are now measured on both engines (old: shots/turn
+  0.0253–0.0255, hit rate 0.418–0.424, damage/turn 0.0414–0.0423;
+  new: shots/turn 0.0260–0.0262, hit rate 0.384–0.400,
+  damage/turn 0.0164–0.0173) and two real bugs are fixed (back()
+  never completing; scan-triggered fire using the wrong gun
+  heading). What remains is the bullet-bullet check: 58.5% of our
+  shots die to it vs 1.3% on the old engine, and the old engine's
+  check is not a plain distance check (it rarely collides bullets
+  even at ≤3 px in smoke battles, yet collides them at 9.38 px in
+  the stationary probe). The firing offset was ruled out by a fresh
+  probe; the moving-case geometry is the next investigation. Also
+  still open: why robots stop firing after ~3,500 turns in long
+  rounds (42% of deaths are inactivity), and the stale
+  heat-shooter drain discrepancy (13 turns), which does not affect
+  the inactivity rule. The RoboRumble-style APS mirror ladder is
+  still unbuilt.
 - Mongo recording writer (battle-service integration).
 - Sandboxing: data-directory confinement, quota enforcement,
   CPU/memory limits.

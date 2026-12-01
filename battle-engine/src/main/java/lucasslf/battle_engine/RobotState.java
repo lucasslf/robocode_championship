@@ -44,7 +44,20 @@ final class RobotState {
     /** Signed radians left to turn the radar. */
     double radarTurnRemaining;
     /** Shots queued by fire()/setFire(); created by the engine, in host order, at the next turn. */
-    final java.util.ArrayList<Double> pendingFires = new java.util.ArrayList<>();
+    final java.util.ArrayList<PendingFire> pendingFires = new java.util.ArrayList<>();
+
+    /**
+     * One queued shot: the power, and the gun heading the bullet
+     * flies along. The heading is captured when the robot calls
+     * fire() — for a fire from an onScannedRobot handler it is the
+     * gun heading at the scan (the bearing to the target's centre),
+     * not the heading after the turn's gun rotation; for any other
+     * fire it is the gun heading at call time (which the gun keeps
+     * until the next turn's movement, so it is also the heading at
+     * creation). See RobotHost.queueFire.
+     */
+    record PendingFire(double power, double heading) {
+    }
     /** stop()/setStop() latched until resume()/setResume(). */
     boolean stopped;
     /** rescan() requested: force a radar check this turn. */
