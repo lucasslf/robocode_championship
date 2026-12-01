@@ -93,6 +93,12 @@ jobs:
           distribution: temurin
           cache: maven
 
+      - name: Install battle-engine
+        # battle-service depends on the lucasslf:battle-engine
+        # 1.0-SNAPSHOT artifact, which is never published: install it
+        # into the local repo first (zero dependencies, no downloads).
+        run: mvn -B -f battle-engine/pom.xml install -DskipTests
+
       - name: Test battle-service
         # Cannot run locally on this project's dev VM: Maven cannot reach
         # Maven Central there (Java HTTP clients are blocked from the
@@ -127,12 +133,16 @@ jobs:
         run: sh battle-engine/build.sh
 
       - name: Build smoke robot jars
+        # Compiled against the engine's robocode.* API (battle-engine
+        # classes from the build.sh step above): the vendored Robocode
+        # jar is gone since slice 9. The engine's RobotLoader also
+        # needs the .properties file in the jar, exactly like Robocode.
         run: |
           mkdir -p smoke-test/build
-          javac -cp battle-service/lib/robocode.jar -d smoke-test/build smoke-test/SmokeBotA.java smoke-test/SmokeBotB.java smoke-test/SmokeBotC.java
-          # Robocode only recognises a robot jar that contains its
+          javac -cp battle-engine/build/classes -d smoke-test/build smoke-test/SmokeBotA.java smoke-test/SmokeBotB.java smoke-test/SmokeBotC.java
+          # The engine only recognises a robot jar that contains its
           # .properties file alongside the class; a jar with the class
-          # alone is rejected as "invalid robot or team".
+          # alone is rejected as having no robot.classname.
           cp smoke-test/SmokeBotA.properties smoke-test/build/smoke/
           cp smoke-test/SmokeBotB.properties smoke-test/build/smoke/
           cp smoke-test/SmokeBotC.properties smoke-test/build/smoke/
