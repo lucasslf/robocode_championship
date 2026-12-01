@@ -1,0 +1,80 @@
+package lucasslf.battle_engine;
+
+import java.awt.Color;
+
+/**
+ * Mutable per-robot physics + command state, owned by the engine.
+ * All fields are guarded by the engine's turn lock; robot threads
+ * only touch them through {@link RobotHost} (the peer), which takes
+ * the lock.
+ *
+ * <p>Headings are radians, 0 = north (+y), positive clockwise — the
+ * Robocode convention. The public robot API exposes degrees.
+ */
+final class RobotState {
+
+    // --- physics state ---
+    double x;
+    double y;
+    double heading;       // body, radians
+    double gunHeading;    // radians, absolute
+    double radarHeading;  // radians, absolute
+    double velocity;
+    double energy;
+    double gunHeat;
+    boolean alive = true;
+
+    // --- command state (set by the robot thread, applied by the engine) ---
+    /** Signed distance left to move; 0 = no move in progress. */
+    double moveRemaining;
+    /** Signed radians left to turn the body. */
+    double bodyTurnRemaining;
+    /** Signed radians left to turn the gun. */
+    double gunTurnRemaining;
+    /** Signed radians left to turn the radar. */
+    double radarTurnRemaining;
+    /** Shots queued by fire()/setFire(); created by the engine, in host order, at the next turn. */
+    final java.util.ArrayList<Double> pendingFires = new java.util.ArrayList<>();
+    /** stop()/setStop() latched until resume()/setResume(). */
+    boolean stopped;
+    /** rescan() requested: force a radar check this turn. */
+    boolean rescanRequested;
+
+    // --- robot preferences ---
+    boolean adjustGunForBodyTurn;
+    boolean adjustRadarForGunTurn;
+    boolean adjustRadarForBodyTurn;
+    double maxVelocity = robocode.Rules.MAX_VELOCITY;
+    /** Max body turn rate in radians/turn; -1 = the Rules default. */
+    double maxTurnRateRadians = -1;
+    boolean interruptible = true;
+
+    // --- cosmetics (no gameplay effect in slice 1) ---
+    Color bodyColor;
+    Color gunColor;
+    Color radarColor;
+    Color bulletColor;
+    Color scanColor;
+
+    /** Radar heading before this turn's rotation (for sweep detection). */
+    double prevRadarHeading;
+
+    void reset(double x, double y, double heading, double initialEnergy) {
+        this.x = x;
+        this.y = y;
+        this.heading = heading;
+        this.gunHeading = heading;
+        this.radarHeading = heading;
+        this.velocity = 0;
+        this.energy = initialEnergy;
+        this.gunHeat = 0;
+        this.alive = true;
+        this.moveRemaining = 0;
+        this.bodyTurnRemaining = 0;
+        this.gunTurnRemaining = 0;
+        this.radarTurnRemaining = 0;
+        this.pendingFires.clear();
+        this.stopped = false;
+        this.rescanRequested = false;
+    }
+}
