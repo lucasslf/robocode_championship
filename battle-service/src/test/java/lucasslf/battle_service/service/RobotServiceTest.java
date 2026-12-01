@@ -5,7 +5,6 @@ import lucasslf.battle_service.domain.Robot;
 import lucasslf.battle_service.domain.RobotRepository;
 import lucasslf.battle_service.event.RobotCreatedEvent;
 import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
@@ -86,9 +85,10 @@ class RobotServiceTest {
 
     @Test
     void handleSurvivesFailedDownload() {
-        // RobotDownloader swallows download errors and only prints them: a
-        // robot whose jar cannot be fetched is still inserted, and the
-        // handler returns normally. This test pins that behaviour.
+        // A robot whose jar cannot be fetched is still inserted, and the
+        // handler returns normally: RobotDownloader throws
+        // UncheckedIOException, and handle() catches it and logs it.
+        // This test pins that behaviour.
         RobotService service = new RobotService();
         service.repository = repository;
         UUID robotId = UUID.randomUUID();
@@ -102,12 +102,6 @@ class RobotServiceTest {
     }
 
     @Test
-    @Disabled("BUG: RobotDownloader never creates the robots/ directory and "
-            + "swallows the resulting FileNotFoundException, so a robot jar "
-            + "is silently never downloaded when the directory does not "
-            + "exist. It only works in compose because the directory is a "
-            + "mounted volume. Remove @Disabled to see this test fail. "
-            + "Deliberately not fixed here; this branch is tests and CI only.")
     void downloadCreatesRobotsDirectoryWhenMissing() throws Exception {
         byte[] jarBytes = "fake jar bytes".getBytes(StandardCharsets.UTF_8);
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
