@@ -173,15 +173,19 @@ slice 3/4/5 work):**
 - Data-file quota (200,000) is reported but not enforced; robot data
   files are not confined to their data directory yet.
 
-Observable effect today: the smoke bots (see below) score ~3,300
+Observable effect today: the smoke bots (see below) score ~3,480
 per 50-round battle here vs ~6,000 on the old engine, mostly because
-35–36/50 rounds end as draws at the 1000-turn cap. Slice 2 proved
-the gap is **not** movement: with the movement model now faithful,
-scores did not move (20-battle batch: A 3305 / B 3316 vs baseline A
-6087 / B 5926). The gap is in hit rate (16.6% here; the old engine
-lands ~5× the bullet damage) and in scan rate — see "Slice 2" and
-the slice-3 lead below. Scoring itself is the bytecode-derived
-model; the gap is physics, not scoring.
+~31/50 rounds end as draws at the 1000-turn cap. Slice 2 proved
+the gap is **not** movement, and slice 3 proved it is **not** the
+scan rule either (see "Slice 3" below — the rule is now verified
+exact against the old engine, and identical-pair scan rates match).
+The gap is in hit rate (19.9% here) and in how much damage each
+battle accumulates — the leading suspect is now round length: our
+rounds cap at 1000 turns (923 avg) while old-engine probe rounds
+ran 1537–2629 turns with no evident cap, so a 50-round battle
+here has ~46k turns against plausibly ~100k on the old engine.
+Scoring itself is the bytecode-derived model; the gap is physics
+and battle length, not scoring.
 
 ## Slice 2: movement/physics fidelity
 
@@ -241,21 +245,115 @@ here — slices 3/4):
   showed the bounding-box hit check (slice 4) would only raise
   this to ~20% (534 vs 467 hits on identical trajectories) — the
   box alone does not explain the old engine's ~5× bullet damage.
-- **Scan rate (prime suspect for slice 3):** the old engine fires
-  a scan event on (nearly) every turn the target is within the
-  radar beam — including while the radar is stationary during
-  movement — while this engine only fires on sweep crossings.
-  Measured with ProbeShooter (`reference-battles/probe/`,
+- **Scan rate (was the prime suspect for slice 3):** the old
+  engine fires a scan event on (nearly) every turn the target is
+  within the radar beam — including while the radar is stationary
+  during movement — while this engine only fired on sweep
+  crossings. Measured with ProbeShooter (`reference-battles/probe/`,
   behaves exactly like SmokeBotA, logs every scan): old engine
   121 scan events in round 1, 72 of them on consecutive turns
   (gap = 1), aim error at fire time mean 3.1° (abs mean 6.6°).
   This engine: ~28 scans per robot per round, spaced exactly
-  35–36 turns apart, zero consecutive-turn scans. So the old
-  engine scans ~4× more often and fires ~3× more real shots,
-  with better aim — that is where the missing bullet damage
-  lives. Slice 3 must make the scan rule a per-turn "target is
-  within the beam" check, not just a crossing check, and verify
-  the scan/aim timing against the probe trace.
+  35–36 turns apart, zero consecutive-turn scans. Slice 3 took
+  this up and found the comparison was confounded by geometry
+  (the probe target stayed 168–225 px away, so its angular span
+  was wide); the exact rule is now proven — see "Slice 3" below.
+  The old engine does **not** scan ~4× more often on identical
+  pairs: ProbeShooter2 vs SmokeBotB gives 0.0540 scans/turn on
+  the old engine vs 0.0544 here.
+
+## Slice 3: radar/events — the scan rule
+
+Slice 3 replaced the slice-1/2 sweep-crossing scan check (fire
+only when the target's center bearing crossed the radar's swept
+arc) with the old engine's actual rule, proven against Robocode
+1.9.3.9 with probes and against its `RobotPeer` bytecode
+(`reference-battles/probe/ProbeShooter2.java`,
+`ProbeScanB.java` — a moving scanner whose radar is dragged by
+the gun, logging per-turn radar/gun/position plus every scan).
+
+The rule, in `BattleEngine.doRadarScans`:
+
+- **The scan tests the radar's swept arc for this turn against
+  each other robot's axis-aligned 36×36 bounding box** (centered
+  on the robot, `x ± 18, y ± 18`, NOT rotated by heading — the
+  bytecode's `updateBoundingBox` is `setRect(x−18, y−18, 36,
+  36)`). The arc runs from the previous turn's radar heading to
+  the current one, in the direction the radar turned, radius
+  1200. A scan fires iff the arc intersects the box, at most one
+  event per target per turn. The box is tested through the angular
+  span of its four corners as seen from the scanner
+  (`targetAngularSpan`, unwrapped around the first corner so a
+  span straddling the −180°/+180° seam is measured correctly).
+- **A zero-width sweep never fires.** A stationary radar produces
+  no scans, however close the target's bearing is to the radar
+  heading (proven by probe: 95 turns with the bearing within 25°
+  of a fixed radar, zero scans).
+- **`scan()` / `rescan()` forces the check with a frozen radar:**
+  a scan fires whenever the radar's current heading lies inside
+  the target's angular span. Measured on the old engine, a frozen
+  radar with `scan()` every turn fires on about every other
+  in-beam turn (an internal flag-timing quirk — the `scan` flag
+  interacts with the robot/battle thread handshake); this engine
+  fires every in-beam turn instead, which is the documented
+  behaviour of the API. Deliberate, documented deviation.
+- **Droids have no radar and never scan** (the old engine's
+  scan routine returns early for droids).
+
+Verification — the rule is exact, not approximate:
+
+- **FP=0, FN=0 on 3032 testable old-engine turns:** 1451 turns
+  of a moving scanner (gun-dragged radar at 20°/turn) and 1581
+  turns of a stationary scanner (clockwise sweeps at 1° and
+  45°/turn, plus a counter-clockwise run). A 2-turn-wide arc was
+  tested as an alternative and refuted (FP=38). The radar drag
+  itself was measured: exactly 20°/turn during gun turns, 0°
+  otherwise.
+- **Identical-pair scan rates match:** ProbeShooter2 vs
+  SmokeBotB gives 0.0540 scans/turn on the old engine (142
+  scans / 2629 turns, all 71 runs exactly length 2) vs 0.0544
+  here (56 / 1030, all 28 runs length 2). Scan rates vary a lot
+  run to run with the geometry (old engine 0.041–0.079/turn
+  across runs; here 0.038–0.058) — the slice-2 "4×" comparison
+  was confounded by the probe target staying close (168–225 px).
+- **Self-test** (`EngineSelfTest`, 21 new checks): geometry
+  units (CW/CCW arc hits and misses, zero sweep, rescan
+  in-beam/out-of-beam, seam-straddling span), a 1°/turn slow
+  sweep producing runs of ≥4 consecutive scans, events delivered
+  in increasing turn order with none dropped, no scans from a
+  stationary radar, rescan firing on ≥95% of post-freeze turns
+  with every scan's radar heading inside the target span, and a
+  droid never scanning while its radar sweeps with its body.
+
+What slice 3 measured (20-battle batch, seeds 1–20, same setup
+as the baseline and slice 2; `reference-battles/slice3-batch/`):
+A mean 3480 (3078–4057), B mean 3443 (3145–4001), A wins 11/20,
+draws 30.7/50 rounds, bullet damage A 1014 / B 1032, hit rate
+19.9% (10232/51425), scans 35.7/35.9 per robot per round (vs
+~28 in slice 2). Scores moved up only modestly (+5%) and bullet
+damage +27% — still far from the baseline (A 6087 / B 5926,
+bullet damage ~4100). **The scan rule is not the bottleneck.**
+What remains for the gap: round length is the leading suspect
+(our 1000-turn cap vs old-engine probe rounds of 1537–2629
+turns; the baseline's damage implies ≥51k turns/battle, plausibly
+~100k, vs our 46k), then the slice-4 collision/energy model.
+Aim error at scan time is 11.9° mean abs here vs 6.6° in the old
+probe3 run, but that comparison is confounded by geometry (the
+probe target was much closer) and the hit rates match, so aim is
+not the gap. One open observation: old-engine scan runs are
+systematically a turn longer than the bare geometric model
+predicts in some geometries (all-2 runs in the batch geometry),
+but this engine reproduces the same run structure on identical
+pairs, so it is geometry-driven, not a rule difference.
+
+Known deviations (documented, not bugs): the rescan
+every-other-turn quirk (above); event handlers see `getTime()`
+= event time + 1, where the old engine's handlers see the event
+time itself (this engine dispatches after the turn counter
+increments — restructuring the turn gate was judged too risky
+for slice 3; the event order and fields match); the 1200 radar
+range is bytecode-confirmed but its exact boundary behaviour at
+1200 was never exercised (max distance in 800×600 is ~1000).
 
 ## API surface
 
@@ -321,20 +419,21 @@ stdout, exactly as the old runner did.
 
 ## What's deferred (later slices)
 
-- Slice 3: radar/events — the scan rule must fire a scan event on
-  (nearly) every turn the target is within the radar beam, not just
-  on sweep crossings (measured: old engine 121 scans/robot/round
-  vs 28 here; see "Slice 2" above). Verify against the ProbeShooter
-  trace in `reference-battles/probe/`.
 - Slice 4: bullets/collisions/energy — bounding-box bullet hits
   (replay says ~1.14× the circle hits, not the whole gap),
   bullet–bullet collisions, and robot–robot collision resolution
-  (this engine's bots grind against each other — 364 robot_hits
+  (this engine's bots grind against each other — 346 robot_hits
   per battle vs ~0 ram damage on the old engine — because a
   collision does not cancel the move; verify whether the old engine
   does).
 - Slice 5: scoring verification against the reference battles and
-  the RoboRumble-style APS mirror ladder; inactivity rule.
+  the RoboRumble-style APS mirror ladder; inactivity rule; and the
+  round-length question slice 3 raised — our rounds cap at 1000
+  turns (923 avg) while old-engine probe rounds ran 1537–2629
+  turns with no evident cap, so a 50-round battle here has ~46k
+  turns against plausibly ~100k on the old engine; the baseline's
+  turn/shot counts were never instrumented, so a direct per-turn
+  damage-rate comparison needs this slice's work.
 - Mongo recording writer (battle-service integration).
 - Sandboxing: data-directory confinement, quota enforcement,
   CPU/memory limits.
