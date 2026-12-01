@@ -17,6 +17,7 @@ import lucasslf.battle_engine.test.MoverRobot;
 import lucasslf.battle_engine.test.NoOpRobot;
 import lucasslf.battle_engine.test.RammerRobot;
 import lucasslf.battle_engine.test.RescanRobot;
+import lucasslf.battle_engine.test.RoundNumRobot;
 import lucasslf.battle_engine.test.ScanFireRobot;
 import lucasslf.battle_engine.test.ScanLoggerRobot;
 import lucasslf.battle_engine.test.ShooterRobot;
@@ -62,6 +63,9 @@ public final class EngineSelfTest {
         testBulletRulesValues();
         testBulletDamageAndEnergy();
         testBulletBulletCollision();
+        testSegmentIntersection();
+        testBulletBulletMovingCase();
+        testGetRoundNumZeroBased();
         testRobotCollisionCancelsMove();
         if (failures == 0) {
             System.out.println("EngineSelfTest: ALL CHECKS PASSED");
@@ -324,17 +328,23 @@ public final class EngineSelfTest {
 
     /**
      * Slice 5: a battle that keeps drawing is inconclusive. Two
-     * DuelRobots firing at each other in lockstep have every volley
-     * collide mid-air, so every round ends at the cap with both
-     * alive (a draw). With maxConsecutiveDraws(3) the match is
-     * killed after round 3 of 5: only 3 rounds run, the reason is
+     * DuelRobots firing at each other in lockstep used to have every
+     * volley collide mid-air, so every round drew — but under the
+     * slice-7 segment rule parallel head-on volleys never collide,
+     * so the DuelRobots hit each other and a 1000-turn round ends
+     * with a winner. The draw is now forced by a short round cap:
+     * with maxTurnsPerRound(100) neither robot can be killed in
+     * time (a power-1 hit is 4 damage, ~6 shots per robot per
+     * round), so every round ends at the cap with both alive (a
+     * draw). With maxConsecutiveDraws(3) the match is killed after
+     * round 3 of 5: only 3 rounds run, the reason is
      * "inconclusive", and the scores are as they stand (survival
      * for the 3 completed rounds, no firsts).
      */
     private static void testInconclusiveBattleKill() throws Exception {
         UUID battleId = UUID.fromString("14141414-1414-1414-1414-141414141414");
         BattleConfig config = BattleConfig.builder().seed(1).rounds(5)
-                .maxTurnsPerRound(1000).maxConsecutiveDraws(3).build();
+                .maxTurnsPerRound(100).maxConsecutiveDraws(3).build();
         StringWriter out = new StringWriter();
         List<BattleResult> results;
         try (JsonLinesRecordingWriter writer = new JsonLinesRecordingWriter(out)) {
@@ -787,10 +797,17 @@ public final class EngineSelfTest {
     }
 
     /**
-     * Slice 4: two robots firing power 1 at each other in lockstep
-     * (seed 1) have every volley collide mid-air — bullet_hit_bullet
-     * events and no bullet ever reaches a robot, matching the old
-     * engine's bullet-bullet probe round (100 BBB events, 0 hits).
+     * Slice 7: two robots firing power 1 at each other in lockstep
+     * (seed 1) fire parallel head-on volleys. Under the slice-4
+     * end-of-turn distance check every volley collided mid-air
+     * (bullet_hit_bullet events, no bullet ever reached a robot).
+     * Under the slice-7 segment rule parallel segments never
+     * intersect, so NO volley collides: bullet_hit_bullet is 0 and
+     * the bullets reach the robots (bullet_hit &gt; 0, and the round
+     * ends with a winner). This is the regression pin for the
+     * corrected rule — the old engine's fresh head-on probes also
+     * show 0 bullet-bullet collisions, and the slice-4 stationary
+     * probe result (100 BBB, 0 hits) does not reproduce.
      */
     private static void testBulletBulletCollision() throws Exception {
         UUID battleId = UUID.fromString("eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee");
@@ -800,10 +817,106 @@ public final class EngineSelfTest {
                 RobotSpec.fromInstance("DuelB", new DuelRobot()));
         long bbb = countOccurrences(recording, "\"type\":\"bullet_hit_bullet\"");
         long hits = countOccurrences(recording, "\"type\":\"bullet_hit\"");
-        check("bullet-bullet: bullets collide mid-air (events recorded)",
+        check("bullet-bullet: parallel head-on volleys never collide (0 bullet_hit_bullet)",
+                bbb == 0);
+        check("bullet-bullet: bullets reach the robots when volleys do not collide",
+                hits >= 1);
+    }
+
+    /**
+     * Slice 7: unit checks for the segment-intersection geometry
+     * the bullet-bullet rule is built on. Two segments collide
+     * only when the crossing point of the infinite lines through
+     * them lies on both segments, endpoints included; parallel —
+     * including collinear/overlapping — segments never intersect.
+     */
+    private static void testSegmentIntersection() {
+        // Crossing at right angles.
+        check("segment: perpendicular crossing intersects",
+                BattleEngine.segmentsIntersect(0, 0, 10, 10, 0, 10, 10, 0));
+        // Crossing at a shallow angle (the head-on volley case: the
+        // two firing headings are not exactly opposite, so the
+        // segments cross at a very shallow angle and DO collide).
+        check("segment: shallow-angle crossing intersects",
+                BattleEngine.segmentsIntersect(0, 0, 100, 1, 0, 1, 100, 0));
+        // Endpoint touch counts.
+        check("segment: endpoint touch intersects",
+                BattleEngine.segmentsIntersect(0, 0, 10, 0, 10, 0, 10, 10));
+        // Parallel, offset: never intersect (near miss is not a
+        // collision — this is what the slice-4 distance check got
+        // wrong).
+        check("segment: parallel offset segments do not intersect",
+                !BattleEngine.segmentsIntersect(0, 0, 10, 0, 0, 1, 10, 1));
+        // Collinear overlapping: never intersect.
+        check("segment: collinear overlapping segments do not intersect",
+                !BattleEngine.segmentsIntersect(0, 0, 10, 0, 5, 0, 15, 0));
+        // Collinear, head-on (the DuelRobot volley geometry): the
+        // segments lie on the same line, so they never intersect
+        // even though the bullets approach each other.
+        check("segment: collinear head-on segments do not intersect",
+                !BattleEngine.segmentsIntersect(0, 0, 10, 0, 10, 0, 0, 0));
+        // Near miss: the crossing point of the infinite lines lies
+        // outside one segment.
+        check("segment: near miss does not intersect",
+                !BattleEngine.segmentsIntersect(0, 0, 10, 0, 5, 5, 5, 15));
+        // Crossing point beyond the end of a segment.
+        check("segment: crossing past the end does not intersect",
+                !BattleEngine.segmentsIntersect(0, 0, 10, 0, 20, -5, 20, 5));
+        // Segment vs robot box (the bullet-robot hit test): a
+        // segment through the box hits, a segment ending just
+        // outside it misses, a segment grazing the corner counts.
+        check("segment-box: through the box hits",
+                BattleEngine.segmentHitsBox(0, 0, 40, 0, 20, 0, 18));
+        check("segment-box: ending outside the box misses",
+                !BattleEngine.segmentHitsBox(0, 0, 1, 0, 20, 0, 18));
+        check("segment-box: grazing the corner counts",
+                BattleEngine.segmentHitsBox(0, 0, 2, 2, 20, 20, 18));
+    }
+
+    /**
+     * Slice 7: the moving case. Two ScanFireRobots spin their guns
+     * and fire on scan while moving, so their bullets fly at many
+     * angles and real crossings happen — unlike the parallel
+     * head-on volleys. Bullet-bullet collisions must occur, but
+     * they must be a minority of shots (as on the old engine:
+     * ~1.3% of shots for the smoke robots; the ScanFireRobots run
+     * hotter — ~9% — because their sweep-timing aim error puts
+     * the two volleys at a shallow angle, and shallow-angle
+     * crossings DO intersect). Bullets must still reach robots.
+     */
+    private static void testBulletBulletMovingCase() throws Exception {
+        UUID battleId = UUID.fromString("e0e0e0e0-e0e0-e0e0-e0e0-e0e0e0e0e0e0");
+        BattleConfig config = BattleConfig.builder().seed(1).rounds(3).maxTurnsPerRound(1000).build();
+        String recording = runSpecsToString(battleId, config,
+                RobotSpec.fromInstance("ScanA", new ScanFireRobot()),
+                RobotSpec.fromInstance("ScanB", new ScanFireRobot()));
+        long bbb = countOccurrences(recording, "\"type\":\"bullet_hit_bullet\"");
+        long shots = countOccurrences(recording, "\"type\":\"shot\"");
+        long hits = countOccurrences(recording, "\"type\":\"bullet_hit\"");
+        check("bullet-bullet moving: crossings do collide (bbb >= 1)",
                 bbb >= 1);
-        check("bullet-bullet: no bullet reaches a robot when every volley collides",
-                hits == 0);
+        check("bullet-bullet moving: collisions are a minority of shots (bbb < 20% of shots)",
+                bbb * 5 < shots);
+        check("bullet-bullet moving: bullets still reach robots",
+                hits >= 1);
+    }
+
+    /**
+     * Slice 7 (open item from slice 6): getRoundNum() is 0-based.
+     * The old engine's first round is 0 (measured slice 6); the
+     * engine returns engine.round - 1. A robot that records the
+     * round number at the start of each round must see
+     * [0, 1, 2] over 3 rounds.
+     */
+    private static void testGetRoundNumZeroBased() throws Exception {
+        UUID battleId = UUID.fromString("e1e1e1e1-e1e1-e1e1-e1e1-e1e1e1e1e1e1");
+        BattleConfig config = BattleConfig.builder().seed(1).rounds(3).maxTurnsPerRound(1000).build();
+        RoundNumRobot recorder = new RoundNumRobot();
+        runSpecsToString(battleId, config,
+                RobotSpec.fromInstance("Recorder", recorder),
+                RobotSpec.fromInstance("Duel", new DuelRobot()));
+        check("getRoundNum: first round is 0 and rounds count up",
+                recorder.roundsSeen().equals(List.of(0, 1, 2)));
     }
 
     /**
