@@ -102,6 +102,25 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
     /** Events dispatched on the most recent wake (for getAllEvents). */
     private volatile List<Event> lastTurnEvents = List.of();
 
+    /**
+     * Gun heading (radians, absolute) to use for a bullet fired
+     * while dispatching a ScannedRobotEvent, or null outside such a
+     * dispatch. It is the bearing to the scanned target's centre at
+     * scan time (this robot's body heading plus the event's relative
+     * bearing). The old engine fires a scan-triggered shot with the
+     * gun on the target — measured slice 6 (snapshot batch, 50,286
+     * bullets: aim error mean 0.02 deg, median 0.00) — because the
+     * handler runs while the radar is on the target. This engine
+     * dispatches events only after the turn, by which time the gun
+     * has swept ~5 deg past the target, so a fire() from the handler
+     * must use the scan-time heading or every scan-triggered shot
+     * flies ~5 deg off (hit rate 0.21 vs the old engine's 0.42).
+     * Fires from any other handler use the gun heading at call time.
+     * JuniorRobots do not get this: they poll the scanned event and
+     * fire later from run(), outside any dispatch.
+     */
+    private Double scanFireHeading;
+
     private final List<Condition> customEvents = new ArrayList<>();
     private final Map<String, Integer> eventPriorities = new HashMap<>();
     private final Map<String, String> debugProperties = new HashMap<>();
@@ -241,7 +260,27 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
     /** Dispatch events on the robot thread (outside the turn lock). */
     private void dispatchEvents(List<Event> events) {
         for (Event event : events) {
-            dispatchEvent(robot, event);
+            if (event instanceof ScannedRobotEvent e) {
+                // The body heading has not changed since the scan
+                // (the scan runs after the turn's movement and the
+                // dispatch before the next turn's), so body heading
+                // plus the event's relative bearing is the absolute
+                // bearing to the target's centre at scan time. Read
+                // under the lock: the engine is waiting, not moving.
+                double bodyHeading;
+                synchronized (engine.lock) {
+                    bodyHeading = state.heading;
+                }
+                scanFireHeading = BattleEngine.normalizeAngle(
+                        bodyHeading + e.getBearingRadians());
+                try {
+                    dispatchEvent(robot, event);
+                } finally {
+                    scanFireHeading = null;
+                }
+            } else {
+                dispatchEvent(robot, event);
+            }
         }
         checkCustomEvents();
     }
@@ -427,7 +466,9 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
 
     @Override
     public int getRoundNum() {
-        return engine.round;
+        // 0-based, like the old engine (measured slice 6: the old
+        // engine's getRoundNum() is 0 in the first round).
+        return engine.round - 1;
     }
 
     @Override
@@ -579,8 +620,14 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
             return null;
         }
         synchronized (engine.lock) {
-            state.pendingFires.add(power);
-            return new Bullet(state.x, state.y, state.gunHeading, power, name, null, true, -1);
+            // Capture the bullet heading now: for a fire from an
+            // onScannedRobot handler it is the scan-time bearing to
+            // the target (see scanFireHeading); otherwise the gun
+            // heading at call time, which the gun keeps until the
+            // next turn's movement.
+            double heading = scanFireHeading != null ? scanFireHeading : state.gunHeading;
+            state.pendingFires.add(new RobotState.PendingFire(power, heading));
+            return new Bullet(state.x, state.y, heading, power, name, null, true, -1);
         }
     }
 

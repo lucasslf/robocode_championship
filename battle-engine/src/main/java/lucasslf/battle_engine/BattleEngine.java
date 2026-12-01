@@ -302,14 +302,16 @@ public final class BattleEngine {
     private void applyTurnLocked() {
         // 1. Pending fires (fire() and setFire()), in host order.
         // Queued by the robot threads, created here — never by the
-        // robots themselves — so shot order is deterministic.
+        // robots themselves — so shot order is deterministic. Each
+        // queued shot carries the gun heading captured at fire()
+        // time (for a scan-triggered shot, the scan-time bearing).
         for (RobotHost host : hosts) {
             if (!host.state.alive) {
                 host.state.pendingFires.clear();
                 continue;
             }
-            for (double power : host.state.pendingFires) {
-                fireBullet(host, power);
+            for (RobotState.PendingFire pending : host.state.pendingFires) {
+                fireBullet(host, pending.power(), pending.heading());
             }
             host.state.pendingFires.clear();
         }
@@ -466,7 +468,7 @@ public final class BattleEngine {
      * robot can afford it. Returns the bullet snapshot, or null.
      * Called only from {@link #applyTurnLocked} (host order).
      */
-    Bullet fireBullet(RobotHost host, double power) {
+    Bullet fireBullet(RobotHost host, double power, double heading) {
         RobotState s = host.state;
         if (!s.alive) {
             return null;
@@ -488,8 +490,11 @@ public final class BattleEngine {
         // N * speed px from the firing robot's centre (8 * 17 px in
         // the probe), i.e. the bullet starts at (x, y) and first
         // moves on the turn after it is created (see moveBullets).
+        // The heading is the one captured at fire() time (for a
+        // scan-triggered shot, the scan-time bearing to the target),
+        // not the gun heading after the turn's rotation.
         BulletState bullet = new BulletState(nextBulletId++, host.name, power,
-                Rules.getBulletSpeed(power), s.x, s.y, s.gunHeading, turn);
+                Rules.getBulletSpeed(power), s.x, s.y, heading, turn);
         bullets.add(bullet);
         recordShot(host, bullet);
         return bullet.toBullet(null);
@@ -603,9 +608,18 @@ public final class BattleEngine {
         s.x = newX;
         s.y = newY;
 
-        // Consume the remaining distance.
+        // Consume the remaining distance. Signed: step and
+        // moveRemaining share a sign here (guard above), so subtracting
+        // the signed step moves the remainder toward zero for both
+        // forward and backward moves. Subtracting |step| instead
+        // diverges for backward moves (moveRemaining grows more
+        // negative forever): back(100) never completed and the robot
+        // drifted backward until a wall stopped it — measured slice 6
+        // (BackProbe: back(100) travelled 499.7 px, returned only via
+        // the wall on turn 67), which is why the smoke bots hugged
+        // walls and died by wall damage on this engine.
         if (s.moveRemaining != 0 && step != 0 && Math.signum(step) == Math.signum(s.moveRemaining)) {
-            s.moveRemaining -= Math.abs(step);
+            s.moveRemaining -= step;
             if (Math.abs(s.moveRemaining) < 1e-9) {
                 s.moveRemaining = 0;
                 s.velocity = 0;
@@ -1079,7 +1093,9 @@ public final class BattleEngine {
         return new RobotStatus(s.energy, s.x, s.y, s.heading, s.gunHeading, s.radarHeading,
                 s.velocity, s.bodyTurnRemaining, s.radarTurnRemaining, s.gunTurnRemaining,
                 s.moveRemaining, s.gunHeat, aliveCount() - 1, 0,
-                config.rounds(), round, turn);
+                // Round numbers are 0-based in the robot API (slice 6:
+                // the old engine reports round 0 first).
+                config.rounds(), round - 1, turn);
     }
 
     void recordRobotError(RobotHost host, Throwable t) {
