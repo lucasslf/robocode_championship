@@ -35,11 +35,14 @@ public final class EngineSelfTest {
     }
 
     public static void main(String[] args) throws Exception {
-        testNoOpFullBattle();
+        testNoOpBattleKilledForInactivity();
         testDeterminism();
         testNonDefaultConfig();
         testShooting();
         testMoverMoves();
+        testInactivityDrain();
+        testActiveRobotNotFlagged();
+        testInconclusiveBattleKill();
         testMovementPhysicsUnits();
         testDecelerationProfile();
         testTurnRateVsVelocity();
@@ -67,10 +70,16 @@ public final class EngineSelfTest {
     // --- checks -------------------------------------------------------
 
     /**
-     * Slice 1 exit check: a no-op robot survives a full 50-round
-     * battle and produces a BattleResult plus a recording.
+     * Slice 5: two no-op robots never fire and never get hit, so both
+     * are inactive — both start draining on turn 451 and the match is
+     * killed at the end of that turn, in round 1. This is the test
+     * that used to OOM when the round cap was removed: without the
+     * inactivity kill, a NoOp battle runs forever and the recording
+     * grows until the heap dies. Now it terminates after 452 turns
+     * (turns 0..451) with scores as they stand (0 — the partial round
+     * scores nothing) and the recording marked inactive.
      */
-    private static void testNoOpFullBattle() throws Exception {
+    private static void testNoOpBattleKilledForInactivity() throws Exception {
         UUID battleId = UUID.fromString("11111111-1111-1111-1111-111111111111");
         BattleConfig config = BattleConfig.builder().seed(42).build();
         Path recordingFile = Files.createTempFile("noop-battle-", ".jsonl");
@@ -84,19 +93,25 @@ public final class EngineSelfTest {
             }
             check("no-op: two results", results.size() == 2);
             for (BattleResult r : results) {
-                // Both alive at every round end: +50 survival x 50 rounds.
-                // No winner (both alive), so no firsts / survivor bonus.
-                check("no-op: " + r.robotName() + " score == 2500", r.score() == 2500);
-                check("no-op: " + r.robotName() + " survival == 2500", r.survival() == 2500);
+                // The match was killed in round 1 before any round
+                // completed: no survival, no firsts, score 0.
+                check("no-op: " + r.robotName() + " score == 0", r.score() == 0);
+                check("no-op: " + r.robotName() + " survival == 0", r.survival() == 0);
                 check("no-op: " + r.robotName() + " firsts == 0", r.firsts() == 0);
                 check("no-op: " + r.robotName() + " seconds == 0", r.seconds() == 0);
             }
             long rounds = countLines(recordingFile, "\"type\":\"round_started\"");
             long turns = countLines(recordingFile, "\"type\":\"turn\"");
-            check("no-op: 50 round_started events", rounds == 50);
-            check("no-op: 50000 turn events (50 rounds x 1000-turn cap)", turns == 50_000);
+            check("no-op: 1 round_started event (killed in round 1)", rounds == 1);
+            check("no-op: 452 turn events (turns 0..451)", turns == 452);
             check("no-op: battle_ended event present",
                     countLines(recordingFile, "\"type\":\"battle_ended\"") == 1);
+            check("no-op: battle_ended reason is inactive",
+                    countLines(recordingFile, "\"endReason\":\"inactive\"") == 1);
+            check("no-op: match_killed event present",
+                    countLines(recordingFile, "\"type\":\"match_killed\"") == 1);
+            check("no-op: match_killed reason is inactive",
+                    countLines(recordingFile, "\"reason\":\"inactive\"") == 1);
         } finally {
             Files.deleteIfExists(recordingFile);
         }
@@ -112,19 +127,30 @@ public final class EngineSelfTest {
         check("determinism: recording is non-trivial", first.length() > 10_000);
     }
 
-    /** A non-default config runs, and a different seed changes the battle. */
+    /**
+     * A non-default config runs, and a different seed changes the
+     * battle. The pair is a DuelRobot (fires forever, so it stays
+     * active) against a NoOp: the NoOp drains or is shot and dies
+     * each round, so all 10 rounds complete. A Mover/NoOp pair would
+     * NOT complete here — both are inactive (movement does not
+     * count), so the match is killed in round 1 (see the no-op
+     * test); that is the intended slice-5 behaviour, not a bug.
+     */
     private static void testNonDefaultConfig() throws Exception {
         UUID battleId = UUID.fromString("33333333-3333-3333-3333-333333333333");
         BattleConfig config = BattleConfig.builder()
                 .seed(99).rounds(10).battlefieldWidth(1000).battlefieldHeight(800).build();
-        String recording = runToString(battleId, config, "MoverA", "NoOpB");
+        String recording = runSpecsToString(battleId, config,
+                RobotSpec.fromInstance("DuelA", new DuelRobot()),
+                RobotSpec.fromInstance("NoOpB", new NoOpRobot()));
         check("config: 10 round_started events", countOccurrences(recording, "\"type\":\"round_started\"") == 10);
         check("config: battle_started records 1000x800",
                 recording.contains("\"battlefieldWidth\":1000")
                         && recording.contains("\"battlefieldHeight\":800"));
-        String otherSeed = runToString(battleId,
+        String otherSeed = runSpecsToString(battleId,
                 BattleConfig.builder().seed(100).rounds(10).battlefieldWidth(1000).battlefieldHeight(800).build(),
-                "MoverA", "NoOpB");
+                RobotSpec.fromInstance("DuelA", new DuelRobot()),
+                RobotSpec.fromInstance("NoOpB", new NoOpRobot()));
         check("config: different seed gives a different battle", !recording.equals(otherSeed));
     }
 
@@ -137,16 +163,19 @@ public final class EngineSelfTest {
         StringWriter out = new StringWriter();
         try (JsonLinesRecordingWriter writer = new JsonLinesRecordingWriter(out)) {
             BattleEngine engine = new BattleEngine(battleId, config, writer);
+            // DuelRobot fires forever (a ShooterRobot stops after 40
+            // iterations and goes idle, so a NoOp target would drain
+            // and the match would be killed for inactivity in round
+            // 1 before round 2 ever runs).
             results = engine.runBattle(List.of(
-                    RobotSpec.fromInstance("Shooter", new ShooterRobot()),
+                    RobotSpec.fromInstance("Shooter", new DuelRobot()),
                     RobotSpec.fromInstance("Target", new NoOpRobot())));
         }
         recording = out.toString();
-        // Gun heat (1.2 for power 1, cooling 0.1/turn) means not every
-        // fire() produces a shot, and the gun starts each round hot
-        // (3.0, slice 4), so the first ~30 turns of a round produce
-        // no shots; the shooter fires for 40 iterations, so shots
-        // happen in both rounds once the gun cools.
+        // The gun starts each round hot (3.0, slice 4), so the first
+        // ~30 turns of a round produce no shots; the shooter fires
+        // every 13th turn once it has aimed, so shots happen in both
+        // rounds.
         check("shooting: at least one shot per round recorded",
                 countOccurrences(recording, "\"type\":\"shot\"") >= 2);
         check("shooting: bullets resolve (hit or missed)",
@@ -163,6 +192,102 @@ public final class EngineSelfTest {
         double firstX = robotXAtTurn(recording, "MoverA", 0);
         double laterX = robotXAtTurn(recording, "MoverA", 100);
         check("mover: position changes across turns", firstX != laterX);
+    }
+
+    // --- slice 5: inactivity and match kill -------------------------
+
+    /**
+     * Slice 5: the drain itself. Two idle robots: no drain for the
+     * first 450 turns (energy still 100.0 on turn 450), then -0.1
+     * per turn from turn 451 (99.9 on turn 451) — the old engine's
+     * measured rule (drain starts turn 452 in its 1-based turns;
+     * ours are 0-based, so 451). Movement does not reset the
+     * counter: the mover drains on exactly the same turn as the
+     * no-op. The killed battle is deterministic: same config
+     * + seed = byte-identical recording.
+     */
+    private static void testInactivityDrain() throws Exception {
+        UUID battleId = UUID.fromString("12121212-1212-1212-1212-121212121212");
+        BattleConfig config = BattleConfig.builder().seed(21).rounds(1).build();
+        String recording = runSpecsToString(battleId, config,
+                RobotSpec.fromInstance("Mover", new MoverRobot()),
+                RobotSpec.fromInstance("Still", new NoOpRobot()));
+        check("inactivity: no drain before turn 451 (energy 100.0 on turn 450)",
+                Math.abs(turnState(recording, "Still", 450).energy() - 100.0) < 0.001);
+        check("inactivity: drain starts on turn 451 (-0.1, energy 99.9)",
+                Math.abs(turnState(recording, "Still", 451).energy() - 99.9) < 0.001);
+        // The mover took 3.0 wall damage mid-round (it backed into a
+        // wall), so its absolute energy is not 100 — but its drop
+        // from turn 450 to 451 is exactly the 0.1 drain, on the same
+        // turn as the stationary robot: movement does not reset it.
+        check("inactivity: movement does not reset the counter (mover drains on turn 451 too)",
+                Math.abs((turnState(recording, "Mover", 450).energy()
+                        - turnState(recording, "Mover", 451).energy()) - 0.1) < 0.001);
+        check("inactivity: match killed at the end of turn 451",
+                countOccurrences(recording, "\"type\":\"match_killed\"") == 1
+                        && recording.contains("\"turn\":451,\"reason\":\"inactive\""));
+        String again = runSpecsToString(battleId, config,
+                RobotSpec.fromInstance("Mover", new MoverRobot()),
+                RobotSpec.fromInstance("Still", new NoOpRobot()));
+        check("inactivity: killed battle is deterministic (identical recordings)",
+                recording.equals(again));
+    }
+
+    /**
+     * Slice 5: a robot that keeps firing is never flagged inactive.
+     * A DuelRobot (fires every 13th turn) against a NoOp completes
+     * its round with a winner, no match_killed event, and
+     * battle_ended reason "completed" — the kill only fires when
+     * every robot still alive is draining.
+     */
+    private static void testActiveRobotNotFlagged() throws Exception {
+        UUID battleId = UUID.fromString("13131313-1313-1313-1313-131313131313");
+        BattleConfig config = BattleConfig.builder().seed(3).rounds(1).build();
+        String recording = runSpecsToString(battleId, config,
+                RobotSpec.fromInstance("Duel", new DuelRobot()),
+                RobotSpec.fromInstance("Target", new NoOpRobot()));
+        check("active: no match_killed event in a real fight",
+                countOccurrences(recording, "\"type\":\"match_killed\"") == 0);
+        check("active: battle_ended reason is completed",
+                countOccurrences(recording, "\"endReason\":\"completed\"") == 1);
+        check("active: the round completes with a winner",
+                countOccurrences(recording, "\"type\":\"round_ended\"") == 1
+                        && recording.contains("\"winner\":\"Duel\""));
+    }
+
+    /**
+     * Slice 5: a battle that keeps drawing is inconclusive. Two
+     * DuelRobots firing at each other in lockstep have every volley
+     * collide mid-air, so every round ends at the cap with both
+     * alive (a draw). With maxConsecutiveDraws(3) the match is
+     * killed after round 3 of 5: only 3 rounds run, the reason is
+     * "inconclusive", and the scores are as they stand (survival
+     * for the 3 completed rounds, no firsts).
+     */
+    private static void testInconclusiveBattleKill() throws Exception {
+        UUID battleId = UUID.fromString("14141414-1414-1414-1414-141414141414");
+        BattleConfig config = BattleConfig.builder().seed(1).rounds(5)
+                .maxTurnsPerRound(1000).maxConsecutiveDraws(3).build();
+        StringWriter out = new StringWriter();
+        List<BattleResult> results;
+        try (JsonLinesRecordingWriter writer = new JsonLinesRecordingWriter(out)) {
+            BattleEngine engine = new BattleEngine(battleId, config, writer);
+            results = engine.runBattle(List.of(
+                    RobotSpec.fromInstance("DuelA", new DuelRobot()),
+                    RobotSpec.fromInstance("DuelB", new DuelRobot())));
+        }
+        String recording = out.toString();
+        check("inconclusive: only 3 of 5 rounds run",
+                countOccurrences(recording, "\"type\":\"round_started\"") == 3);
+        check("inconclusive: match_killed reason is inconclusive",
+                countOccurrences(recording, "\"reason\":\"inconclusive\"") == 1);
+        check("inconclusive: battle_ended reason is inconclusive",
+                countOccurrences(recording, "\"endReason\":\"inconclusive\"") == 1);
+        for (BattleResult r : results) {
+            // 3 completed drawn rounds: +50 survival each, no firsts.
+            check("inconclusive: " + r.robotName() + " survival == 150", r.survival() == 150);
+            check("inconclusive: " + r.robotName() + " firsts == 0", r.firsts() == 0);
+        }
     }
 
     // --- slice 2: movement/physics -----------------------------------
@@ -632,13 +757,17 @@ public final class EngineSelfTest {
         check("robot collision: exactly one robot_hit event (no grinding)",
                 hits.size() == 1);
         long hitTurn = hits.get(0);
+        // Turn 450, not 500: neither robot ever fires, so both are
+        // inactive and the match is killed at the end of turn 451
+        // (slice 5); turn 450 is the last turn before the first
+        // drain tick, so both robots are still at 99.4 there.
         check("robot collision: both robots took 0.6 damage",
-                Math.abs(turnState(recording, "Rammer", 500).energy() - 99.4) < 0.01
-                        && Math.abs(turnState(recording, "Target", 500).energy() - 99.4) < 0.01);
+                Math.abs(turnState(recording, "Rammer", 450).energy() - 99.4) < 0.01
+                        && Math.abs(turnState(recording, "Target", 450).energy() - 99.4) < 0.01);
         check("robot collision: rammer velocity is 0 after the collision",
                 Math.abs(turnState(recording, "Rammer", hitTurn + 1).velocity()) < 0.001);
         TurnState atHit = turnState(recording, "Rammer", hitTurn);
-        TurnState later = turnState(recording, "Rammer", 500);
+        TurnState later = turnState(recording, "Rammer", 450);
         check("robot collision: rammer stays at its pre-move position after the collision",
                 Math.abs(atHit.x() - later.x()) < 0.01 && Math.abs(atHit.y() - later.y()) < 0.01);
     }
