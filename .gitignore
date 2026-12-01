@@ -9,3 +9,5 @@ __pycache__/
 .env
 target/
 .idea/
+
+/battle-engine/build/
