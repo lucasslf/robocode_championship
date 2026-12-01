@@ -38,9 +38,39 @@ import robocode.Droid;
  *   <li>Bullets move; bullet-robot and bullet-wall collisions.</li>
  *   <li>Robot-robot collisions.</li>
  *   <li>Radar sweeps generate scan events.</li>
- *   <li>Gun heat cools; deaths resolve; status events queue.</li>
+ *   <li>Gun heat cools; then the inactivity rule runs (slice 5):
+ *       a robot inactive for more than {@code inactivityTime} turns
+ *       drains 0.1 energy, and if every robot still alive is
+ *       draining, the match is killed (see below).</li>
+ *   <li>Status events queue; deaths resolve.</li>
  *   <li>The turn is recorded.</li>
  * </ol>
+ *
+ * <h2>Inactivity and match kill (slice 5)</h2>
+ * A robot is <em>active</em> on a turn if it fires a bullet or is
+ * involved in a bullet hit (as shooter or victim). Movement, turning,
+ * scanning and ramming do not count — measured on the old engine
+ * with probe robots (see {@code reference-battles/probe/README.md}):
+ * a robot moving at full speed the whole round still starts
+ * draining on turn 452, while a robot firing every 14 turns never
+ * drains, and a robot hit 7 times early drains at last-hit + 451.
+ * Once a robot has been inactive for more than
+ * {@code inactivityTime} (default 450) turns it loses 0.1 energy
+ * per turn until it acts again or dies; the drain is the classic
+ * Robocode rule. On top of that, the battle is <em>killed</em>
+ * (ended at once, whole battle, not just the round) when it cannot
+ * conclude: (a) every robot still alive is draining — extended
+ * inactivity; or (b) {@code maxConsecutiveDraws} rounds in a row
+ * end drawn. A killed battle scores as it stands (damage already
+ * banked counts; the partial round scores no survival or firsts)
+ * and the recording marks it with a {@code match_killed} event and
+ * an {@code endReason} of {@code "inactive"} or
+ * {@code "inconclusive"} on {@code battle_ended} ({@code "completed"}
+ * otherwise). Killing the match is stronger than classic Robocode,
+ * which only drains; it is what the user asked for, and it is also
+ * what makes a no-cap battle terminate: without it, a round between
+ * robots that never fire runs forever and the recording grows
+ * without bound.
  *
  * <h2>Determinism</h2>
  * Start positions and headings come from a {@link Random} seeded
@@ -67,7 +97,8 @@ import robocode.Droid;
  * at its pre-move position, its {@code ahead()} returns, both
  * robots take 0.6 damage and stop). The gun starts each round hot
  * (3.0) and cools 0.1/turn; a bullet hit adds {@code 3*power}
- * energy to the shooter with no 100 cap.
+ * energy to the shooter with no 100 cap. Slice 5 adds the
+ * inactivity rule (see "Inactivity and match kill" above).
  */
 public final class BattleEngine {
 
@@ -91,6 +122,28 @@ public final class BattleEngine {
     private int nextBulletId = 1;
     private int totalTurns;
 
+    /**
+     * Energy drained per turn from a robot inactive for more than
+     * {@code inactivityTime} turns. Measured on the old engine
+     * (slice 5 probes): a never-active robot's energy falls 100.0,
+     * 99.9, 99.8, ... from turn 452. A rule constant, not config —
+     * the threshold is the configurable part.
+     */
+    private static final double INACTIVITY_DRAIN = 0.1;
+
+    /**
+     * Why the match was killed early, or null: {@code "inactive"}
+     * (every robot still alive was draining) or
+     * {@code "inconclusive"} ({@code maxConsecutiveDraws} drawn
+     * rounds in a row). Set by the inactivity rule or by
+     * {@link #endRoundLocked}; read by the round loop, which stops
+     * the battle. A killed round scores nothing (see runBattle).
+     */
+    private String matchKilledReason;
+
+    /** Consecutive rounds that ended drawn (no winner); reset on a decisive round. */
+    private int consecutiveDraws;
+
     public BattleEngine(UUID battleId, BattleConfig config, RecordingWriter recording) {
         this.battleId = battleId;
         this.config = config;
@@ -105,13 +158,21 @@ public final class BattleEngine {
     /**
      * Runs a full battle and returns one {@link BattleResult} per
      * robot, in spec order. The recording is written as the battle
-     * runs.
+     * runs. If the match is killed early (inactivity or inconclusive
+     * draws), the remaining rounds are skipped and the results are
+     * the scores as they stand: damage already banked counts, the
+     * partial round scores no survival points and no firsts.
      */
     public List<BattleResult> runBattle(List<RobotSpec> specs) throws IOException {
         loadRobots(specs);
         writeBattleStarted();
+        consecutiveDraws = 0;
+        matchKilledReason = null;
         for (int r = 1; r <= config.rounds(); r++) {
             runRound(r);
+            if (matchKilledReason != null) {
+                break;
+            }
         }
         List<BattleResult> results = finishBattle();
         writeBattleEnded(results);
@@ -169,7 +230,14 @@ public final class BattleEngine {
                     break;
                 }
                 applyTurnLocked();
-                if (aliveCount() <= 1 || turn >= config.maxTurnsPerRound()) {
+                if (matchKilledReason != null) {
+                    // Killed mid-round (inactivity): the partial round
+                    // scores nothing — no survival, no firsts, no
+                    // round_ended event. The match_killed event
+                    // carries the reason; battle_ended repeats it.
+                    recordMatchKilledLocked();
+                    roundActive = false;
+                } else if (aliveCount() <= 1 || turn >= config.maxTurnsPerRound()) {
                     endRoundLocked();
                 }
             }
@@ -263,6 +331,10 @@ public final class BattleEngine {
                 host.state.gunHeat = Math.max(0, host.state.gunHeat - config.gunCoolingRate());
             }
         }
+        // 6b. Inactivity (slice 5): drain, and kill the match if
+        // every robot still alive is draining. Runs before the status
+        // events and the turn record, so both show the drained energy.
+        applyInactivityLocked();
         // 7. Junior robots sync their public fields.
         for (RobotHost host : hosts) {
             host.syncJuniorRobot();
@@ -284,6 +356,45 @@ public final class BattleEngine {
         lock.notifyAll();
     }
 
+    /**
+     * Inactivity rule (slice 5), run once per turn after gun cooling.
+     * A robot inactive for more than {@code inactivityTime} turns
+     * loses {@link #INACTIVITY_DRAIN} energy; the drain kills at
+     * energy &lt;= 0 through {@link #damageRobot} (cause
+     * {@code "inactivity"}, no killer, no kill bonus). The drain
+     * itself is not activity, so it keeps ticking until the robot
+     * fires or is involved in a bullet hit again. If every robot
+     * still alive is draining, the battle cannot conclude — kill
+     * the match (reason {@code "inactive"}). A single survivor ends
+     * the round normally, so this only fires with 2+ alive.
+     */
+    private void applyInactivityLocked() {
+        for (RobotHost host : hosts) {
+            RobotState s = host.state;
+            if (!s.alive) {
+                continue;
+            }
+            if (turn - s.lastActivityTurn > config.inactivityTime()) {
+                damageRobot(host, INACTIVITY_DRAIN, null, "inactivity");
+            }
+        }
+        if (aliveCount() > 1) {
+            boolean allDraining = true;
+            for (RobotHost host : hosts) {
+                if (!host.state.alive) {
+                    continue;
+                }
+                if (turn - host.state.lastActivityTurn <= config.inactivityTime()) {
+                    allDraining = false;
+                    break;
+                }
+            }
+            if (allDraining) {
+                matchKilledReason = "inactive";
+            }
+        }
+    }
+
     /** End-of-round scoring and events. Caller holds the lock. */
     private void endRoundLocked() {
         roundActive = false;
@@ -298,6 +409,17 @@ public final class BattleEngine {
             winner.score.scoreLastSurvivor(hosts.size());
             winner.score.scoreFirst();
             winner.queueEvent(new WinEvent());
+            consecutiveDraws = 0;
+        } else {
+            // A drawn round: no winner, no firsts. Enough of these in
+            // a row and the battle is inconclusive — kill the match
+            // (slice 5), unless this was already the last round.
+            consecutiveDraws++;
+            if (config.maxConsecutiveDraws() > 0
+                    && consecutiveDraws >= config.maxConsecutiveDraws()
+                    && round < config.rounds()) {
+                matchKilledReason = "inconclusive";
+            }
         }
         for (RobotHost host : hosts) {
             if (host.state.alive) {
@@ -305,6 +427,9 @@ public final class BattleEngine {
             }
         }
         recordRoundEnded(winner == null ? null : winner.name);
+        if (matchKilledReason != null) {
+            recordMatchKilledLocked();
+        }
         lock.notifyAll();
     }
 
@@ -354,6 +479,9 @@ public final class BattleEngine {
         }
         s.energy -= power;
         s.gunHeat = Rules.getGunHeat(power);
+        // Firing is activity (slice 5): it resets the inactivity
+        // counter, so a robot that keeps shooting never drains.
+        s.lastActivityTurn = turn;
         // Slice 4: the bullet starts at the firing robot's centre,
         // not at the muzzle. Measured on the old engine: a
         // bullet-bullet collision's logged bullet position is exactly
@@ -559,6 +687,14 @@ public final class BattleEngine {
                         owner.state.energy = owner.state.energy + Rules.getBulletHitBonus(bullet.power);
                     }
                     damageRobot(target, damage, owner, "bullet");
+                    // A bullet hit is activity for both sides
+                    // (slice 5): the shooter dealt it, the victim
+                    // took it — both counters reset, so the drain
+                    // restarts only after the last hit + inactivityTime.
+                    if (owner != null) {
+                        owner.state.lastActivityTurn = turn;
+                    }
+                    target.state.lastActivityTurn = turn;
                     // Events carry post-damage energy.
                     if (owner != null) {
                         owner.queueEvent(new BulletHitEvent(target.name, target.state.energy, bullet.toBullet(target.name)));
@@ -1108,9 +1244,22 @@ public final class BattleEngine {
                 + ",\"winner\":" + (winner == null ? "null" : Json.string(winner)) + "}");
     }
 
+    /**
+     * The match was killed early (inactivity or inconclusive draws).
+     * {@code turn} has already been incremented past the last applied
+     * turn when this is called, so the kill turn is {@code turn - 1}.
+     * The reason repeats on {@code battle_ended} as {@code endReason}.
+     */
+    private void recordMatchKilledLocked() {
+        writeEventOrThrow("{\"type\":\"match_killed\",\"battleId\":" + Json.string(battleId.toString())
+                + ",\"round\":" + round + ",\"turn\":" + (turn - 1)
+                + ",\"reason\":" + Json.string(matchKilledReason) + "}");
+    }
+
     private void writeBattleEnded(List<BattleResult> results) throws IOException {
         StringBuilder sb = new StringBuilder();
         sb.append("{\"type\":\"battle_ended\",\"battleId\":").append(Json.string(battleId.toString()));
+        sb.append(",\"endReason\":").append(Json.string(matchKilledReason == null ? "completed" : matchKilledReason));
         sb.append(",\"results\":[");
         for (int i = 0; i < results.size(); i++) {
             if (i > 0) {

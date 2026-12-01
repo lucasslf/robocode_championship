@@ -22,6 +22,7 @@ public final class BattleConfig {
     private final int maxTurnsPerRound;
     private final double gunCoolingRate;
     private final long inactivityTime;
+    private final int maxConsecutiveDraws;
     private final int sentryBorderSize;
     private final boolean hideEnemyNames;
     private final int maxTurnWaitMillis;
@@ -38,6 +39,7 @@ public final class BattleConfig {
         this.maxTurnsPerRound = b.maxTurnsPerRound;
         this.gunCoolingRate = b.gunCoolingRate;
         this.inactivityTime = b.inactivityTime;
+        this.maxConsecutiveDraws = b.maxConsecutiveDraws;
         this.sentryBorderSize = b.sentryBorderSize;
         this.hideEnemyNames = b.hideEnemyNames;
         this.maxTurnWaitMillis = b.maxTurnWaitMillis;
@@ -74,11 +76,13 @@ public final class BattleConfig {
 
     /**
      * Hard cap on turns in a round. A round also ends when at most one
-     * robot is still alive. Without a cap, two robots that never kill
-     * each other would fight forever; classic Robocode ends such rounds
-     * with its inactivity rule instead. The cap is a rule parameter,
-     * not a constant, and the inactivity rule itself is a slice 2/5
-     * fidelity item (see README).
+     * robot is still alive, or when the match is killed for inactivity
+     * or inconclusive draws (see the inactivity rule below). The
+     * default is no cap ({@code Integer.MAX_VALUE}): classic Robocode
+     * has no round turn cap either — it ends stalemates with its
+     * inactivity rule instead, which this engine implements (slice 5).
+     * Set an explicit cap here as an opt-in safety valve when a
+     * never-ending round between two active robots is not wanted.
      */
     public int maxTurnsPerRound() {
         return maxTurnsPerRound;
@@ -89,11 +93,30 @@ public final class BattleConfig {
     }
 
     /**
-     * Recorded for compatibility with {@link robocode.BattleRules};
-     * not enforced by the engine in slice 1 (see {@link #maxTurnsPerRound()}).
+     * Inactivity threshold, in turns. A robot that has fired no
+     * bullet and been involved in no bullet hit (as shooter or
+     * victim) for more than this many turns starts draining 0.1
+     * energy per turn, exactly as measured on the old engine
+     * (slice 5 probes: drain starts on turn {@code inactivityTime + 1}
+     * for a robot that never acts). Movement does NOT reset the
+     * counter. Recorded for compatibility with
+     * {@link robocode.BattleRules} and enforced by the engine.
      */
     public long inactivityTime() {
         return inactivityTime;
+    }
+
+    /**
+     * How many consecutive drawn rounds end the battle as
+     * inconclusive (the match-kill backstop for battles that cannot
+     * produce a winner). Default 10: a 3-draw streak is a normal
+     * fluctuation in a 50-round battle, but 10 straight draws is a
+     * stuck pairing. 0 disables the inconclusive kill (the
+     * inactivity kill still applies). Only fires when rounds remain
+     * — a draw on the final round just ends the battle normally.
+     */
+    public int maxConsecutiveDraws() {
+        return maxConsecutiveDraws;
     }
 
     public int sentryBorderSize() {
@@ -159,6 +182,7 @@ public final class BattleConfig {
                 + ",\"maxTurnsPerRound\":" + maxTurnsPerRound
                 + ",\"gunCoolingRate\":" + Json.number(gunCoolingRate)
                 + ",\"inactivityTime\":" + inactivityTime
+                + ",\"maxConsecutiveDraws\":" + maxConsecutiveDraws
                 + ",\"sentryBorderSize\":" + sentryBorderSize
                 + ",\"hideEnemyNames\":" + hideEnemyNames
                 + ",\"initialEnergy\":" + Json.number(initialEnergy)
@@ -172,9 +196,10 @@ public final class BattleConfig {
         private int battlefieldHeight = 600;
         private int rounds = 50;
         private long seed = new Random().nextLong();
-        private int maxTurnsPerRound = 1000;
+        private int maxTurnsPerRound = Integer.MAX_VALUE;
         private double gunCoolingRate = 0.1;
         private long inactivityTime = 450;
+        private int maxConsecutiveDraws = 10;
         private int sentryBorderSize = 100;
         private boolean hideEnemyNames = false;
         private int maxTurnWaitMillis = 1000;
@@ -215,6 +240,11 @@ public final class BattleConfig {
 
         public Builder inactivityTime(long t) {
             this.inactivityTime = t;
+            return this;
+        }
+
+        public Builder maxConsecutiveDraws(int n) {
+            this.maxConsecutiveDraws = n;
             return this;
         }
 
@@ -265,6 +295,9 @@ public final class BattleConfig {
             }
             if (gunCoolingRate <= 0) {
                 throw new IllegalArgumentException("gunCoolingRate must be > 0");
+            }
+            if (maxConsecutiveDraws < 0) {
+                throw new IllegalArgumentException("maxConsecutiveDraws must be >= 0");
             }
             if (initialEnergy <= 0) {
                 throw new IllegalArgumentException("initialEnergy must be > 0");

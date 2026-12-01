@@ -24,6 +24,16 @@ final class RobotState {
     double gunHeat;
     boolean alive = true;
 
+    /**
+     * Turn (within the round) of this robot's last activity: firing
+     * a bullet, or being involved in a bullet hit as shooter or
+     * victim. Movement, turning, scanning and ramming do NOT count
+     * (probed on the old engine — see BattleEngine). Reset each
+     * round; the spawn turn (0) counts as active, so a robot that
+     * never acts first drains on turn {@code inactivityTime + 1}.
+     */
+    long lastActivityTurn;
+
     // --- command state (set by the robot thread, applied by the engine) ---
     /** Signed distance left to move; 0 = no move in progress. */
     double moveRemaining;
@@ -73,6 +83,7 @@ final class RobotState {
         this.energy = initialEnergy;
         this.gunHeat = initialGunHeat;
         this.alive = true;
+        this.lastActivityTurn = 0;
         this.moveRemaining = 0;
         this.bodyTurnRemaining = 0;
         this.gunTurnRemaining = 0;
