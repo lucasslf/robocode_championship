@@ -844,11 +844,14 @@ Only live bullets are written to the turn event's bullets list;
 exploding bullets are tracked internally for 17 turns and not
 rendered, so the recording format and size are stable.
 One deliberate deviation from the spec, documented here: the
-turn order is NOT restructured — robots still move before bullets
-in `applyTurnLocked` (fires, movement, bullets, robot collisions,
-radar, cooling), while the spec has bullets before robot movement.
-So the robot hit test uses the robots' post-move positions. This
-is the leading suspect for the remaining hit-rate gap (below).
+turn order was NOT restructured in this slice — robots still
+move before bullets in `applyTurnLocked` (fires, movement,
+bullets, robot collisions, radar, cooling), while the spec has
+bullets before robot movement. So the robot hit test uses the
+robots' post-move positions. This was the leading suspect for
+the remaining hit-rate gap (below) and was tested in the
+turn-order slice that follows this section: the restructure
+barely moved the hit rate, so turn order was not the cause.
 
 **20-battle batch (seeds 1-20, 50 rounds, 800x600, no cap).**
 `reference-battles/slice7-batch/` (run-batch.py, summarize.py,
@@ -905,13 +908,13 @@ adds the missing self-test check (`RoundNumRobot` records
   it FELL from slice 6 (0.384/0.400) even though the bullet-bullet
   rate collapsed. The segment robot-hit test is a superset of the
   point test (snapshot validation: it adds ~40 hits), so it is not
-  the cause. The leading suspect is the turn-order deviation
+  the cause. The leading suspect was the turn-order deviation
   above (robots move before bullets, so the hit test uses
   post-move positions; the old engine checks bullets before the
-  robots move). Restructuring `applyTurnLocked` to bullets-before-
-  robots is the follow-up slice to test this; it was not done
-  here because it is a separate, riskier change and the scores are
-  already at 93-94% of baseline.
+  robots move). That was tested in the turn-order slice that
+  follows: restructuring `applyTurnLocked` to bullets-before-
+  robots barely moved the hit rate (0.368/0.351), so turn order
+  was NOT the cause — the gap is still open.
 - The spec's exact segment rule, as reconstructed from snapshot
   data, does NOT predict the snapshot bullet-bullet pairs
   (validate-spec.py: TP=1, FP=38, FN=98, recall 0.010 against 99
@@ -942,6 +945,119 @@ adds the missing self-test check (`RoundNumRobot` records
   predicts — consistent with the snapshot-validation gap above.
   Whether the difference is the shuffled-order segment choice or
   something else is not pinned down.
+- The turn-order deviation is now CLOSED as a suspect (see the
+  turn-order slice below): restructuring `applyTurnLocked` to
+  bullets-before-robots barely moved the hit rate, so turn order
+  was not the cause of the gap.
+
+## Turn-order slice: bullets before robots
+
+This slice tests the leading suspect for the remaining hit-rate
+gap from slice 7: the old engine updates bullets before robots
+move, while this engine moved robots first, so the robot hit
+test used post-move positions. The work is in
+`reference-battles/turn-order-batch/` (run-batch.py,
+summarize.py, results.txt, batch-totals.json, summary.json;
+rec-1.jsonl kept as the sample, the rest deleted after
+aggregating).
+
+**What changed.** One reorder in `BattleEngine.applyTurnLocked`,
+nothing else: the per-turn order is now fires, bullets,
+movement, robot-robot collisions, radar, gun cooling,
+inactivity, status, record — matching the old engine's order
+(load fires, update bullets, update robots, publish statuses,
+wake robots). `moveBullets()` itself is unchanged (slice 7:
+shuffled per-bullet processing, wall, then robot, then bullet
+checks, segment crossing). Consequences, all deliberate:
+
+- The robot hit test now uses the robots' pre-move positions
+  (the 36x36 box and the Liang-Barsky segment test are
+  unchanged).
+- A robot killed by a bullet this turn never moves this turn.
+- A robot that moves into a bullet's path this turn is not hit
+  until the bullet moves again next turn; a robot that moves
+  out of the path still gets hit at its pre-move position.
+- Bullet creation timing is unchanged: a bullet fired on turn T
+  is created in turn T's fires phase (at the firing robot's
+  position before it moves) and first moves in turn T+1's bullet
+  phase — lag 1 still holds. (The old engine creates it at the
+  start of T+1 instead; the observable timing is the same
+  because this engine's robots execute between turns with
+  getTime() already advanced.)
+- The slice-6 scan-fire heading capture is untouched: scans
+  still run after movement, events still dispatch after the
+  turn, and `RobotHost.scanFireHeading` still reads the body
+  heading at dispatch time. Aim error in the batch (mean 0.0
+  deg, stdev 0.31 deg, no shot more than 10 deg off) confirms
+  it still holds.
+- Inactivity accounting is unchanged: firing and being hit
+  still set `lastActivityTurn` within the same turn, before the
+  inactivity rule runs.
+- The recording format is unchanged; turn lines still show
+  end-of-turn state.
+
+**Self-test pin.** New `testTurnOrderBulletsBeforeRobots` (5
+checks): a DrainerRobot patrols at 2 px/turn while firing
+power-3 to drain itself to 1 energy (wall hits at velocity 2
+deal 0 damage, so only its own firing drains it); a
+SniperRobot waits for its scanned energy to drop to 4 or less
+and kills it with one power-1 bullet. On the death turn the
+victim's recorded position equals the previous turn's (it never
+moved), while the turn before shows movement — so the check is
+not vacuous. A/B validation: with the swap temporarily
+reverted, exactly one check fails ("the victim does not move
+on the turn it is killed") and the other 130 pass, so the test
+genuinely pins the order. The self-test is 131 checks, all
+passing (was 126).
+
+**20-battle batch (seeds 1-20, 50 rounds, 800x600, no cap).**
+
+| | turn-order | slice 7 | old-engine baseline |
+|---|---|---|---|
+| A score mean | 5770.0 | 5649.7 | 6087 |
+| B score mean | 5485.8 | 5590.6 | 5926 |
+| A bullet damage | 3779.4 | 3703.0 | 4117 |
+| B bullet damage | 3619.4 | 3659.8 | 3988 |
+| A survival | 1280.0 | 1262.5 | 1238 |
+| B survival | 1175.0 | 1212.5 | 1208 |
+| A wins by score | 15 | 12 | 12 |
+| bullet_hit_bullet (total) | 547 | 552 | ~1,320 (~66/battle) |
+| hit rate A / B | 0.368 / 0.351 | 0.355 / 0.349 | 0.418 / 0.424 |
+| damage/turn A / B | 0.0380 / 0.0364 | 0.0365 / 0.0361 | 0.0414 / 0.0423 |
+| shots/turn A / B | 0.0262 / 0.0264 | 0.0262 / 0.0263 | 0.0253 / 0.0255 |
+| turns/round | 1,988 | 2,027 | 2,028 |
+| inactivity deaths | 277 | 281 | — |
+| drawn rounds (total) | 18 | 10 | — |
+
+**Verdict: the hypothesis did NOT hold.** The hit rate moved
+only 0.355 to 0.368 for A and 0.349 to 0.351 for B — still far
+from the old engine's 0.418/0.424. Total score is essentially
+flat (11,256 vs 11,240; A up 120, B down 105 — within
+battle-to-battle noise for 20 battles), total bullet damage
+flat (7,399 vs 7,363), bullet-bullet collisions unchanged (547
+vs 552, as expected — the BBB rule did not change). Turn order
+was not the cause of the hit-rate gap. Scores are now 94.8%
+(A) / 92.6% (B) of baseline — A improved, B slipped, net zero.
+
+**What remains open.** The hit-rate gap is still unexplained
+(0.368/0.351 vs 0.418/0.424), and turn order is eliminated as
+the explanation. What is ruled out alongside it: aim (aim
+error mean 0.0 deg, unchanged from slice 7), firing rate
+(shots/turn 0.0262/0.0264 vs the old engine's 0.0253/0.0255),
+and bullet-bullet losses (ours are FEWER than the old engine's,
+so they cannot explain a lower hit rate). Untested candidates:
+the bullet-robot hit test details (e.g. whether the old engine
+also counts a bullet whose end position lands inside the box
+independently of the segment, or tests the segment against the
+box at a different point in the turn); the documented
+event-timing deviation (handlers here see getTime() = event
+time + 1, so the smoke robots' firing decisions lag a turn
+relative to the old engine); the rescan deviation (fires every
+in-beam turn here vs every other turn on the old engine), which
+changes how often the robots re-aim. Any of these changes robot
+behavior rather than bullet physics, which fits the evidence:
+the physics numbers (shots, aim, BBB rate, turns/round) all
+match the old engine closely while the hit rate does not.
 
 ## API surface
 
@@ -977,8 +1093,9 @@ stdout, exactly as the old runner did.
 ## Verification (2026-12-01, this VM)
 
 - `sh build.sh` — compiles clean, `EngineSelfTest: ALL CHECKS
-  PASSED` (108 checks, was 90 in slice 4, 70 in slice 3, 49 in
-  slice 2, 21 in slice 1): a no-op pair is killed for inactivity
+  PASSED` (131 checks, was 126 in slice 7, 111 in slice 6, 108
+  in slice 5, 90 in slice 4, 70 in slice 3, 49 in slice 2, 21 in
+  slice 1): a no-op pair is killed for inactivity
   in round 1 (452 turn events, scores 0, `endReason` inactive —
   the test that OOM'd when the cap was removed), determinism,
   non-default config (DuelRobot vs NoOp, 10 rounds), shooting,
@@ -1031,20 +1148,21 @@ stdout, exactly as the old runner did.
 
 ## What's deferred (later slices)
 
-- Slice 7 (remaining): the hit-rate gap and the turn order.
-  The bullet-bullet check is done (slice 7): 0.52% of shots die
-  to it vs 1.3% on the old engine, scores 93-94% of baseline.
-  What remains is the hit rate (0.355/0.349 vs the old engine's
-  0.418/0.424) — the leading suspect is the turn-order deviation
-  (robots move before bullets; the old engine checks bullets
-  before the robots move). Restructuring `applyTurnLocked` to
-  bullets-before-robots is the follow-up slice to test this. The
-  ~3,500-turn firing stop is diagnosed (energy depletion, not a
-  bug) and needs no fix. The stale heat-shooter drain discrepancy
-  (13 turns) is still open but does not affect the inactivity
-  rule. The RoboRumble-style APS mirror ladder is still unbuilt.
-  The old engine's bullet-bullet rate (~66/battle) is still above
-  ours (27.6/battle); whether the difference is the shuffled-order
+- The hit-rate gap (turn-order slice tested and eliminated turn
+  order: 0.368/0.351 vs the old engine's 0.418/0.424). The
+  bullet-bullet check is done (slice 7): 0.52% of shots die
+  to it vs 1.3% on the old engine, scores 93-95% of baseline.
+  What remains is the hit rate — aim, firing rate and BBB
+  losses are all ruled out, so the next suspects are the
+  bullet-robot hit-test details, the event-timing deviation
+  (getTime() = event time + 1), and the rescan deviation (see
+  the turn-order section). The ~3,500-turn firing stop is
+  diagnosed (energy depletion, not a bug) and needs no fix. The
+  stale heat-shooter drain discrepancy (13 turns) is still open
+  but does not affect the inactivity rule. The RoboRumble-style
+  APS mirror ladder is still unbuilt. The old engine's
+  bullet-bullet rate (~66/battle) is still above ours
+  (27.4/battle); whether the difference is the shuffled-order
   segment choice is not pinned down (see the slice-7 section).
 - Mongo recording writer (battle-service integration).
 - Sandboxing: data-directory confinement, quota enforcement,
