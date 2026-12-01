@@ -36,6 +36,21 @@ public class BattleManager {
         Iterable<Robot> robots = robotRepository.findAllById(robot_ids);
         Map<UUID, Robot> robotMap = new HashMap<UUID, Robot>();
         robots.forEach(robot -> robotMap.put(robot.getId(),robot));
+
+        Robot robot1 = robotMap.get(battle.getRobot1());
+        Robot robot2 = robotMap.get(battle.getRobot2());
+        if (robot1 == null || robot2 == null) {
+            // A robot missing from the repository (e.g. its RobotCreated
+            // event was never seen) used to throw a NullPointerException
+            // here, which the Kafka consumer retried forever (CI run #38).
+            // Fail the battle cleanly instead: log it, run nothing, send
+            // no BattleFinished event.
+            UUID missingId = robot1 == null ? battle.getRobot1() : battle.getRobot2();
+            System.out.println("BATTLE " + battle + " FAILED! Robot " + missingId
+                    + " not found in repository; skipping battle.");
+            return;
+        }
+
         try {
             Runtime rt = Runtime.getRuntime();
             String[] commands = {
@@ -46,7 +61,7 @@ public class BattleManager {
                     // its URLJarCollector reflectively accesses.
                     "java", "-Djava.security.manager=allow",
                     "--add-opens", "java.base/sun.net.www.protocol.jar=ALL-UNNAMED",
-                    "-cp", "robocode_libs/*", "StandAloneRobocodeBattleRunner", battle.getId().toString(), robotMap.get(battle.getRobot1()).getRobocodeName(), robotMap.get(battle.getRobot2()).getRobocodeName()
+                    "-cp", "robocode_libs/*", "StandAloneRobocodeBattleRunner", battle.getId().toString(), robot1.getRobocodeName(), robot2.getRobocodeName()
             };
             System.out.println("Command: "+ Arrays.stream(commands).reduce("", (command, element) -> command+" "+element));
             System.out.println("Starting");
@@ -71,8 +86,8 @@ public class BattleManager {
                             battleResults.put(mapResult.get("BattleResult").getRobotName(), mapResult.get("BattleResult"));
                         }
                     }
-                    String robot1Name = robotMap.get(battle.getRobot1()).getRobocodeName();
-                    String robot2Name = robotMap.get(battle.getRobot2()).getRobocodeName();
+                    String robot1Name = robot1.getRobocodeName();
+                    String robot2Name = robot2.getRobocodeName();
 
                     if(battleResults.size() == 2) {
 

@@ -3,7 +3,6 @@ package lucasslf.battle_service.core;
 import lucasslf.battle_service.domain.Battle;
 import lucasslf.battle_service.domain.RobotRepository;
 import lucasslf.battle_service.infra.KafkaSender;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
@@ -32,13 +31,6 @@ class BattleManagerTest {
     }
 
     @Test
-    @Disabled("BUG: runBattle throws NullPointerException when a robot is "
-            + "missing from the repository instead of failing the battle "
-            + "cleanly. Remove @Disabled to see this test fail with the NPE. "
-            + "Seen in production in CI run #38 on PR #24: the consumer "
-            + "joined after the RobotCreated events, the Mongo lookup came "
-            + "back empty, and runBattle NPE'd on every Kafka retry. "
-            + "Deliberately not fixed here; this branch is tests and CI only.")
     void missingRobotFailsCleanlyInsteadOfThrowing() {
         when(robotRepository.findAllById(any())).thenReturn(Collections.emptyList());
         Battle battle = new Battle(UUID.randomUUID(), UUID.randomUUID(),
