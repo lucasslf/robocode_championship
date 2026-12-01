@@ -41,23 +41,67 @@ public class BattleManager {
      */
     BattleConfig battleConfig = BattleConfig.defaults();
 
+    /**
+     * Robot lookup retries: a BattleCreated event can arrive before
+     * the RobotCreated events for its robots have been consumed (the
+     * two topics are consumed independently, with no ordering between
+     * them), so a robot missing from the repository on the first
+     * lookup may just not be there YET — it happened in CI run #58
+     * on PR #31. 5 attempts, 2s apart: about 8s of waiting before
+     * the battle is failed. Package-visible so tests can shrink
+     * the wait; the production defaults must stay as set here.
+     */
+    int robotLookupMaxAttempts = 5;
+    long robotLookupRetryDelayMillis = 2000;
+
     public void runBattle(Battle battle){
         System.out.println("Preparing battle "+battle);
         List<UUID> robot_ids = new ArrayList<UUID>(){{
             add(battle.getRobot1()); add(battle.getRobot2());}};
 
-        Iterable<Robot> robots = robotRepository.findAllById(robot_ids);
+        // A robot missing from the repository is retried a few times
+        // before the battle is failed (see robotLookupMaxAttempts):
+        // it may only be missing because its RobotCreated event has
+        // not been consumed yet, and a battle failed for that reason
+        // sends no BattleFinished event, leaving the championship
+        // waiting forever for a result that never comes.
         Map<UUID, Robot> robotMap = new HashMap<UUID, Robot>();
-        robots.forEach(robot -> robotMap.put(robot.getId(),robot));
+        for (int attempt = 1; attempt <= robotLookupMaxAttempts; attempt++) {
+            Iterable<Robot> robots = robotRepository.findAllById(robot_ids);
+            robotMap.clear();
+            for (Robot robot : robots) {
+                robotMap.put(robot.getId(), robot);
+            }
+            if (robotMap.containsKey(battle.getRobot1())
+                    && robotMap.containsKey(battle.getRobot2())) {
+                break;
+            }
+            if (attempt < robotLookupMaxAttempts) {
+                UUID missingId = robotMap.containsKey(battle.getRobot1())
+                        ? battle.getRobot2() : battle.getRobot1();
+                System.out.println("Robot " + missingId
+                        + " not found in repository; retrying (attempt "
+                        + attempt + "/" + robotLookupMaxAttempts + ")...");
+                try {
+                    Thread.sleep(robotLookupRetryDelayMillis);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    System.out.println("BATTLE " + battle
+                            + " FAILED! Robot lookup interrupted; skipping battle.");
+                    return;
+                }
+            }
+        }
 
         Robot robot1 = robotMap.get(battle.getRobot1());
         Robot robot2 = robotMap.get(battle.getRobot2());
         if (robot1 == null || robot2 == null) {
-            // A robot missing from the repository (e.g. its RobotCreated
-            // event was never seen) used to throw a NullPointerException
-            // here, which the Kafka consumer retried forever (CI run #38).
-            // Fail the battle cleanly instead: log it, run nothing, send
-            // no BattleFinished event.
+            // A robot missing from the repository after all retries
+            // (e.g. its RobotCreated event was never seen) used to
+            // throw a NullPointerException here, which the Kafka
+            // consumer retried forever (CI run #38). Fail the battle
+            // cleanly instead: log it, run nothing, send no
+            // BattleFinished event.
             UUID missingId = robot1 == null ? battle.getRobot1() : battle.getRobot2();
             System.out.println("BATTLE " + battle + " FAILED! Robot " + missingId
                     + " not found in repository; skipping battle.");

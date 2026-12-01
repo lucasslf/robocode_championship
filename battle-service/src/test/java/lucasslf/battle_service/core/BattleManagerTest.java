@@ -57,8 +57,64 @@ class BattleManagerTest {
         Battle battle = new Battle(UUID.randomUUID(), UUID.randomUUID(),
                 UUID.randomUUID(), UUID.randomUUID());
 
-        assertDoesNotThrow(() -> manager().runBattle(battle));
+        BattleManager manager = manager();
+        // Shrink the retry wait for the test; the production defaults
+        // (5 attempts, 2s apart) stay as set on BattleManager.
+        manager.robotLookupMaxAttempts = 2;
+        manager.robotLookupRetryDelayMillis = 10;
+
+        assertDoesNotThrow(() -> manager.runBattle(battle));
         verifyNoInteractions(messageSender);
+        // The lookup was retried before the battle was given up on.
+        verify(robotRepository, times(2)).findAllById(any());
+    }
+
+    /**
+     * The race that bit CI run #58 on PR #31: a BattleCreated event
+     * arrives before the RobotCreated events for its robots have
+     * been consumed, so the first lookup misses. The retry finds
+     * both robots and the battle runs and sends its event.
+     */
+    @Test
+    void robotFoundOnRetryRunsBattle() throws Exception {
+        Path robotsDir = Paths.get(RobotDownloader.BASE_DIR);
+        Files.createDirectories(robotsDir);
+        Path jarA = robotsDir.resolve("test.RetryBotA_1.0.jar");
+        Path jarB = robotsDir.resolve("test.RetryBotB_1.0.jar");
+        buildRobotJar("test.RetryBotA", jarA);
+        buildRobotJar("test.RetryBotB", jarB);
+        try {
+            UUID robot1Id = UUID.randomUUID();
+            UUID robot2Id = UUID.randomUUID();
+            List<Robot> robots = List.of(
+                    new Robot(robot1Id, "RetryBotA",
+                            "http://localhost:8080/_uploads/robots/test.RetryBotA_1.0.jar"),
+                    new Robot(robot2Id, "RetryBotB",
+                            "http://localhost:8080/_uploads/robots/test.RetryBotB_1.0.jar"));
+            // First lookup misses; the retry finds both robots.
+            when(robotRepository.findAllById(any()))
+                    .thenReturn(Collections.<Robot>emptyList(), robots);
+
+            CountDownLatch sent = new CountDownLatch(1);
+            doAnswer(invocation -> {
+                sent.countDown();
+                return null;
+            }).when(messageSender).sendBattleFinishedEvent(any());
+
+            BattleManager manager = manager();
+            manager.robotLookupMaxAttempts = 3;
+            manager.robotLookupRetryDelayMillis = 10;
+            // Short fixed-seed battle: 2 rounds, deterministic.
+            manager.battleConfig = BattleConfig.builder().seed(99).rounds(2).build();
+            manager.runBattle(new Battle(UUID.randomUUID(), UUID.randomUUID(),
+                    robot1Id, robot2Id));
+
+            assertTrue(sent.await(120, TimeUnit.SECONDS), "BattleFinished event was not sent");
+            verify(robotRepository, times(2)).findAllById(any());
+        } finally {
+            Files.deleteIfExists(jarA);
+            Files.deleteIfExists(jarB);
+        }
     }
 
     /**
