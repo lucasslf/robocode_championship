@@ -228,7 +228,7 @@ What is faithful now:
   this snap).
 
 What slice 2 measured but did **not** fix (the score gap lives
-here — slices 3/4):
+here — slices 3 and 4 took these up; see below):
 
 - **20-battle batch** (seeds 1–20, SmokeBotA vs SmokeBotB, 50
   rounds, 800×600; raw results in
@@ -355,6 +355,155 @@ for slice 3; the event order and fields match); the 1200 radar
 range is bytecode-confirmed but its exact boundary behaviour at
 1200 was never exercised (max distance in 800×600 is ~1000).
 
+## Slice 4: bullets/collisions/energy
+
+Slice 4 replaced the slice-1 bullet/collision approximations with
+the old engine's measured rules, probed against Robocode 1.9.3.9
+on Java 21 with purpose-built probe robots
+(`reference-battles/probe/ProbeBulletShooter.java`,
+`ProbeBulletTarget.java`, `ProbeHeatShooter.java`,
+`ProbeRamA.java`, `ProbeRamTarget.java`,
+`ProbeBulletBulletBase.java` + `ProbeBulletBulletA/B`,
+`ProbeIdleBase.java` + `ProbeIdleA/B`; build with
+`reference-battles/probe/build-probes4.sh`).
+
+What is faithful now:
+
+- **Initial gun heat 3.0** (`BattleConfig.initialGunHeat`,
+  default 3.0): a robot cannot fire for the first ~30 turns of a
+  round — the gun cools 0.1/turn from 3.0, and the first
+  successful fire lands at attempt turn 30–31. Probed: the heat
+  before an attempt at turn 28 was 0.2 and at turn 30 was 0.0,
+  which fits 3.0 exactly (not 2.9). The old engine's `Rules`
+  gives the heat per shot as `1 + power/5` (1.02 / 1.2 / 1.4 /
+  1.6 for power 0.1 / 1 / 2 / 3). The refire gap for power 1 is
+  ~13 turns after the shot, not 12 as 1.2/0.1 would suggest:
+  1.2 cooled by 0.1/turn leaves a floating-point residue of
+  2.78e-17 (still > 0) after 12 cools and needs a 13th cool to
+  reach ≤ 0 — this engine preserves that residue (it does not
+  clamp the heat to 0), so the gap matches.
+- **Bullet flight: muzzle 0, lag 1, speed 20 − 3·power.**
+  The bullet starts at the firing robot's centre (NOT 18 px out
+  along the gun heading) and first moves on the turn after it is
+  created. Probed by the bullet–bullet position data: the logged
+  bullet position at the first bullet–bullet event is exactly
+  8 × 17 = 136 px from the firing robot's centre along the gun
+  heading (to 0.01 px) — muzzle 18 predicts it 16 px off and
+  lag 2 predicts it wrong too. Speed confirmed by the `Rules`
+  API (19.7 / 17 / 14 / 11 for power 0.1 / 1 / 2 / 3) and by the
+  same position data (17 px/turn). `fireBullet()` blocks one
+  turn: the attempt's heat/energy are read one turn before the
+  logged time, and the bullet is created at the next turn
+  boundary.
+- **Bullet hit test: the same axis-aligned 36×36 box as the
+  scan rule** (`|bx − tx| ≤ 18 && |by − ty| ≤ 18`), NOT a circle
+  of radius 18. Probed: a power-1 bullet hit while 20.33 px from
+  the target centre — outside the 18-circle but inside the box —
+  and the box fits the power-1 hit geometry exactly in both
+  bullet battles.
+- **Damage, cost, bonus:** fire costs the power in energy at
+  fire time; a hit does `4·power + 2·max(power−1, 0)` damage
+  (0.4 / 4 / 10 / 16), confirmed from hits for power 1 (4) and
+  power 3 (16) and from the `Rules` API for power 2 (10); the
+  shooter gains `3·power` on a hit (0.3 / 3 / 6 / 9). **There
+  is no 100 energy cap on the hit bonus** — the probed heat
+  shooter reached 110 energy (100 − 5 fire costs + 15 hit
+  bonuses of 3), so the old engine's `Math.min(100, …)` cap is
+  gone from this engine too.
+- **Bullet–bullet collisions are real and destroy both bullets.**
+  Probed: two robots firing power 1 at each other in lockstep
+  logged 100 bullet–bullet events per robot in round 1, spaced
+  every 13 turns, with 0 bullet hits in that round (every volley
+  collided mid-air); the round lasted 1726 turns and both died
+  with 0 energy. At a collision the two bullets were ~9.4 px
+  apart, headings exactly opposite. This engine checks pairwise
+  end-of-turn distance ≤ `BattleConfig.bulletHitBulletDistance`
+  (default 10.0) and destroys both bullets, queuing a
+  `BulletHitBulletEvent` for both owners (no `BulletMissedEvent`).
+- **Robot–robot collision cancels the move.** Probed: exactly
+  one ram event per robot in round 1; the ramming robot's
+  `ahead(400)` returned after 15 turns (the collision cancelled
+  the move), both robots stayed frozen at the same positions for
+  the rest of the round (centre distance 43.323 px, NOT 36 — the
+  move that would have overlapped was never applied), both took
+  0.6 damage, and the ramming robot's velocity went to 0. This
+  engine now restores a robot that moved toward the other this
+  turn to its pre-move position (`prevX`/`prevY`, snapshotted at
+  the start of the turn) and clears its `moveRemaining` (so its
+  `ahead()`/`back()` returns), instead of letting the pair grind
+  against each other. Only when neither robot moved toward the
+  other (started the turn already overlapping, e.g. spawn
+  overlap) does it fall back to separating them to just touching.
+  Both robots still take 0.6 damage and their velocities go to 0;
+  ram score/event attribution is unchanged.
+
+Verification — self-test (`EngineSelfTest`, 20 new checks, 90
+total, all passing): no shot before turn 30 and shots once the
+gun cools; the bullet starts at the firing robot's centre and
+moves 17 px/turn from the turn after creation, along the gun
+heading; the `Rules` constants (speed, damage, gun heat, hit
+bonus) for powers 0.1/1/2/3; a power-3 hit does 16 damage and a
+power-1 hit does 4; hit bonuses push the shooter above 100
+energy (no cap); two robots firing in lockstep produce
+bullet–bullet events and no bullet reaches a robot; a ram gives
+exactly one robot_hit event, both robots at 99.4 energy after
+it, the rammer's velocity 0 and its position frozen for the rest
+of the round.
+
+What slice 4 measured (20-battle batch, seeds 1–20, same setup
+as the baseline and slices 2–3; `reference-battles/slice4-batch/`):
+A mean 3417 (2750–4039), B mean 3418 (2927–3893), A wins 10/20,
+draws 34.8/50 rounds, bullet damage A 1105 / B 1138, hit rate
+21.0% (11213/53292), ram damage×2 A 49 / B 48 (was 246/263),
+robot_hit events 1202 (was 6918), bullet–bullet collisions 1400,
+deaths 304 (was 386), turns 960,634 (961 avg/round). **Scores
+did NOT move toward the baseline — they went slightly down and
+draws went up.** The slice-4 rules are verified correct per
+probe, and the collision grind is fixed (ram damage down 5.4×,
+robot_hit down 5.8×), but fewer deaths means more rounds hit
+the 1000-turn cap and draw. **The gap is NOT in
+bullets/collisions/energy.** Decomposing it: our bullet damage
+per turn is 0.0233/robot vs the baseline's implied ~0.0405/robot
+(if old-engine rounds average ~2000 turns), so the old engine
+deals ~1.7× more damage per turn AND has ~2.1× more turns
+(100k vs 48k per battle) — the two multiply to the 3.7× damage
+gap. Both the per-turn rate difference (more shots/turn? higher
+hit rate?) and the round length are slice-5 work. The smoke
+bots fire only power 1 (seed 1: 2671 shots, all power 1), so
+power is not a lever here.
+
+What remains approximate or open (slice 4's own notes):
+
+- **Bullet–bullet threshold 10.0 is approximate.** The probe
+  constrains it to [9.38, 43.38): the bullets were 43.38 px apart
+  at t=47 (no collision) and 9.38 apart at t=48 (collision), and
+  they had not yet crossed, so it is a distance threshold, not a
+  segment-crossing test. 10.0 is a default inside that range;
+  the exact value is unmeasured.
+- **1-turn HIT timestamp offset (open).** With muzzle 0 / lag 1
+  the old engine's `HitByBulletEvent` is timestamped exactly 1
+  turn before the collision the physics predicts (all hits, power
+  1 and 3, both bullet battles); with muzzle 0 / lag 0 the HIT
+  turns fit exactly but the bullet–bullet position is 1 move
+  off. Slice 4 implements the bullet–bullet-proven physics
+  (muzzle 0, lag 1, box 36) and documents the offset rather than
+  inventing a lookahead — the hit rate depends on trajectories,
+  which match, so the batch comparison stays valid.
+- **Inactivity energy drain stays slice 5.** Measured but NOT
+  implemented here: fully idle robots start draining at turn 452
+  (450 inactive turns, then −0.1/turn until death at ~t=1452);
+  ram robots drain from turn 452 despite being active until t=29
+  (movement does not reset the counter); the heat battle drained
+  from turn 550 (98 turns later — firing/hits delay it by an
+  unresolved mechanism, and the "all guns cold" cumulative count
+  reaches 450 at turn 535, not 550); the drain stops when a
+  robot dies. The drain does not affect the smoke-bot baseline
+  (those robots move/fire continuously, never 450 turns
+  inactive).
+- **Round length stays slice 5** (see the deferred list): our
+  rounds cap at 1000 turns while old-engine probe rounds ran
+  1537–2629 turns.
+
 ## API surface
 
 The compat layer covers the classes real jars link against:
@@ -377,7 +526,7 @@ the internet from here), so the local build is plain `javac`/`java`
 — no downloads, no test framework. CI runs the same script.
 
 ```sh
-sh battle-engine/build.sh        # compile + EngineSelfTest (49 checks)
+sh battle-engine/build.sh        # compile + EngineSelfTest (90 checks)
 sh battle-engine/build.sh demo   # full battle, SmokeBotA vs SmokeBotB
 ```
 
@@ -389,15 +538,20 @@ stdout, exactly as the old runner did.
 ## Verification (2026-12-01, this VM)
 
 - `sh build.sh` — compiles clean, `EngineSelfTest: ALL CHECKS
-  PASSED` (49 checks, was 21 in slice 1): no-op pair survives a
-  full 50-round battle (score 2500 each, 50,000 turn events),
-  determinism, non-default config, shooting, movement. New slice-2
-  checks: `MovementPhysics` unit checks; the deceleration profile
-  (velocity sequence 1,2,3,4,5,6,7,8,8,8,8,8,8,8,7,5,3,0 and 99 px
-  between turn 0 and turn 17); turn-rate heading deltas 9.25, 8.5,
-  7.75, 7, 6.25, 5.5, 4.75, 4, 4; wall stop (velocity 0 on hit turn,
-  energy drop = wall damage, stopped exactly 18 px from the wall,
-  stays put); gun 20°/turn and radar 45°/turn.
+  PASSED` (90 checks, was 70 in slice 3, 49 in slice 2, 21 in
+  slice 1): no-op pair survives a full 50-round battle (score
+  2500 each, 50,000 turn events), determinism, non-default
+  config, shooting, movement. New slice-4 checks: gun heat (no
+  shot before turn 30, shots once the gun cools); bullet flight
+  (starts at the firing robot's centre, 17 px/turn from the turn
+  after creation, along the gun heading); the `Rules` constants
+  (speed, damage, gun heat, hit bonus) for powers 0.1/1/2/3; a
+  power-3 hit does 16 damage and a power-1 hit does 4; hit
+  bonuses push the shooter above 100 energy (no cap);
+  bullet–bullet collisions (events recorded, no bullet reaches a
+  robot when every volley collides); robot collision cancels the
+  move (exactly one robot_hit event, both robots at 99.4 energy,
+  rammer velocity 0, position frozen).
 - Demo, full defaults, real jars (`reference-battles/*.jar`):
   SmokeBotA 3338 (9 firsts), SmokeBotB 3479 (10 firsts); recording
   47,120 turns, 2,602 shots, 560 bullet hits, 19 deaths. No
@@ -407,28 +561,22 @@ stdout, exactly as the old runner did.
 - Non-default config: `--seed 999 --rounds 10 --width 1000
   --height 800` → 10 rounds, 10,000 turns, `battle_started`
   records 1000×800.
-- Slice-2 20-battle batch (seeds 1–20, no recordings, deterministic
-  re-run reproduces the numbers exactly): A mean 3305
-  (2906–3932), B mean 3316 (2801–3708), A wins 10/20, draws
-  35.5/50 rounds. Raw results:
-  `reference-battles/slice2-batch/results.txt`, stats:
-  `reference-battles/slice2-batch/summary.json`. Note: the batch
+- Slice-4 20-battle batch (seeds 1–20, no recordings, deterministic
+  re-run reproduces the numbers exactly): A mean 3417
+  (2750–4039), B mean 3418 (2927–3893), A wins 10/20, draws
+  34.8/50 rounds, bullet damage A 1105 / B 1138, hit rate 0.210,
+  robot_hit 1202, bullet_hit_bullet 1400. Raw results:
+  `reference-battles/slice4-batch/results.txt`, stats:
+  `reference-battles/slice4-batch/summary.json`. Note: the batch
   was first run with recordings to `/tmp`, which filled the 512 MB
   tmpfs at seed 16 — write large recordings under `~/workspace/`,
   never `/tmp`.
 
 ## What's deferred (later slices)
 
-- Slice 4: bullets/collisions/energy — bounding-box bullet hits
-  (replay says ~1.14× the circle hits, not the whole gap),
-  bullet–bullet collisions, and robot–robot collision resolution
-  (this engine's bots grind against each other — 346 robot_hits
-  per battle vs ~0 ram damage on the old engine — because a
-  collision does not cancel the move; verify whether the old engine
-  does).
 - Slice 5: scoring verification against the reference battles and
   the RoboRumble-style APS mirror ladder; inactivity rule; and the
-  round-length question slice 3 raised — our rounds cap at 1000
+  round-length question slices 3–4 raised — our rounds cap at 1000
   turns (923 avg) while old-engine probe rounds ran 1537–2629
   turns with no evident cap, so a 50-round battle here has ~46k
   turns against plausibly ~100k on the old engine; the baseline's

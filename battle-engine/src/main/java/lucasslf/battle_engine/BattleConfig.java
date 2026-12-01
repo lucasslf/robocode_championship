@@ -27,6 +27,8 @@ public final class BattleConfig {
     private final int maxTurnWaitMillis;
     private final double initialEnergy;
     private final double robotSize;
+    private final double initialGunHeat;
+    private final double bulletHitBulletDistance;
 
     private BattleConfig(Builder b) {
         this.battlefieldWidth = b.battlefieldWidth;
@@ -41,6 +43,8 @@ public final class BattleConfig {
         this.maxTurnWaitMillis = b.maxTurnWaitMillis;
         this.initialEnergy = b.initialEnergy;
         this.robotSize = b.robotSize;
+        this.initialGunHeat = b.initialGunHeat;
+        this.bulletHitBulletDistance = b.bulletHitBulletDistance;
     }
 
     public static Builder builder() {
@@ -120,6 +124,27 @@ public final class BattleConfig {
         return robotSize;
     }
 
+    /**
+     * Gun heat at the start of each round. Robocode starts every round
+     * with the gun hot (3.0), so a robot cannot fire for the first ~30
+     * turns; measured on the old engine with probes (slice 4). The heat
+     * then cools at {@link #gunCoolingRate()} per turn.
+     */
+    public double initialGunHeat() {
+        return initialGunHeat;
+    }
+
+    /**
+     * Bullet-bullet collision distance: two live bullets whose
+     * end-of-turn positions are this far apart or closer destroy each
+     * other. Measured on the old engine (slice 4) only as a range —
+     * the probe constrains it to [9.38, 43.38) — so the default 10.0
+     * is an approximation, documented as such; see README.
+     */
+    public double bulletHitBulletDistance() {
+        return bulletHitBulletDistance;
+    }
+
     /** A fresh RNG seeded from this config. Same seed = same battle. */
     public Random newRandom() {
         return new Random(seed);
@@ -137,7 +162,9 @@ public final class BattleConfig {
                 + ",\"sentryBorderSize\":" + sentryBorderSize
                 + ",\"hideEnemyNames\":" + hideEnemyNames
                 + ",\"initialEnergy\":" + Json.number(initialEnergy)
-                + ",\"robotSize\":" + Json.number(robotSize) + "}";
+                + ",\"robotSize\":" + Json.number(robotSize)
+                + ",\"initialGunHeat\":" + Json.number(initialGunHeat)
+                + ",\"bulletHitBulletDistance\":" + Json.number(bulletHitBulletDistance) + "}";
     }
 
     public static final class Builder {
@@ -153,6 +180,8 @@ public final class BattleConfig {
         private int maxTurnWaitMillis = 1000;
         private double initialEnergy = 100.0;
         private double robotSize = 36.0;
+        private double initialGunHeat = 3.0;
+        private double bulletHitBulletDistance = 10.0;
 
         public Builder battlefieldWidth(int w) {
             this.battlefieldWidth = w;
@@ -211,6 +240,16 @@ public final class BattleConfig {
 
         public Builder robotSize(double s) {
             this.robotSize = s;
+            return this;
+        }
+
+        public Builder initialGunHeat(double h) {
+            this.initialGunHeat = h;
+            return this;
+        }
+
+        public Builder bulletHitBulletDistance(double d) {
+            this.bulletHitBulletDistance = d;
             return this;
         }
 
