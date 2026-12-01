@@ -8,6 +8,16 @@ logging:
 spring:
   kafka:
     bootstrap-servers: kafka:9092
+    consumer:
+      # A fresh consumer group must replay from the start of the log: this
+      # service rebuilds its robot state from RobotCreated events, and with
+      # the default (latest) a slow start misses events published before it
+      # subscribes. CI run #38 on PR #24 proved it: battle-service's consumer
+      # joined after the robots were uploaded, so it never saw RobotCreated,
+      # its Mongo lookup came back empty and BattleManager NPE'd on every
+      # retry. Committed offsets still apply on restart; this only governs
+      # a group with no committed offset.
+      auto-offset-reset: earliest
   mongodb:
     # Boot 4 moved the Mongo connection properties from spring.data.mongodb
     # to spring.mongodb; the old spring.data.mongodb.host/databaseName are

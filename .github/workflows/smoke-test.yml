@@ -76,6 +76,8 @@ jobs:
           tail -n 100 championship-service-logs.txt || true
           echo "--- robot-service (last 100 lines) ---"
           tail -n 100 robot-service-logs.txt || true
+          echo "--- battle-service (last 100 lines) ---"
+          tail -n 100 battle-service-logs.txt || true
 
       - name: Upload compose logs on failure
         if: failure() || cancelled()
