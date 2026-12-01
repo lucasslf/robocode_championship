@@ -25,6 +25,12 @@ jobs:
 
       # No separate battle-service build step: its Dockerfile is
       # multi-stage and builds the jar itself with Maven on JDK 21.
+      - name: Build and self-test battle-engine
+        # Plain javac/java, no Maven downloads: the engine has zero
+        # dependencies by design. Runs first so a broken engine fails
+        # the job before the (slow) Docker stack starts.
+        run: sh battle-engine/build.sh
+
       - name: Build smoke robot jars
         run: |
           mkdir -p smoke-test/build

@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  battle-engine: lean Robocode-core replacement (Phase 4).
+
+  Java 21, ZERO runtime dependencies. The engine provides the robot
+  base classes and event types existing Robocode robot jars were
+  compiled against (robocode.*), so jars uploaded today keep running
+  without Robocode itself.
+-->
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <groupId>lucasslf</groupId>
+    <artifactId>battle-engine</artifactId>
+    <version>1.0-SNAPSHOT</version>
+    <packaging>jar</packaging>
+    <name>Robocode Championship Battle Engine</name>
+    <description>Lean, configurable battle engine replacing Robocode 1.9.3.9. In-process library for battle-service; records every battle turn by turn.</description>
+
+    <properties>
+        <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+        <maven.compiler.source>21</maven.compiler.source>
+        <maven.compiler.target>21</maven.compiler.target>
+        <maven.compiler.release>21</maven.compiler.release>
+    </properties>
+
+    <!-- No dependencies on purpose: the engine must not drag Robocode
+         (or anything else) back in. Tests are a plain-Java self-test
+         runner (EngineSelfTest), not a test framework, for the same
+         reason. -->
+
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-compiler-plugin</artifactId>
+                <version>3.13.0</version>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-jar-plugin</artifactId>
+                <version>3.4.2</version>
+                <configuration>
+                    <archive>
+                        <manifest>
+                            <mainClass>lucasslf.battle_engine.DemoBattle</mainClass>
+                        </manifest>
+                    </archive>
+                </configuration>
+            </plugin>
+        </plugins>
+    </build>
+</project>
