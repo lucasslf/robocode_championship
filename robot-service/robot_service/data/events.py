@@ -1,6 +1,6 @@
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from uuid import uuid4, UUID
+from uuid import uuid4
 
 from robot_service.domain.robot import RobotDomain
 from robot_service.infra.db import UUID
