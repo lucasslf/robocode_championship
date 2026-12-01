@@ -93,10 +93,11 @@ services:
 
         volumes:
             - ./battle-service/robots/:/robots
-            - ./battle-service/lib/:/robocode_libs
         build:
-            context: ./battle-service/
-            dockerfile: Dockerfile
+            # Repo-root context: the Dockerfile installs battle-engine
+            # from battle-engine/ first (battle-service depends on it).
+            context: .
+            dockerfile: battle-service/Dockerfile
         container_name: battle-service
         depends_on:
             - kafka

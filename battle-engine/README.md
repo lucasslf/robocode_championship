@@ -144,8 +144,8 @@ so battle-service can consume it unchanged:
 ## Physics and scoring (provenance)
 
 Constants and formulas are Robocode's, read off the real 1.9.3.9
-artifacts (run against `battle-service/lib/robocode.jar`, not from
-memory): acceleration 1, deceleration 2, max velocity 8, radar range
+artifacts (measured against the vendored jars before they were
+deleted in slice 9, not from memory): acceleration 1, deceleration 2, max velocity 8, radar range
 1200, bullet speed 20−3·power, bullet damage 4·power + 2·(power−1)
 for power > 1, bullet hit bonus 3·power, gun heat 1 + power/5, turn
 rate 10 − 0.75·|velocity|, wall damage max(0.5·|velocity| − 1, 0),
@@ -1164,13 +1164,9 @@ stdout, exactly as the old runner did.
   bullet-bullet rate (~66/battle) is still above ours
   (27.4/battle); whether the difference is the shuffled-order
   segment choice is not pinned down (see the slice-7 section).
-- Mongo recording writer (battle-service integration).
 - Sandboxing: data-directory confinement, quota enforcement,
   CPU/memory limits.
 - Event interrupt/resume semantics (`setInterruptible`).
-- Battle-service wiring: replacing the robocode-battle-runner
-  subprocess with this library (the runner itself is deleted in
-  slice 7, not here).
 - A viewer for the recordings (separate deliverable).
 
 ## Why this exists (bigger picture)

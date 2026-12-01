@@ -11,7 +11,8 @@ import lucasslf.battle_engine.recording.RecordingWriter;
 /**
  * CLI entry point: run one battle between robot jars and print the
  * {@link BattleResult} lines (the exact format the old
- * robocode-battle-runner printed, which battle-service parses).
+ * robocode-battle-runner printed; battle-service maps the same shape
+ * onto the BattleFinished payload).
  *
  * <pre>
  * java lucasslf.battle_engine.DemoBattle &lt;battleId&gt; &lt;robotJar1&gt; [&lt;robotJar2&gt; ...]

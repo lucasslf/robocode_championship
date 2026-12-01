@@ -4,7 +4,8 @@ import java.util.UUID;
 
 /**
  * One robot's final battle result, in exactly the shape the old
- * robocode-battle-runner printed and battle-service consumes:
+ * robocode-battle-runner printed; battle-service maps it onto the
+ * BattleFinished payload unchanged:
  *
  * <pre>
  * {"BattleResult":{"battleId":"...","robotName":"...","score":"...","survival":"...",

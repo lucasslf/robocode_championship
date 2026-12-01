@@ -5,10 +5,17 @@
 # Run from this directory.
 set -euo pipefail
 
-ROBOCODE_JAR=../../../battle-service/lib/robocode.jar
+# The fixture sources compile against the engine's robocode.* API.
+# The engine jar is not published anywhere, so compile its main
+# sources into a scratch dir first (plain javac, no Maven downloads:
+# the engine has zero dependencies).
+ENGINE_SRC=../../../battle-engine/src/main/java
+ENGINE_CLASSES=$(mktemp -d)
+trap 'rm -rf "$ENGINE_CLASSES"' EXIT
+javac --release 21 -d "$ENGINE_CLASSES" $(find "$ENGINE_SRC" -name '*.java')
 
 mkdir -p build jars
-javac -cp "$ROBOCODE_JAR" -d build src/*.java
+javac -cp "$ENGINE_CLASSES" -d build src/*.java
 
 for src in src/*.java; do
     name=$(basename "$src" .java)
@@ -19,7 +26,7 @@ done
 # The three smoke robots are the benign fixtures: build them the same
 # way the CI smoke-test job does.
 SMOKE=../../../smoke-test
-javac -cp "$ROBOCODE_JAR" -d build "$SMOKE/SmokeBotA.java" "$SMOKE/SmokeBotB.java" "$SMOKE/SmokeBotC.java"
+javac -cp "$ENGINE_CLASSES" -d build "$SMOKE/SmokeBotA.java" "$SMOKE/SmokeBotB.java" "$SMOKE/SmokeBotC.java"
 for bot in SmokeBotA SmokeBotB SmokeBotC; do
     cp "$SMOKE/$bot.properties" build/smoke/
     (cd build && jar cf "../jars/smoke.${bot}_1.0.jar" "smoke/$bot.class" "smoke/$bot.properties")
