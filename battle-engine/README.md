@@ -87,14 +87,16 @@ deviation, noted here so it isn't mistaken for a bug.
 `BattleConfig` is the only place battle parameters live — no engine
 code reads a hardcoded constant instead of the config. Defaults
 reproduce today's game: 800×600 battlefield, 50 rounds, 2 robots,
-100 energy, 36×36 robots, gun cooling 0.1/turn, 1000-turn round cap.
+100 energy, 36×36 robots, gun cooling 0.1/turn, no round turn cap
+(classic Robocode has none either — stalemates end by the inactivity
+rule, slice 5; `maxTurnsPerRound` remains as an opt-in cap).
 Everything else (rounds, arena, seed, gun cooling, inactivity time,
 sentry border, per-turn wait limit) is a builder option.
 
-`maxTurnsPerRound` (default 1000) ends a round when neither robot
-can kill the other; both survivors get survival points and no firsts.
-Classic Robocode ends such rounds with its inactivity rule instead —
-that rule is a slice 2/5 fidelity item.
+`maxTurnsPerRound` (default no cap) is an opt-in safety valve: it ends
+a round when neither robot can kill the other, both survivors getting
+survival points and no firsts. Classic Robocode has no such cap — it
+ends such rounds with its inactivity rule instead (slice 5).
 
 ## Determinism
 
@@ -132,7 +134,8 @@ types:
 | `skipped_turn` | a robot missed the per-turn time limit |
 | `robot_error` | a robot thread threw (best-effort; also on stderr) |
 | `round_ended` | each round; winner (or null on a draw) and turn count |
-| `battle_ended` | once; the `BattleResult` array |
+| `match_killed` | the match was killed early (inactivity or inconclusive); reason, round, turn |
+| `battle_ended` | once; the `BattleResult` array, plus `endReason`: `"completed"`, `"inactive"` or `"inconclusive"` |
 
 `BattleResult` keeps the old runner's exact shape (string values),
 so battle-service can consume it unchanged:
@@ -167,25 +170,27 @@ slice 3/4/5 work):**
 - Bullet hits use a circle of radius `robotSize/2` instead of
   Robocode's bounding-box check (the box is ~27% larger).
 - Bullet–bullet collisions are skipped.
-- No inactivity rule; the round cap ends stalemates instead.
+- ~~No inactivity rule yet; with no round cap a stalemate round runs
+  until a death (the inactivity rule is a slice 5 item).~~ **Fixed
+  in slice 5** — see "Slice 5: inactivity and match kill" below.
 - `setInterruptible` is stored but events never interrupt a blocking
   call (they dispatch at turn boundaries).
 - Data-file quota (200,000) is reported but not enforced; robot data
   files are not confined to their data directory yet.
 
-Observable effect today: the smoke bots (see below) score ~3,480
-per 50-round battle here vs ~6,000 on the old engine, mostly because
-~31/50 rounds end as draws at the 1000-turn cap. Slice 2 proved
-the gap is **not** movement, and slice 3 proved it is **not** the
-scan rule either (see "Slice 3" below — the rule is now verified
-exact against the old engine, and identical-pair scan rates match).
-The gap is in hit rate (19.9% here) and in how much damage each
-battle accumulates — the leading suspect is now round length: our
-rounds cap at 1000 turns (923 avg) while old-engine probe rounds
-ran 1537–2629 turns with no evident cap, so a 50-round battle
-here has ~46k turns against plausibly ~100k on the old engine.
-Scoring itself is the bytecode-derived model; the gap is physics
-and battle length, not scoring.
+Observable effect today: the smoke bots (see below) score ~3,080 /
+~2,768 per 50-round battle here vs ~6,000 on the old engine, with
+rounds now resolving by death (0.1 draws/50 rounds) instead of
+drawing at the cap. Slice 2 proved the gap is **not** movement,
+slice 3 proved it is **not** the scan rule, slice 4 proved it is
+**not** bullets/collisions/energy, and slice 5 proved it is **not**
+round length either (rounds run 1137 turns on average with no cap,
+yet scores went down, not up). The gap is in hit rate (19.9% here)
+and in how much damage each battle accumulates — the per-turn
+bullet damage rate is 0.0222/robot/turn here vs the baseline's
+implied 0.0405–0.0713, so the old engine deals ~1.8–3.2× more
+damage per turn. Scoring itself is the bytecode-derived model;
+the gap is hit rate and/or shots per turn, not scoring.
 
 ## Slice 2: movement/physics fidelity
 
@@ -489,20 +494,111 @@ What remains approximate or open (slice 4's own notes):
   (muzzle 0, lag 1, box 36) and documents the offset rather than
   inventing a lookahead — the hit rate depends on trajectories,
   which match, so the batch comparison stays valid.
-- **Inactivity energy drain stays slice 5.** Measured but NOT
-  implemented here: fully idle robots start draining at turn 452
-  (450 inactive turns, then −0.1/turn until death at ~t=1452);
-  ram robots drain from turn 452 despite being active until t=29
-  (movement does not reset the counter); the heat battle drained
-  from turn 550 (98 turns later — firing/hits delay it by an
-  unresolved mechanism, and the "all guns cold" cumulative count
-  reaches 450 at turn 535, not 550); the drain stops when a
-  robot dies. The drain does not affect the smoke-bot baseline
-  (those robots move/fire continuously, never 450 turns
-  inactive).
+- ~~**Inactivity energy drain stays slice 5.**~~ **Fixed in slice
+  5** — the drain is implemented and the fresh probes pinned the
+  rule down (see "Slice 5" below): firing a bullet and bullet hits
+  (dealt or taken) reset the counter, movement does not. The one
+  open discrepancy is the stale heat-shooter log, which drained at
+  turn 550 — 13 turns earlier than last-hit + 451 (563) predicts;
+  the four controlled fresh probes all fit exactly, so the stale
+  log is treated as mixed-run data, not a rule.
 - **Round length stays slice 5** (see the deferred list): our
   rounds cap at 1000 turns while old-engine probe rounds ran
   1537–2629 turns.
+
+## Slice 5: inactivity and match kill
+
+Slice 5 implements the inactivity rule and removes the round turn
+cap's role as the stalemate guard (the cap default is now no cap —
+classic Robocode has none either). Two things, one classic and one
+stronger than classic.
+
+**The classic rule (per-robot drain), probed on the old engine.**
+Four fresh probe robots (`reference-battles/probe/`, logs in
+`reference-battles/inactivity-probe-logs/`) pinned the rule down:
+
+- A robot that moves forever at full speed but never fires still
+  starts draining on turn 452 and dies at ~1452. **Movement does
+  NOT count as activity.**
+- A robot that stands still and fires power 1 whenever cool (every
+  ~14 turns) never drains while firing, and dies 451 turns after
+  its last shot (last fire t=1417, death t=1868). **Firing resets
+  the counter.** It sat at exactly 0.0 energy for 451 turns without
+  dying — firing to exactly 0 does not kill; the first drain tick
+  does.
+- A robot hit 7 times early (last hit t=138) starts draining at
+  t=589 = last hit + 451, and the shooter that dealt those hits
+  drains on the same turn. **Bullet hits reset the counter for
+  both the shooter and the victim.**
+- A robot that moves, turns and fires continuously never drains
+  while it is doing so.
+
+So: the counter resets on firing a bullet and on bullet hits
+(dealt or taken); nothing else resets it. Once a robot has been
+inactive for more than `inactivityTime` (default 450) turns it
+loses 0.1 energy per turn, and dies when its energy reaches 0
+(the death is recorded with cause `"inactivity"`, no killer, no
+kill bonus). The drain itself is not activity, so it keeps ticking
+until the robot acts again. The first drain tick lands on turn
+`inactivityTime + 1` of a round for a robot that never acts (turn
+451 in this engine's 0-based turns = turn 452 in the old engine's
+1-based turns). One open discrepancy: a stale heat-shooter log
+drained at turn 550, 13 turns earlier than last-hit + 451 (563)
+predicts; the four controlled probes all fit exactly, so the stale
+log is treated as mixed-run data, not a rule.
+
+**The stronger rule (match kill), per the user's decision.** The
+battle is killed — ended at once, whole battle, not just the
+round — when it cannot conclude:
+
+- **Extended inactivity:** every robot still alive is draining
+  (inactive past the threshold) at the end of a turn. A single
+  survivor ends the round normally, so this only fires with 2+
+  alive.
+- **Inconclusive battle:** `maxConsecutiveDraws` rounds in a row
+  end drawn (default 10; 0 disables). A 3-draw streak is a normal
+  fluctuation in a 50-round battle, but 10 straight draws is a
+  stuck pairing. Only fires when rounds remain — a draw on the
+  final round just ends the battle normally.
+
+A killed battle scores as it stands: bullet/ram damage already
+banked counts, the partial round scores no survival points and no
+firsts. The recording marks it with a `match_killed` event
+(`{"type":"match_killed","round":…,"turn":…,"reason":"inactive" |
+"inconclusive"}`) and `battle_ended` carries
+`"endReason":"inactive" | "inconclusive"` (`"completed"`
+otherwise). `BattleResult` itself is unchanged — battle-service
+parses its exact shape. Killing the match is stronger than
+classic Robocode, which only drains; it is what the user asked
+for, and it is also what makes a no-cap battle terminate: without
+it, a round between robots that never fire runs forever and the
+recording grows without bound (that is exactly the OOM the
+cap removal exposed — `testNonDefaultConfig` died in the
+self-test until this landed).
+
+**Batch (inactivity-batch, seeds 1–20, 50 rounds, 800×600, no
+cap):** A mean 3080 (2454–3983), B mean 2768 (2243–3445), A wins
+15/20 by score, draws 0.1/50 rounds (2 total, both simultaneous
+deaths), bullet damage A 1244 / B 1280, hit rate 0.199, turns
+1,137,521 (1137/round), deaths 1002, all 20 battles
+`endReason` completed, 0 match kills. Raw results:
+`reference-battles/inactivity-batch/results.txt`, stats:
+`reference-battles/inactivity-batch/summary.json`. **Honest
+result: longer rounds did NOT move scores toward baseline —
+they went down** (A 3417→3080, B 3418→2768). Rounds now resolve
+instead of drawing at the cap, so the double survival points
+cap-draws paid both robots are gone (survival A 2042→1390,
+B 1992→1105), while bullet damage only rose 12–13%. The
+round-length/draw hypothesis is closed: survival is now in the
+baseline's ballpark (A 1390 vs 1238, B 1105 vs 1208) and the
+remaining gap is almost entirely bullet damage — A 1244 vs
+4117 (3.3×), B 1280 vs 3988 (3.1×). Per-turn damage rate is
+0.0222/robot/turn vs the baseline's implied 0.0405–0.0713
+(depending on the old engine's true average round length,
+unmeasured) — the old engine deals ~1.8–3.2× more bullet damage
+per turn. The gap is now in hit rate and/or shots per turn, not
+round length. The match kill never fired on a real fight (0/20),
+which validates the default thresholds: no false kills.
 
 ## API surface
 
@@ -526,7 +622,7 @@ the internet from here), so the local build is plain `javac`/`java`
 — no downloads, no test framework. CI runs the same script.
 
 ```sh
-sh battle-engine/build.sh        # compile + EngineSelfTest (90 checks)
+sh battle-engine/build.sh        # compile + EngineSelfTest (108 checks)
 sh battle-engine/build.sh demo   # full battle, SmokeBotA vs SmokeBotB
 ```
 
@@ -538,20 +634,28 @@ stdout, exactly as the old runner did.
 ## Verification (2026-12-01, this VM)
 
 - `sh build.sh` — compiles clean, `EngineSelfTest: ALL CHECKS
-  PASSED` (90 checks, was 70 in slice 3, 49 in slice 2, 21 in
-  slice 1): no-op pair survives a full 50-round battle (score
-  2500 each, 50,000 turn events), determinism, non-default
-  config, shooting, movement. New slice-4 checks: gun heat (no
-  shot before turn 30, shots once the gun cools); bullet flight
-  (starts at the firing robot's centre, 17 px/turn from the turn
-  after creation, along the gun heading); the `Rules` constants
-  (speed, damage, gun heat, hit bonus) for powers 0.1/1/2/3; a
-  power-3 hit does 16 damage and a power-1 hit does 4; hit
-  bonuses push the shooter above 100 energy (no cap);
-  bullet–bullet collisions (events recorded, no bullet reaches a
-  robot when every volley collides); robot collision cancels the
-  move (exactly one robot_hit event, both robots at 99.4 energy,
-  rammer velocity 0, position frozen).
+  PASSED` (108 checks, was 90 in slice 4, 70 in slice 3, 49 in
+  slice 2, 21 in slice 1): a no-op pair is killed for inactivity
+  in round 1 (452 turn events, scores 0, `endReason` inactive —
+  the test that OOM'd when the cap was removed), determinism,
+  non-default config (DuelRobot vs NoOp, 10 rounds), shooting,
+  movement. New slice-5 checks: the drain starts on turn 451
+  (−0.1, energy 99.9) and movement does not reset it; a robot
+  that keeps firing is never flagged (real fight completes,
+  `endReason` completed); an inconclusive battle is killed after
+  3 consecutive draws (configured) with survival for the 3
+  completed rounds and no firsts; a killed battle is
+  deterministic.
+- Slice-4 checks (still passing): gun heat (no shot before turn
+  30, shots once the gun cools); bullet flight (starts at the
+  firing robot's centre, 17 px/turn from the turn after creation,
+  along the gun heading); the `Rules` constants (speed, damage,
+  gun heat, hit bonus) for powers 0.1/1/2/3; a power-3 hit does 16
+  damage and a power-1 hit does 4; hit bonuses push the shooter
+  above 100 energy (no cap); bullet–bullet collisions (events
+  recorded, no bullet reaches a robot when every volley collides);
+  robot collision cancels the move (exactly one robot_hit event,
+  both robots at 99.4 energy, rammer velocity 0, position frozen).
 - Demo, full defaults, real jars (`reference-battles/*.jar`):
   SmokeBotA 3338 (9 firsts), SmokeBotB 3479 (10 firsts); recording
   47,120 turns, 2,602 shots, 560 bullet hits, 19 deaths. No
@@ -561,6 +665,16 @@ stdout, exactly as the old runner did.
 - Non-default config: `--seed 999 --rounds 10 --width 1000
   --height 800` → 10 rounds, 10,000 turns, `battle_started`
   records 1000×800.
+- Slice-5 20-battle batch (seeds 1–20, no cap, deterministic
+  re-run reproduces the numbers exactly): A mean 3080
+  (2454–3983), B mean 2768 (2243–3445), A wins 15/20, draws
+  0.1/50 rounds, bullet damage A 1244 / B 1280, hit rate 0.199,
+  turns 1,137,521 (1137/round), deaths 1002, all 20 battles
+  `endReason` completed, 0 match kills. Raw results:
+  `reference-battles/inactivity-batch/results.txt`, stats:
+  `reference-battles/inactivity-batch/summary.json`. Seed 1
+  re-run reproduces the manual pre-batch run exactly (A 3043,
+  B 2788).
 - Slice-4 20-battle batch (seeds 1–20, no recordings, deterministic
   re-run reproduces the numbers exactly): A mean 3417
   (2750–4039), B mean 3418 (2927–3893), A wins 10/20, draws
@@ -574,14 +688,19 @@ stdout, exactly as the old runner did.
 
 ## What's deferred (later slices)
 
-- Slice 5: scoring verification against the reference battles and
-  the RoboRumble-style APS mirror ladder; inactivity rule; and the
-  round-length question slices 3–4 raised — our rounds cap at 1000
-  turns (923 avg) while old-engine probe rounds ran 1537–2629
-  turns with no evident cap, so a 50-round battle here has ~46k
-  turns against plausibly ~100k on the old engine; the baseline's
-  turn/shot counts were never instrumented, so a direct per-turn
-  damage-rate comparison needs this slice's work.
+- Slice 5 (remaining): scoring verification against the reference
+  battles and the RoboRumble-style APS mirror ladder. The
+  inactivity rule and match kill are DONE (this slice). The
+  round-length question is answered: with no cap our rounds run
+  1137 turns on average (was 961 at the 1000-turn cap) and resolve
+  instead of drawing (draws 34.8 → 0.1/battle), but scores went
+  DOWN, not toward baseline — the gap is now the per-turn bullet
+  damage rate (ours 0.0222/robot/turn vs the baseline's implied
+  0.0405–0.0713), i.e. hit rate and/or shots per turn, not round
+  length. The baseline's turn/shot counts were never instrumented,
+  so pinning the old engine's true per-turn rate needs that work.
+  The stale heat-shooter drain discrepancy (13 turns) is also
+  still open, but it does not affect the rule.
 - Mongo recording writer (battle-service integration).
 - Sandboxing: data-directory confinement, quota enforcement,
   CPU/memory limits.
