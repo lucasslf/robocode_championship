@@ -79,6 +79,14 @@ sh battle-engine/build.sh
 # Battle-service unit tests need Maven Central, which the dev VM cannot
 # reach (Java HTTP clients are blocked from the egress proxy there).
 # They run in CI; see the workflow for the exact command.
+
+Robot uploads are scanned for malicious code at submission time (see
+`robot-service/robot_service/infra/scanner.py`): the scan rejects jars
+that reference dangerous APIs or break structural limits, before the
+robot is saved or announced. Already-stored jars are not re-checked on
+upload — audit them with the read-only backfill
+`python robot-service/scripts/scan_stored_robots.py`, which reports
+hits and never deletes anything.
 ```
 
 Known limits: battle-service's `BattleManager` happy path (spawning the
