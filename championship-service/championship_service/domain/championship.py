@@ -1,7 +1,6 @@
 import abc
 from abc import abstractmethod
 from dataclasses import dataclass
-from logging import getLogger
 from typing import Optional
 from uuid import UUID
 
