@@ -2,6 +2,7 @@ package lucasslf.battle_engine;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Random;
@@ -89,16 +90,18 @@ import robocode.Droid;
  * {@code robotSize/2} wall margin. Slice 4 adds the bullet model:
  * a bullet starts at the firing robot's centre (not the muzzle),
  * first moves on the turn after it is created, flies at
- * {@code 20 - 3*power} px/turn, and hits when its position enters
- * the target's axis-aligned 36x36 bounding box (the same box the
- * scan rule uses); opposing bullets destroy each other when their
- * end-of-turn positions come within the configured distance; a
- * robot-robot collision cancels the ramming robot's move (it stays
- * at its pre-move position, its {@code ahead()} returns, both
- * robots take 0.6 damage and stop). The gun starts each round hot
- * (3.0) and cools 0.1/turn; a bullet hit adds {@code 3*power}
- * energy to the shooter with no 100 cap. Slice 5 adds the
- * inactivity rule (see "Inactivity and match kill" above).
+ * {@code 20 - 3*power} px/turn, and hits when its movement segment
+ * passes through the target's axis-aligned 36x36 bounding box (the
+ * same box the scan rule uses); opposing bullets destroy each other
+ * only when their movement segments actually cross (slice 7: the
+ * end-of-turn distance check is wrong — parallel or collinear
+ * segments never intersect, even if they overlap); a robot-robot
+ * collision cancels the ramming robot's move (it stays at its
+ * pre-move position, its {@code ahead()} returns, both robots take
+ * 0.6 damage and stop). The gun starts each round hot (3.0) and
+ * cools 0.1/turn; a bullet hit adds {@code 3*power} energy to the
+ * shooter with no 100 cap. Slice 5 adds the inactivity rule (see
+ * "Inactivity and match kill" above).
  */
 public final class BattleEngine {
 
@@ -644,36 +647,70 @@ public final class BattleEngine {
     // ------------------------------------------------------------------
 
     /**
-     * Bullets (slice 4). A bullet first moves on the turn after it is
-     * created (it is created in the fires phase of its creation turn
-     * and skipped here that turn — measured on the old engine: a
-     * bullet fired on turn T is N * speed px from the firing robot
-     * after N moves, with the first move on turn T+1). It then flies
-     * at {@code 20 - 3*power} px/turn and hits when its position
-     * enters the target's axis-aligned 36x36 bounding box (the same
-     * box the scan rule uses — the old engine's circle of radius 18
-     * is wrong: a power-1 bullet hits while still 20.3 px from the
-     * target's centre, outside the circle but inside the box). After
-     * the robot/wall pass, surviving bullets are checked pairwise:
-     * two live bullets whose end-of-turn positions are within the
-     * configured distance destroy each other (BulletHitBulletEvent
-     * for both owners, no BulletMissedEvent).
+     * Bullets (slices 4 and 7). A bullet first moves on the turn
+     * after it is created (it is created in the fires phase of its
+     * creation turn and skipped here that turn — measured on the old
+     * engine: a bullet fired on turn T is N * speed px from the
+     * firing robot after N moves, with the first move on turn T+1).
+     * It then flies at {@code 20 - 3*power} px/turn.
+     *
+     * <p>Slice 7 replaces the slice-4 end-of-turn distance check
+     * with the old engine's actual rule (see the slice-7 spec in
+     * reference-battles/slice7-bullet-bullet-spec.md): bullets are
+     * processed one at a time in a shuffled order (from the battle's
+     * seeded random source, so same config + seed stays
+     * deterministic), and for each bullet, in order:
+     * <ol>
+     *   <li>it moves, recording its movement segment;</li>
+     *   <li>wall check: its new position within
+     *   {@code bulletWallMargin} of any arena edge destroys it as a
+     *   wall hit;</li>
+     *   <li>robot check: its movement segment passing through another
+     *   robot's axis-aligned 36x36 box hits that robot (the same box
+     *   the scan rule uses — the old engine's circle of radius 18 is
+     *   wrong: a power-1 bullet hits while still 20.3 px from the
+     *   target's centre, outside the circle but inside the box);</li>
+     *   <li>bullet check: its movement segment actually crossing
+     *   another flying bullet's most recent movement segment (the
+     *   current turn's if that bullet was already processed, else the
+     *   previous turn's) destroys both. Parallel or collinear
+     *   segments never intersect, even if they overlap — which is why
+     *   exactly head-on volleys (nearly) never collide and close
+     *   approaches usually do not.</li>
+     * </ol>
+     * A bullet destroyed by any of these stays in its explosion
+     * state for {@code bulletExplosionTurns} turns (it does not move
+     * and cannot collide) and is then removed. A bullet-bullet
+     * collision rewinds both bullets' reported positions to the start
+     * of their own most recent movement.
      */
     private void moveBullets() {
         double half = config.robotSize() / 2;
-        for (BulletState bullet : List.copyOf(bullets)) {
+        double wallMargin = config.bulletWallMargin();
+        double width = config.battlefieldWidth();
+        double height = config.battlefieldHeight();
+        // Shuffled per-bullet processing order (slice 7), from the
+        // battle's seeded random source.
+        List<BulletState> order = new ArrayList<>(bullets);
+        Collections.shuffle(order, random);
+        for (BulletState bullet : order) {
             if (!bullet.active) {
                 continue;
             }
-            // Created this turn: it does not move until next turn.
+            // Created this turn: it does not move until next turn,
+            // and it has no movement segment yet.
             if (bullet.createdTurn == turn) {
                 continue;
             }
+            bullet.prevX = bullet.x;
+            bullet.prevY = bullet.y;
             bullet.x += Math.sin(bullet.heading) * bullet.speed;
             bullet.y += Math.cos(bullet.heading) * bullet.speed;
-            if (bullet.x < 0 || bullet.x > config.battlefieldWidth()
-                    || bullet.y < 0 || bullet.y > config.battlefieldHeight()) {
-                bullet.active = false;
+            bullet.hasSegment = true;
+            // (b) Wall check: within the margin of any edge.
+            if (bullet.x <= wallMargin || bullet.x >= width - wallMargin
+                    || bullet.y <= wallMargin || bullet.y >= height - wallMargin) {
+                destroyBullet(bullet);
                 RobotHost owner = hostByName(bullet.owner);
                 if (owner != null) {
                     owner.queueEvent(new BulletMissedEvent(bullet.toBullet(null)));
@@ -681,14 +718,17 @@ public final class BattleEngine {
                 recordBulletMissed(bullet);
                 continue;
             }
+            // (c) Robot check: the movement segment through the box.
+            boolean hitRobot = false;
             for (RobotHost target : hosts) {
                 if (!target.state.alive || target.name.equals(bullet.owner)) {
                     continue;
                 }
-                // Axis-aligned bounding box (36x36), not a circle.
-                if (Math.abs(bullet.x - target.state.x) <= half
-                        && Math.abs(bullet.y - target.state.y) <= half) {
-                    bullet.active = false;
+                // Axis-aligned bounding box (36x36), not a circle;
+                // the segment (swept path), not just the end position.
+                if (segmentHitsBox(bullet.prevX, bullet.prevY, bullet.x, bullet.y,
+                        target.state.x, target.state.y, half)) {
+                    destroyBullet(bullet);
                     double damage = Rules.getBulletDamage(bullet.power);
                     RobotHost owner = hostByName(bullet.owner);
                     // Score first: the kill bonus is computed from the
@@ -716,44 +756,116 @@ public final class BattleEngine {
                     target.queueEvent(new HitByBulletEvent(
                             normalizeRelative(bullet.heading - target.state.heading), bullet.toBullet(target.name)));
                     recordBulletHit(bullet, target, damage);
+                    hitRobot = true;
+                    break;
+                }
+            }
+            if (hitRobot) {
+                continue;
+            }
+            // (d) Bullet check: this bullet's segment against every
+            // other flying bullet's most recent segment. One bullet
+            // destroys at most one other bullet per turn.
+            for (BulletState other : bullets) {
+                if (other == bullet || !other.active || !other.hasSegment
+                        || other.owner.equals(bullet.owner)) {
+                    continue;
+                }
+                if (segmentsIntersect(bullet.prevX, bullet.prevY, bullet.x, bullet.y,
+                        other.prevX, other.prevY, other.x, other.y)) {
+                    // Both destroyed at once, positions rewound to the
+                    // start of their own most recent movement.
+                    double ax = bullet.prevX, ay = bullet.prevY;
+                    double bx = other.prevX, by = other.prevY;
+                    destroyBullet(bullet);
+                    destroyBullet(other);
+                    bullet.x = ax;
+                    bullet.y = ay;
+                    other.x = bx;
+                    other.y = by;
+                    RobotHost ownerA = hostByName(bullet.owner);
+                    RobotHost ownerB = hostByName(other.owner);
+                    if (ownerA != null) {
+                        ownerA.queueEvent(new BulletHitBulletEvent(
+                                bullet.toBullet(other.owner), other.toBullet(bullet.owner)));
+                    }
+                    if (ownerB != null && ownerB != ownerA) {
+                        ownerB.queueEvent(new BulletHitBulletEvent(
+                                other.toBullet(bullet.owner), bullet.toBullet(other.owner)));
+                    }
+                    recordBulletHitBullet(bullet, other);
                     break;
                 }
             }
         }
-        checkBulletBulletCollisions();
-        bullets.removeIf(b -> !b.active);
+        // Exploding bullets tick down and are removed after
+        // bulletExplosionTurns turns.
+        for (BulletState bullet : bullets) {
+            if (!bullet.active && bullet.explosionTurnsLeft > 0) {
+                bullet.explosionTurnsLeft--;
+            }
+        }
+        bullets.removeIf(b -> !b.active && b.explosionTurnsLeft <= 0);
     }
 
-    /** Bullet-bullet collisions among the bullets still live after the robot/wall pass. */
-    private void checkBulletBulletCollisions() {
-        double maxDist = config.bulletHitBulletDistance();
-        for (int i = 0; i < bullets.size(); i++) {
-            BulletState a = bullets.get(i);
-            if (!a.active) {
-                continue;
-            }
-            for (int j = i + 1; j < bullets.size(); j++) {
-                BulletState b = bullets.get(j);
-                if (!b.active) {
-                    continue;
+    /** Marks a bullet destroyed and starts its explosion countdown. */
+    private void destroyBullet(BulletState bullet) {
+        bullet.active = false;
+        bullet.explosionTurnsLeft = config.bulletExplosionTurns();
+    }
+
+    /**
+     * Do the two movement segments intersect? The crossing point of
+     * the infinite lines through them must lie on both segments,
+     * endpoints included. Parallel segments — including collinear
+     * ones, even if they overlap — never intersect (slice 7 spec).
+     * A tiny epsilon on the parameters only guards the exact
+     * endpoint-touch case against floating-point noise.
+     */
+    static boolean segmentsIntersect(double ax, double ay, double bx, double by,
+                                     double cx, double cy, double dx, double dy) {
+        double d1x = bx - ax, d1y = by - ay;
+        double d2x = dx - cx, d2y = dy - cy;
+        double denom = d1x * d2y - d1y * d2x;
+        if (denom == 0.0) {
+            return false;
+        }
+        double rx = cx - ax, ry = cy - ay;
+        double t = (rx * d2y - ry * d2x) / denom;
+        double u = (rx * d1y - ry * d1x) / denom;
+        double eps = 1e-9;
+        return t >= -eps && t <= 1 + eps && u >= -eps && u <= 1 + eps;
+    }
+
+    /**
+     * Does the segment from (px, py) to (qx, qy) pass through the
+     * axis-aligned box centred on (cx, cy) with half-size
+     * {@code half}? Liang-Barsky clipping; touching the box counts.
+     */
+    static boolean segmentHitsBox(double px, double py, double qx, double qy,
+                                  double cx, double cy, double half) {
+        double dx = qx - px, dy = qy - py;
+        double t0 = 0.0, t1 = 1.0;
+        double[] p = {-dx, dx, -dy, dy};
+        double[] q = {px - (cx - half), (cx + half) - px, py - (cy - half), (cy + half) - py};
+        for (int i = 0; i < 4; i++) {
+            if (Math.abs(p[i]) < 1e-12) {
+                if (q[i] < 0) {
+                    return false;
                 }
-                if (Math.hypot(a.x - b.x, a.y - b.y) <= maxDist) {
-                    a.active = false;
-                    b.active = false;
-                    RobotHost ownerA = hostByName(a.owner);
-                    RobotHost ownerB = hostByName(b.owner);
-                    if (ownerA != null) {
-                        ownerA.queueEvent(new BulletHitBulletEvent(
-                                a.toBullet(b.owner), b.toBullet(a.owner)));
-                    }
-                    if (ownerB != null && ownerB != ownerA) {
-                        ownerB.queueEvent(new BulletHitBulletEvent(
-                                b.toBullet(a.owner), a.toBullet(b.owner)));
-                    }
-                    recordBulletHitBullet(a, b);
+            } else {
+                double r = q[i] / p[i];
+                if (p[i] < 0) {
+                    t0 = Math.max(t0, r);
+                } else {
+                    t1 = Math.min(t1, r);
+                }
+                if (t0 > t1) {
+                    return false;
                 }
             }
         }
+        return true;
     }
 
     // ------------------------------------------------------------------
@@ -1161,11 +1273,19 @@ public final class BattleEngine {
                 sb.append('}');
             }
             sb.append("],\"bullets\":[");
+            boolean firstBullet = true;
             for (int i = 0; i < bullets.size(); i++) {
                 BulletState b = bullets.get(i);
-                if (i > 0) {
+                // Only live bullets are recorded; exploding ones are
+                // tracked internally for bulletExplosionTurns turns
+                // and then removed (slice 7).
+                if (!b.active) {
+                    continue;
+                }
+                if (!firstBullet) {
                     sb.append(',');
                 }
+                firstBullet = false;
                 sb.append("{\"owner\":").append(Json.string(b.owner));
                 sb.append(",\"x\":").append(Json.number(b.x));
                 sb.append(",\"y\":").append(Json.number(b.y));

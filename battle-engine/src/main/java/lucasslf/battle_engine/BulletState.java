@@ -15,6 +15,24 @@ final class BulletState {
     /** Turn the bullet was created on; it first moves the next turn (slice 4). */
     final long createdTurn;
 
+    // Slice 7: the bullet's most recent movement segment, from
+    // (prevX, prevY) to (x, y). The bullet-bullet check (and the
+    // robot hit test) compare movement segments, not end positions.
+    // A bullet that has not moved yet has no segment
+    // (hasSegment == false) and cannot take part in a bullet-bullet
+    // collision. The other bullet's segment in a check is its most
+    // recent one — the current turn's if it was already processed
+    // this turn, else the previous turn's — which falls out of
+    // storing the segment here and updating it when the bullet moves.
+    double prevX;
+    double prevY;
+    boolean hasSegment = false;
+
+    // Slice 7: turns left in the explosion state after the bullet is
+    // destroyed (0 while live). While exploding it does not move and
+    // cannot collide with anything; it is removed when this reaches 0.
+    int explosionTurnsLeft = 0;
+
     BulletState(int id, String owner, double power, double speed,
                 double x, double y, double heading, long createdTurn) {
         this.id = id;
@@ -25,6 +43,8 @@ final class BulletState {
         this.y = y;
         this.heading = heading;
         this.createdTurn = createdTurn;
+        this.prevX = x;
+        this.prevY = y;
     }
 
     /** A snapshot in the public API shape, for events. */

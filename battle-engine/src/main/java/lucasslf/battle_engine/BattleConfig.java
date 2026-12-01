@@ -29,7 +29,8 @@ public final class BattleConfig {
     private final double initialEnergy;
     private final double robotSize;
     private final double initialGunHeat;
-    private final double bulletHitBulletDistance;
+    private final double bulletWallMargin;
+    private final int bulletExplosionTurns;
 
     private BattleConfig(Builder b) {
         this.battlefieldWidth = b.battlefieldWidth;
@@ -46,7 +47,8 @@ public final class BattleConfig {
         this.initialEnergy = b.initialEnergy;
         this.robotSize = b.robotSize;
         this.initialGunHeat = b.initialGunHeat;
-        this.bulletHitBulletDistance = b.bulletHitBulletDistance;
+        this.bulletWallMargin = b.bulletWallMargin;
+        this.bulletExplosionTurns = b.bulletExplosionTurns;
     }
 
     public static Builder builder() {
@@ -158,14 +160,24 @@ public final class BattleConfig {
     }
 
     /**
-     * Bullet-bullet collision distance: two live bullets whose
-     * end-of-turn positions are this far apart or closer destroy each
-     * other. Measured on the old engine (slice 4) only as a range —
-     * the probe constrains it to [9.38, 43.38) — so the default 10.0
-     * is an approximation, documented as such; see README.
+     * Slice 7: how close to an arena edge a bullet must get to count
+     * as a wall hit. The old engine destroys a bullet whose new
+     * position is within this distance of any edge (measured on the
+     * old engine's snapshot data: every wall-resolved bullet is at
+     * most this far inside at its resolution turn, none deeper).
+     * Default 3.0.
      */
-    public double bulletHitBulletDistance() {
-        return bulletHitBulletDistance;
+    public double bulletWallMargin() {
+        return bulletWallMargin;
+    }
+
+    /**
+     * Slice 7: how many turns a destroyed bullet stays in its
+     * explosion state before being removed. While exploding it does
+     * not move and cannot collide with anything. Default 17.
+     */
+    public int bulletExplosionTurns() {
+        return bulletExplosionTurns;
     }
 
     /** A fresh RNG seeded from this config. Same seed = same battle. */
@@ -188,7 +200,8 @@ public final class BattleConfig {
                 + ",\"initialEnergy\":" + Json.number(initialEnergy)
                 + ",\"robotSize\":" + Json.number(robotSize)
                 + ",\"initialGunHeat\":" + Json.number(initialGunHeat)
-                + ",\"bulletHitBulletDistance\":" + Json.number(bulletHitBulletDistance) + "}";
+                + ",\"bulletWallMargin\":" + Json.number(bulletWallMargin)
+                + ",\"bulletExplosionTurns\":" + bulletExplosionTurns + "}";
     }
 
     public static final class Builder {
@@ -206,7 +219,8 @@ public final class BattleConfig {
         private double initialEnergy = 100.0;
         private double robotSize = 36.0;
         private double initialGunHeat = 3.0;
-        private double bulletHitBulletDistance = 10.0;
+        private double bulletWallMargin = 3.0;
+        private int bulletExplosionTurns = 17;
 
         public Builder battlefieldWidth(int w) {
             this.battlefieldWidth = w;
@@ -278,8 +292,13 @@ public final class BattleConfig {
             return this;
         }
 
-        public Builder bulletHitBulletDistance(double d) {
-            this.bulletHitBulletDistance = d;
+        public Builder bulletWallMargin(double m) {
+            this.bulletWallMargin = m;
+            return this;
+        }
+
+        public Builder bulletExplosionTurns(int t) {
+            this.bulletExplosionTurns = t;
             return this;
         }
 
