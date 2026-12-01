@@ -9,6 +9,7 @@ import java.util.UUID;
 import lucasslf.battle_engine.recording.JsonLinesRecordingWriter;
 import lucasslf.battle_engine.test.AccelRobot;
 import lucasslf.battle_engine.test.AimerRobot;
+import lucasslf.battle_engine.test.BackMoverRobot;
 import lucasslf.battle_engine.test.DroidSweeperRobot;
 import lucasslf.battle_engine.test.DuelRobot;
 import lucasslf.battle_engine.test.GunRadarRobot;
@@ -16,6 +17,7 @@ import lucasslf.battle_engine.test.MoverRobot;
 import lucasslf.battle_engine.test.NoOpRobot;
 import lucasslf.battle_engine.test.RammerRobot;
 import lucasslf.battle_engine.test.RescanRobot;
+import lucasslf.battle_engine.test.ScanFireRobot;
 import lucasslf.battle_engine.test.ScanLoggerRobot;
 import lucasslf.battle_engine.test.ShooterRobot;
 import lucasslf.battle_engine.test.TurnMoveRobot;
@@ -40,6 +42,8 @@ public final class EngineSelfTest {
         testNonDefaultConfig();
         testShooting();
         testMoverMoves();
+        testBackMoveCompletes();
+        testScanTriggeredFireUsesScanHeading();
         testInactivityDrain();
         testActiveRobotNotFlagged();
         testInconclusiveBattleKill();
@@ -192,6 +196,69 @@ public final class EngineSelfTest {
         double firstX = robotXAtTurn(recording, "MoverA", 0);
         double laterX = robotXAtTurn(recording, "MoverA", 100);
         check("mover: position changes across turns", firstX != laterX);
+    }
+
+    // --- slice 6: back move + scan-triggered fire --------------------
+
+    /**
+     * Slice 6: back(100) moves exactly 100 px and completes in 18
+     * turns, like ahead(100). The engine once consumed the remaining
+     * distance with |step|, which diverges for a negative remainder:
+     * back(100) never returned and the robot drifted backward until
+     * a wall stopped it (BackProbe: 499.7 px, returned only via the
+     * wall on turn 67). Here the turn-0 position is already 1 px
+     * along the move, so the displacement to the stopped position is
+     * 99 px, and the robot must be stationary from turn 25 on.
+     */
+    private static void testBackMoveCompletes() throws Exception {
+        UUID battleId = UUID.fromString("77777777-7777-7777-7777-777777777777");
+        BattleConfig config = BattleConfig.builder().seed(5).rounds(1).maxTurnsPerRound(120).build();
+        String recording = runSpecsToString(battleId, config,
+                RobotSpec.fromInstance("Back", new BackMoverRobot()),
+                RobotSpec.fromInstance("Idle", new NoOpRobot()));
+        TurnState start = turnState(recording, "Back", 0);
+        TurnState stopped = turnState(recording, "Back", 25);
+        TurnState late = turnState(recording, "Back", 100);
+        double moved = Math.hypot(stopped.x() - start.x(), stopped.y() - start.y());
+        check("back: back(100) moves 99 px from the turn-0 position (100 total)",
+                Math.abs(moved - 99.0) < 1.0);
+        check("back: robot is stationary after the move (turn 25 == turn 100)",
+                Math.abs(stopped.x() - late.x()) < 0.001 && Math.abs(stopped.y() - late.y()) < 0.001);
+    }
+
+    /**
+     * Slice 6: a shot fired from onScannedRobot flies along the gun
+     * heading at the scan — the bearing to the target's centre — not
+     * the heading after the turn's gun rotation. The old engine
+     * fires with the gun on the target (snapshot batch, 50,286
+     * bullets: aim error mean 0.02 deg, median 0.00); this engine
+     * used to dispatch the scan after the turn, when the gun had
+     * swept ~5 deg past the target, halving the hit rate (0.21 vs
+     * 0.42). The target is stationary, so the bearing is constant
+     * and the first accepted shot must match it within 2 deg.
+     */
+    private static void testScanTriggeredFireUsesScanHeading() throws Exception {
+        UUID battleId = UUID.fromString("88888888-8888-8888-8888-888888888888");
+        BattleConfig config = BattleConfig.builder().seed(7).rounds(1).maxTurnsPerRound(200).build();
+        String recording = runSpecsToString(battleId, config,
+                RobotSpec.fromInstance("Shooter", new ScanFireRobot()),
+                RobotSpec.fromInstance("Target", new NoOpRobot()));
+        // First accepted shot: its turn and heading.
+        int shotAt = recording.indexOf("\"type\":\"shot\"");
+        if (shotAt < 0) {
+            check("scan-fire: a shot was fired", false);
+            return;
+        }
+        int lineEnd = recording.indexOf('\n', shotAt);
+        String line = lineEnd < 0 ? recording.substring(shotAt) : recording.substring(shotAt, lineEnd);
+        long turn = Long.parseLong(line.split("\"turn\":")[1].split(",")[0]);
+        double heading = Double.parseDouble(line.split("\"heading\":")[1].split("}")[0]);
+        TurnState shooter = turnState(recording, "Shooter", turn);
+        TurnState target = turnState(recording, "Target", turn);
+        double bearing = Math.toDegrees(Math.atan2(target.x() - shooter.x(), target.y() - shooter.y()));
+        double err = Math.abs(normalizeDegrees(heading - bearing));
+        check("scan-fire: first shot flies along the scan bearing (err " + String.format("%.2f", err) + " deg < 2)",
+                err < 2.0);
     }
 
     // --- slice 5: inactivity and match kill -------------------------
