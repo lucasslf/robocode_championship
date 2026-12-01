@@ -10,6 +10,7 @@ import lucasslf.battle_engine.recording.JsonLinesRecordingWriter;
 import lucasslf.battle_engine.test.AccelRobot;
 import lucasslf.battle_engine.test.AimerRobot;
 import lucasslf.battle_engine.test.BackMoverRobot;
+import lucasslf.battle_engine.test.DrainerRobot;
 import lucasslf.battle_engine.test.DroidSweeperRobot;
 import lucasslf.battle_engine.test.DuelRobot;
 import lucasslf.battle_engine.test.GunRadarRobot;
@@ -21,6 +22,7 @@ import lucasslf.battle_engine.test.RoundNumRobot;
 import lucasslf.battle_engine.test.ScanFireRobot;
 import lucasslf.battle_engine.test.ScanLoggerRobot;
 import lucasslf.battle_engine.test.ShooterRobot;
+import lucasslf.battle_engine.test.SniperRobot;
 import lucasslf.battle_engine.test.TurnMoveRobot;
 import lucasslf.battle_engine.test.WallRobot;
 import robocode.Rules;
@@ -66,6 +68,7 @@ public final class EngineSelfTest {
         testSegmentIntersection();
         testBulletBulletMovingCase();
         testGetRoundNumZeroBased();
+        testTurnOrderBulletsBeforeRobots();
         testRobotCollisionCancelsMove();
         if (failures == 0) {
             System.out.println("EngineSelfTest: ALL CHECKS PASSED");
@@ -917,6 +920,60 @@ public final class EngineSelfTest {
                 RobotSpec.fromInstance("Duel", new DuelRobot()));
         check("getRoundNum: first round is 0 and rounds count up",
                 recorder.roundsSeen().equals(List.of(0, 1, 2)));
+    }
+
+    /**
+     * Turn-order slice: bullets are processed before robots move, so
+     * the robot hit test uses the robots' pre-move positions. The
+     * DrainerRobot patrols at 2 px/turn while draining itself to 1
+     * energy by firing; the SniperRobot waits for its energy to drop
+     * to 4 or less and then kills it with one power-1 bullet. On the
+     * death turn the victim must not have moved (its recorded
+     * position equals the previous turn's) — under the old order
+     * (robots move first) it would have moved ~2 px first and died
+     * further along its patrol. The turn before must show movement,
+     * so the check is not vacuous.
+     */
+    private static void testTurnOrderBulletsBeforeRobots() throws Exception {
+        UUID battleId = UUID.fromString("e2e2e2e2-e2e2-e2e2-e2e2-e2e2e2e2e2e2");
+        BattleConfig config = BattleConfig.builder().seed(1).rounds(1).maxTurnsPerRound(3000).build();
+        String recording = runSpecsToString(battleId, config,
+                RobotSpec.fromInstance("Sniper", new SniperRobot()),
+                RobotSpec.fromInstance("Drainer", new DrainerRobot()));
+        long deathTurn = eventTurn(recording, "death", "Drainer");
+        check("turn order: the drainer dies", deathTurn >= 0);
+        if (deathTurn < 0) {
+            return;
+        }
+        check("turn order: the drainer dies by bullet",
+                deathCausedBy(recording, "Drainer", "bullet"));
+        TurnState atDeath = turnState(recording, "Drainer", deathTurn);
+        TurnState before = turnState(recording, "Drainer", deathTurn - 1);
+        TurnState twoBefore = turnState(recording, "Drainer", deathTurn - 2);
+        check("turn order: the victim does not move on the turn it is killed (bullets first)",
+                Math.abs(atDeath.x() - before.x()) < 0.01
+                        && Math.abs(atDeath.y() - before.y()) < 0.01);
+        double movedBefore = Math.hypot(before.x() - twoBefore.x(), before.y() - twoBefore.y());
+        check("turn order: the victim was moving the turn before (check is not vacuous)",
+                movedBefore > 0.5);
+        List<Long> hitTurns = eventTurns(recording, "bullet_hit", "\"victim\":\"Drainer\"");
+        check("turn order: the killing bullet hit lands on the death turn",
+                hitTurns.contains(deathTurn));
+    }
+
+    /** True when the named robot's death event names the given cause. */
+    private static boolean deathCausedBy(String recording, String robot, String cause) {
+        String marker = "\"type\":\"death\"";
+        int i = recording.indexOf(marker);
+        while (i >= 0) {
+            int lineEnd = recording.indexOf('\n', i);
+            String line = lineEnd < 0 ? recording.substring(i) : recording.substring(i, lineEnd);
+            if (line.contains("\"robot\":\"" + robot + "\"")) {
+                return line.contains("\"cause\":\"" + cause + "\"");
+            }
+            i = recording.indexOf(marker, i + 1);
+        }
+        return false;
     }
 
     /**
