@@ -15,9 +15,14 @@ CHAMP_URL="${CHAMP_URL:-http://localhost:8081}"
 
 json_field() { python3 -c "import sys,json; print(json.load(sys.stdin)$1)"; }
 
-echo "== uploading robots for the extended test =="
-ROBOT_A_ID=$($CURL -F "name=SmokeBotA" -F "file=@smoke-test/smoke.SmokeBotA_1.0.jar" "$ROBOT_URL/robots/" | json_field "['id']")
-ROBOT_B_ID=$($CURL -F "name=SmokeBotB" -F "file=@smoke-test/smoke.SmokeBotB_1.0.jar" "$ROBOT_URL/robots/" | json_field "['id']")
+echo "== looking up the smoke robots uploaded by the base test =="
+# The base smoke test already uploaded SmokeBotA and SmokeBotB to this
+# stack; re-uploading the same names is rejected with 400, so look their
+# IDs up by name instead. Only the third robot is a fresh upload.
+robot_id_by_name() { $CURL "$ROBOT_URL/robots/" | python3 -c "import sys,json; print(next(r['id'] for r in json.load(sys.stdin) if r['name'] == sys.argv[1]))" "$1"; }
+ROBOT_A_ID=$(robot_id_by_name SmokeBotA)
+ROBOT_B_ID=$(robot_id_by_name SmokeBotB)
+echo "== uploading the third robot for the multi-robot test =="
 ROBOT_C_ID=$($CURL -F "name=SmokeBotC" -F "file=@smoke-test/smoke.SmokeBotA_1.0.jar" "$ROBOT_URL/robots/" | json_field "['id']")
 echo "robots: $ROBOT_A_ID $ROBOT_B_ID $ROBOT_C_ID"
 
