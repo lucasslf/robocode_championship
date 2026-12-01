@@ -48,13 +48,16 @@ import robocode.DeathEvent;
  * {@code Math.random()} or {@code Utils.getRandom()}, are outside
  * the engine's control, exactly as in Robocode).
  *
- * <h2>Physics (slice 1)</h2>
- * Standard Robocode formulas (see {@link Rules}) with two deliberate
- * approximations, both flagged for slice 2 verification: the final
- * stop of a move is abrupt (velocity forced to 0 when the remaining
- * distance is consumed) instead of Robocode's smooth deceleration
- * profile, and bullet hits use a circle of radius {@code robotSize/2}
- * instead of Robocode's bounding-box check.
+ * <h2>Physics (slice 2)</h2>
+ * Standard Robocode formulas (see {@link Rules}), measured on the
+ * real 1.9.3.9 engine with probe robots (see
+ * {@code reference-battles/probe/README.md}): the smooth
+ * deceleration profile ({@link MovementPhysics}), the body turn rate
+ * computed from the velocity at the start of the turn, and the fixed
+ * {@code robotSize/2} wall margin. The remaining slice-1
+ * approximation is the bullet-hit circle (radius
+ * {@code robotSize/2}) instead of Robocode's bounding-box check —
+ * slice 4.
  */
 public final class BattleEngine {
 
@@ -359,24 +362,24 @@ public final class BattleEngine {
         RobotState s = host.state;
         s.prevRadarHeading = s.radarHeading;
 
-        // Desired velocity from the move command (0 if none / stopped).
-        double desired = 0;
-        if (!s.stopped) {
-            if (s.moveRemaining > 0) {
-                desired = Math.min(s.maxVelocity, s.moveRemaining);
-            } else if (s.moveRemaining < 0) {
-                desired = -Math.min(s.maxVelocity, -s.moveRemaining);
-            }
-        }
-        // Accelerate / decelerate toward the desired velocity.
-        if (desired > s.velocity) {
-            s.velocity = Math.min(s.velocity + Rules.ACCELERATION, desired);
-        } else if (desired < s.velocity) {
-            s.velocity = Math.max(s.velocity - Rules.DECELERATION, desired);
-        }
+        // The body turn rate for this turn uses the velocity at the
+        // START of the turn, before this turn's velocity update
+        // (measured on the old engine: a robot accelerating from rest
+        // while turning turns 10 degrees on the first turn, and a
+        // robot whose move completes still turns at the rate of its
+        // last movement velocity that turn).
+        double turnRateVelocity = s.velocity;
+
+        // Velocity from the smooth deceleration profile (slice 2):
+        // the largest velocity that still stops exactly at the
+        // destination. A stopped robot (or one with no move) coasts
+        // to a halt; the remaining distance is preserved while
+        // stopped, so resume() continues the move.
+        double remaining = s.stopped ? 0 : s.moveRemaining;
+        s.velocity = MovementPhysics.nextVelocity(s.velocity, remaining, s.maxVelocity);
 
         // Body turn, limited by speed (and by setMaxTurnRate).
-        double maxTurn = Rules.getTurnRateRadians(Math.abs(s.velocity));
+        double maxTurn = Rules.getTurnRateRadians(Math.abs(turnRateVelocity));
         if (s.maxTurnRateRadians > 0) {
             maxTurn = Math.min(maxTurn, s.maxTurnRateRadians);
         }
@@ -403,10 +406,26 @@ public final class BattleEngine {
         s.radarHeading = normalizeAngle(s.radarHeading + radarTurn);
         s.radarTurnRemaining -= radarTurn;
 
+        // Snap floating-point dust to zero: 360 degrees of gun turn
+        // is 18 turns of pi/9, but in doubles the remainder can be
+        // ~1e-15 instead of exactly 0, which made a blocking
+        // turnGunRight(360) wait one extra turn before returning.
+        // The old engine's turns complete on the exact turn.
+        if (Math.abs(s.bodyTurnRemaining) < 1e-9) {
+            s.bodyTurnRemaining = 0;
+        }
+        if (Math.abs(s.gunTurnRemaining) < 1e-9) {
+            s.gunTurnRemaining = 0;
+        }
+        if (Math.abs(s.radarTurnRemaining) < 1e-9) {
+            s.radarTurnRemaining = 0;
+        }
+
         // Position. The step is clamped to the remaining distance so
-        // a move stops exactly at its target (slice 1 approximation:
-        // the final stop is abrupt instead of Robocode's smooth
-        // deceleration profile — slice 2 verifies the profile).
+        // a move stops exactly at its target; with the slice-2
+        // deceleration profile the velocity already guarantees this
+        // in the normal case, and the clamp only bites when a move
+        // is re-tasked mid-move to a much shorter distance.
         double step = s.velocity;
         if (s.moveRemaining != 0 && Math.signum(step) == Math.signum(s.moveRemaining)) {
             step = Math.min(Math.abs(step), Math.abs(s.moveRemaining)) * Math.signum(step);
@@ -414,7 +433,10 @@ public final class BattleEngine {
         double newX = s.x + Math.sin(s.heading) * step;
         double newY = s.y + Math.cos(s.heading) * step;
 
-        // Walls: clamp to the arena, damage, stop the move.
+        // Walls: clamp to the arena, damage, stop the move. The
+        // margin is a fixed robotSize/2 regardless of heading
+        // (measured on the old engine: a robot at heading 45 stops
+        // at the same 18 px margin as heading 0).
         double r = config.robotSize() / 2;
         double clampedX = clamp(newX, r, config.battlefieldWidth() - r);
         double clampedY = clamp(newY, r, config.battlefieldHeight() - r);
