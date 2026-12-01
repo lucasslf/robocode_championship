@@ -8,15 +8,19 @@ import java.util.List;
 import java.util.UUID;
 import lucasslf.battle_engine.recording.JsonLinesRecordingWriter;
 import lucasslf.battle_engine.test.AccelRobot;
+import lucasslf.battle_engine.test.AimerRobot;
 import lucasslf.battle_engine.test.DroidSweeperRobot;
+import lucasslf.battle_engine.test.DuelRobot;
 import lucasslf.battle_engine.test.GunRadarRobot;
 import lucasslf.battle_engine.test.MoverRobot;
 import lucasslf.battle_engine.test.NoOpRobot;
+import lucasslf.battle_engine.test.RammerRobot;
 import lucasslf.battle_engine.test.RescanRobot;
 import lucasslf.battle_engine.test.ScanLoggerRobot;
 import lucasslf.battle_engine.test.ShooterRobot;
 import lucasslf.battle_engine.test.TurnMoveRobot;
 import lucasslf.battle_engine.test.WallRobot;
+import robocode.Rules;
 
 /**
  * Plain-Java self-test runner (no test framework — the module has
@@ -46,6 +50,12 @@ public final class EngineSelfTest {
         testStationaryRadarNoScan();
         testRescanFrozenRadar();
         testDroidNeverScans();
+        testGunHeatInitial();
+        testBulletFlight();
+        testBulletRulesValues();
+        testBulletDamageAndEnergy();
+        testBulletBulletCollision();
+        testRobotCollisionCancelsMove();
         if (failures == 0) {
             System.out.println("EngineSelfTest: ALL CHECKS PASSED");
         } else {
@@ -133,8 +143,10 @@ public final class EngineSelfTest {
         }
         recording = out.toString();
         // Gun heat (1.2 for power 1, cooling 0.1/turn) means not every
-        // fire() produces a shot; the first shot of each round always
-        // does (gun heat resets to 0 at round start).
+        // fire() produces a shot, and the gun starts each round hot
+        // (3.0, slice 4), so the first ~30 turns of a round produce
+        // no shots; the shooter fires for 40 iterations, so shots
+        // happen in both rounds once the gun cools.
         check("shooting: at least one shot per round recorded",
                 countOccurrences(recording, "\"type\":\"shot\"") >= 2);
         check("shooting: bullets resolve (hit or missed)",
@@ -481,6 +493,156 @@ public final class EngineSelfTest {
                 scanTurns(recording, "Droid").isEmpty());
     }
 
+    // --- slice 4: bullets, collisions, energy -----------------------
+
+    /**
+     * Slice 4: the gun starts each round hot (3.0, cooling 0.1/turn),
+     * so a robot that fires from turn 0 produces no shot before
+     * turn 30 — the old engine's measured initial heat. The shooter
+     * fires for 40 iterations, so shots do happen once the gun cools.
+     */
+    private static void testGunHeatInitial() throws Exception {
+        UUID battleId = UUID.fromString("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb");
+        BattleConfig config = BattleConfig.builder().seed(1).rounds(1).maxTurnsPerRound(300).build();
+        String recording = runSpecsToString(battleId, config,
+                RobotSpec.fromInstance("Shooter", new ShooterRobot()),
+                RobotSpec.fromInstance("Target", new NoOpRobot()));
+        List<Long> shots = eventTurns(recording, "shot", "\"robot\":\"Shooter\"");
+        check("gun heat: no shot before turn 30 (gun starts at 3.0)",
+                shots.stream().noneMatch(t -> t < 30));
+        check("gun heat: shots do happen once the gun cools",
+                !shots.isEmpty());
+    }
+
+    /**
+     * Slice 4: a bullet starts at the firing robot's centre and
+     * first moves on the turn after creation (lag 1), travelling
+     * 17 px/turn for power 1 (speed 20 - 3*power). Probed against
+     * the old engine: the bullet-bullet position data pins muzzle 0
+     * and lag 1 to 0.01 px.
+     */
+    private static void testBulletFlight() throws Exception {
+        UUID battleId = UUID.fromString("cccccccc-cccc-cccc-cccc-cccccccccccc");
+        BattleConfig config = BattleConfig.builder().seed(1).rounds(1).maxTurnsPerRound(300).build();
+        String recording = runSpecsToString(battleId, config,
+                RobotSpec.fromInstance("Shooter", new ShooterRobot()),
+                RobotSpec.fromInstance("Target", new NoOpRobot()));
+        List<Long> shots = eventTurns(recording, "shot", "\"robot\":\"Shooter\"");
+        long t = shots.get(0);
+        // The bullet is created at the shooter's position at the start
+        // of turn t (the shot event records it); the shooter moves
+        // during turn t, so its turn-t position is not the creation
+        // position.
+        double[] shotPos = shotEventPosition(recording, "Shooter");
+        List<BulletState> atT = bulletsAtTurn(recording, t);
+        List<BulletState> atT1 = bulletsAtTurn(recording, t + 1);
+        List<BulletState> atT2 = bulletsAtTurn(recording, t + 2);
+        check("bullet flight: exactly one bullet in flight right after the first shot",
+                atT.size() == 1 && atT1.size() == 1 && atT2.size() == 1);
+        BulletState b = atT.get(0);
+        check("bullet flight: bullet starts at the firing robot's centre (muzzle 0)",
+                Math.abs(b.x() - shotPos[0]) < 0.01 && Math.abs(b.y() - shotPos[1]) < 0.01);
+        check("bullet flight: power-1 bullet moves 17 px/turn from the turn after creation",
+                Math.abs(distance(b, atT1.get(0)) - 17.0) < 0.01
+                        && Math.abs(distance(b, atT2.get(0)) - 34.0) < 0.01);
+        double headingRad = Math.toRadians(b.heading());
+        check("bullet flight: bullet travels along the gun heading",
+                Math.abs((atT1.get(0).x() - b.x()) - 17.0 * Math.sin(headingRad)) < 0.01
+                        && Math.abs((atT1.get(0).y() - b.y()) - 17.0 * Math.cos(headingRad)) < 0.01);
+    }
+
+    /** Slice 4: the bullet rule constants the engine relies on. */
+    private static void testBulletRulesValues() {
+        check("bullet rules: speed 20 - 3*power (19.7 / 17 / 14 / 11)",
+                close(Rules.getBulletSpeed(0.1), 19.7) && close(Rules.getBulletSpeed(1.0), 17.0)
+                        && close(Rules.getBulletSpeed(2.0), 14.0) && close(Rules.getBulletSpeed(3.0), 11.0));
+        check("bullet rules: damage 4*power + 2*max(power-1, 0) (0.4 / 4 / 10 / 16)",
+                close(Rules.getBulletDamage(0.1), 0.4) && close(Rules.getBulletDamage(1.0), 4.0)
+                        && close(Rules.getBulletDamage(2.0), 10.0) && close(Rules.getBulletDamage(3.0), 16.0));
+        check("bullet rules: gun heat 1 + power/5 (1.02 / 1.2 / 1.4 / 1.6)",
+                close(Rules.getGunHeat(0.1), 1.02) && close(Rules.getGunHeat(1.0), 1.2)
+                        && close(Rules.getGunHeat(2.0), 1.4) && close(Rules.getGunHeat(3.0), 1.6));
+        check("bullet rules: hit bonus 3*power (0.3 / 3 / 6 / 9)",
+                close(Rules.getBulletHitBonus(0.1), 0.3) && close(Rules.getBulletHitBonus(1.0), 3.0)
+                        && close(Rules.getBulletHitBonus(2.0), 6.0) && close(Rules.getBulletHitBonus(3.0), 9.0));
+    }
+
+    /** Two doubles equal to within 1e-9 (floating-point-safe comparison). */
+    private static boolean close(double a, double b) {
+        return Math.abs(a - b) < 1e-9;
+    }
+
+    /**
+     * Slice 4: an aiming robot's power-3 hit does 16 damage and its
+     * power-1 hits do 4, and its energy climbs past 100 from hit
+     * bonuses — the old engine has no 100 energy cap (probed: the
+     * heat shooter reached 110).
+     */
+    private static void testBulletDamageAndEnergy() throws Exception {
+        UUID battleId = UUID.fromString("dddddddd-dddd-dddd-dddd-dddddddddddd");
+        BattleConfig config = BattleConfig.builder().seed(1).rounds(1).maxTurnsPerRound(1000).build();
+        String recording = runSpecsToString(battleId, config,
+                RobotSpec.fromInstance("Aimer", new AimerRobot()),
+                RobotSpec.fromInstance("Target", new NoOpRobot()));
+        check("bullet damage: a power-3 hit does 16 damage",
+                bulletHitDamageForPower(recording, 3.0) == 16.0);
+        check("bullet damage: a power-1 hit does 4 damage",
+                bulletHitDamageForPower(recording, 1.0) == 4.0);
+        check("energy: hit bonuses push the shooter above 100 (no cap)",
+                maxEnergy(recording, "Aimer") > 100.0);
+        check("energy: the target actually took damage",
+                turnState(recording, "Target", 500).energy() < 100.0);
+    }
+
+    /**
+     * Slice 4: two robots firing power 1 at each other in lockstep
+     * (seed 1) have every volley collide mid-air — bullet_hit_bullet
+     * events and no bullet ever reaches a robot, matching the old
+     * engine's bullet-bullet probe round (100 BBB events, 0 hits).
+     */
+    private static void testBulletBulletCollision() throws Exception {
+        UUID battleId = UUID.fromString("eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee");
+        BattleConfig config = BattleConfig.builder().seed(1).rounds(1).maxTurnsPerRound(1000).build();
+        String recording = runSpecsToString(battleId, config,
+                RobotSpec.fromInstance("DuelA", new DuelRobot()),
+                RobotSpec.fromInstance("DuelB", new DuelRobot()));
+        long bbb = countOccurrences(recording, "\"type\":\"bullet_hit_bullet\"");
+        long hits = countOccurrences(recording, "\"type\":\"bullet_hit\"");
+        check("bullet-bullet: bullets collide mid-air (events recorded)",
+                bbb >= 1);
+        check("bullet-bullet: no bullet reaches a robot when every volley collides",
+                hits == 0);
+    }
+
+    /**
+     * Slice 4: a robot ramming a stationary target has its move
+     * cancelled (the old engine's probe: the ramming move returned
+     * after 15 turns and both robots stayed frozen). Exactly one
+     * robot_hit event, both robots at 99.4 energy after it, the
+     * rammer's velocity 0 and its position frozen for the rest of
+     * the round — no grinding.
+     */
+    private static void testRobotCollisionCancelsMove() throws Exception {
+        UUID battleId = UUID.fromString("ffffffff-ffff-ffff-ffff-ffffffffffff");
+        BattleConfig config = BattleConfig.builder().seed(1).rounds(1).maxTurnsPerRound(1000).build();
+        String recording = runSpecsToString(battleId, config,
+                RobotSpec.fromInstance("Rammer", new RammerRobot()),
+                RobotSpec.fromInstance("Target", new NoOpRobot()));
+        List<Long> hits = eventTurns(recording, "robot_hit", "Rammer");
+        check("robot collision: exactly one robot_hit event (no grinding)",
+                hits.size() == 1);
+        long hitTurn = hits.get(0);
+        check("robot collision: both robots took 0.6 damage",
+                Math.abs(turnState(recording, "Rammer", 500).energy() - 99.4) < 0.01
+                        && Math.abs(turnState(recording, "Target", 500).energy() - 99.4) < 0.01);
+        check("robot collision: rammer velocity is 0 after the collision",
+                Math.abs(turnState(recording, "Rammer", hitTurn + 1).velocity()) < 0.001);
+        TurnState atHit = turnState(recording, "Rammer", hitTurn);
+        TurnState later = turnState(recording, "Rammer", 500);
+        check("robot collision: rammer stays at its pre-move position after the collision",
+                Math.abs(atHit.x() - later.x()) < 0.01 && Math.abs(atHit.y() - later.y()) < 0.01);
+    }
+
     // --- helpers ------------------------------------------------------
 
     private static String runToString(UUID battleId, BattleConfig config, String nameA, String nameB) throws Exception {
@@ -720,6 +882,116 @@ public final class EngineSelfTest {
             i = recording.indexOf(marker, i + 1);
         }
         return -1;
+    }
+
+    /** Turns of every event of the given type whose line contains {@code key}, in order. */
+    private static List<Long> eventTurns(String recording, String type, String key) {
+        List<Long> turns = new ArrayList<>();
+        String marker = "\"type\":\"" + type + "\"";
+        int i = recording.indexOf(marker);
+        while (i >= 0) {
+            int lineEnd = recording.indexOf('\n', i);
+            String line = lineEnd < 0 ? recording.substring(i) : recording.substring(i, lineEnd);
+            if (line.contains(key)) {
+                int t = line.indexOf("\"turn\":") + 7;
+                int e = t;
+                while (e < line.length() && Character.isDigit(line.charAt(e))) {
+                    e++;
+                }
+                turns.add(Long.parseLong(line.substring(t, e)));
+            }
+            i = recording.indexOf(marker, i + 1);
+        }
+        return turns;
+    }
+
+    /** One bullet's recorded state on a turn line. */
+    private record BulletState(String owner, double x, double y, double heading, double power) {
+    }
+
+    /** Bullets on the round-1 turn line for the given turn. */
+    private static List<BulletState> bulletsAtTurn(String recording, long turn) {
+        String needle = "\"turn\":" + turn + ",";
+        int from = 0;
+        while (true) {
+            int i = recording.indexOf("\"type\":\"turn\"", from);
+            if (i < 0) {
+                throw new IllegalStateException("no turn line for turn " + turn);
+            }
+            int lineEnd = recording.indexOf('\n', i);
+            String line = lineEnd < 0 ? recording.substring(i) : recording.substring(i, lineEnd);
+            if (line.contains("\"round\":1") && line.contains(needle)) {
+                List<BulletState> bullets = new ArrayList<>();
+                int b = line.indexOf("\"bullets\":[");
+                int bEnd = line.indexOf(']', b);
+                String arr = line.substring(b, bEnd);
+                int o = arr.indexOf("\"owner\":\"");
+                while (o >= 0) {
+                    int ownerStart = o + 9;
+                    int ownerEnd = arr.indexOf('"', ownerStart);
+                    String owner = arr.substring(ownerStart, ownerEnd);
+                    bullets.add(new BulletState(owner,
+                            field(arr, o, "x"), field(arr, o, "y"),
+                            field(arr, o, "heading"), field(arr, o, "power")));
+                    o = arr.indexOf("\"owner\":\"", ownerEnd);
+                }
+                return bullets;
+            }
+            from = i + 1;
+        }
+    }
+
+    /** Distance between two recorded bullets. */
+    private static double distance(BulletState a, BulletState b) {
+        return Math.hypot(a.x() - b.x(), a.y() - b.y());
+    }
+
+    /** (x, y) of the first shot event for the named robot (the bullet's creation position). */
+    private static double[] shotEventPosition(String recording, String robot) {
+        String marker = "\"type\":\"shot\"";
+        int i = recording.indexOf(marker);
+        while (i >= 0) {
+            int lineEnd = recording.indexOf('\n', i);
+            String line = lineEnd < 0 ? recording.substring(i) : recording.substring(i, lineEnd);
+            if (line.contains("\"robot\":\"" + robot + "\"")) {
+                return new double[]{field(line, 0, "x"), field(line, 0, "y")};
+            }
+            i = recording.indexOf(marker, i + 1);
+        }
+        throw new IllegalStateException("no shot event for " + robot);
+    }
+
+    /** Damage of the first bullet_hit event with the given power, or -1 if none. */
+    private static double bulletHitDamageForPower(String recording, double power) {
+        String marker = "\"type\":\"bullet_hit\"";
+        int i = recording.indexOf(marker);
+        while (i >= 0) {
+            int lineEnd = recording.indexOf('\n', i);
+            String line = lineEnd < 0 ? recording.substring(i) : recording.substring(i, lineEnd);
+            if (Math.abs(field(line, 0, "power") - power) < 0.001) {
+                return field(line, 0, "damage");
+            }
+            i = recording.indexOf(marker, i + 1);
+        }
+        return -1;
+    }
+
+    /** Highest energy the named robot reached on any round-1 turn line. */
+    private static double maxEnergy(String recording, String name) {
+        double max = Double.NEGATIVE_INFINITY;
+        int i = recording.indexOf("\"type\":\"turn\"");
+        while (i >= 0) {
+            int lineEnd = recording.indexOf('\n', i);
+            String line = lineEnd < 0 ? recording.substring(i) : recording.substring(i, lineEnd);
+            if (line.contains("\"round\":1")) {
+                int nameAt = line.indexOf("\"name\":\"" + name + "\"");
+                if (nameAt >= 0) {
+                    max = Math.max(max, field(line, nameAt, "energy"));
+                }
+            }
+            i = recording.indexOf("\"type\":\"turn\"", i + 1);
+        }
+        return max;
     }
 
     private static void check(String name, boolean ok) {
