@@ -155,12 +155,15 @@ point, bullet kill bonus 20% of the damage dealt to that victim
 to that victim this round. Totals are doubles, truncated to ints in
 `BattleResult`, as Robocode does.
 
-**Slice 1 approximations (slice 2/5 verify against the reference
-battles):**
+**Slice 1 approximations (slice 2 fixed the first; the rest are
+slice 3/4/5 work):**
 
-- The final stop of a move is abrupt (velocity forced to 0 when the
-  remaining distance is consumed) instead of Robocode's smooth
-  deceleration profile.
+- ~~The final stop of a move is abrupt (velocity forced to 0 when
+  the remaining distance is consumed) instead of Robocode's smooth
+  deceleration profile.~~ **Fixed in slice 2** — see "Slice 2:
+  movement/physics fidelity" below. The deceleration profile,
+  turn-rate-vs-velocity rule and wall margin are now measured
+  against the old engine (probe traces in `reference-battles/probe/`).
 - Bullet hits use a circle of radius `robotSize/2` instead of
   Robocode's bounding-box check (the box is ~27% larger).
 - Bullet–bullet collisions are skipped.
@@ -172,11 +175,87 @@ battles):**
 
 Observable effect today: the smoke bots (see below) score ~3,300
 per 50-round battle here vs ~6,000 on the old engine, mostly because
-31/50 rounds end as draws at the 1000-turn cap — fewer hits land
-with the circle check and the abrupt stops change the geometry.
-Scoring itself is the bytecode-derived model; the gap is physics,
-not scoring, and closing it is slice 2/5 work against the
-statistical baseline (see `reference-battles/`).
+35–36/50 rounds end as draws at the 1000-turn cap. Slice 2 proved
+the gap is **not** movement: with the movement model now faithful,
+scores did not move (20-battle batch: A 3305 / B 3316 vs baseline A
+6087 / B 5926). The gap is in hit rate (16.6% here; the old engine
+lands ~5× the bullet damage) and in scan rate — see "Slice 2" and
+the slice-3 lead below. Scoring itself is the bytecode-derived
+model; the gap is physics, not scoring.
+
+## Slice 2: movement/physics fidelity
+
+Slice 2 replaced the slice-1 movement approximations with the real
+Robocode movement model, measured against the old engine
+(1.9.3.9 on Java 21) with two probe robots
+(`reference-battles/probe/ProbeRobot.java`, `ProbeRobot2.java`).
+New file `MovementPhysics.java` holds the pure deterministic
+functions; `BattleEngine.updateMovement` now uses them.
+
+What is faithful now:
+
+- **Acceleration/deceleration:** +1/turn up, −2/turn down, max
+  velocity 8. A move picks the largest velocity from which it can
+  still stop within the remaining distance (stopping distance =
+  sum of v, v−2, v−4, …; e.g. S(8)=20, S(7)=16, S(5)=9, S(1)=1).
+  Measured `ahead(100)` from rest: velocities 1,2,3,4,5,6,7,8,8,8,
+  8,8,8,8,7,5,3,1,0 — 18 turns, exactly 100 px, byte-for-byte the
+  old engine's trace.
+- **Turn rate vs velocity:** body turn is 10 − 0.75·|velocity at the
+  START of the turn| (before that turn's velocity update). Measured:
+  `setAhead(200)` + `setTurnRight(90)` from rest gives heading
+  deltas 10, 9.25, 8.5, 7.75, 7, 6.25, 5.5, 4.75, 4, 4, … — the
+  first turn is 10° even though the robot accelerates to 1 that
+  same turn. A robot that hits a wall mid-move still turns at the
+  pre-impact velocity's rate that turn.
+- **Gun/radar rates:** gun 20°/turn, radar 45°/turn; the radar
+  follows the gun by default, so it advances 20°/turn during gun
+  turns.
+- **Wall handling:** the wall margin is a fixed `robotSize/2` (18
+  px) regardless of heading — measured at heading 0° and 45° (y
+  stopped at 582.0 on a 600-high arena in both cases), NOT the
+  rotated-square bounding-box margin (~25.5 at 45°). Wall damage
+  is max(0.5·|velocity| − 1, 0). A wall hit stops the robot
+  (velocity 0 that turn) exactly 18 px from the wall.
+- **Incidental fix:** floating-point dust in turn remainders
+  (~1e-15 after 18 turns of π/9) made a blocking
+  `turnGunRight(360)` wait one extra turn; body/gun/radar turn
+  remainders now snap to 0 below 1e-9 (moveRemaining already had
+  this snap).
+
+What slice 2 measured but did **not** fix (the score gap lives
+here — slices 3/4):
+
+- **20-battle batch** (seeds 1–20, SmokeBotA vs SmokeBotB, 50
+  rounds, 800×600; raw results in
+  `reference-battles/slice2-batch/results.txt`, stats in
+  `summary.json`): A mean 3305 (range 2906–3932), B mean 3316
+  (2801–3708), A wins 10/20, draws 35.5/50 rounds, bullet damage
+  A 797 / B 811, survival A 2143 / B 2125. Baseline (old engine):
+  A 6087 (5320–7334), B 5926 (4894–7077), A wins 12/20, bullet
+  damage A 4117 / B 3988, survival A 1238 / B 1208. Draws and
+  scores are essentially unchanged from slice 1 — movement was
+  not the bottleneck.
+- **Hit rate:** 16.6% here (6241 hits / 37670 shots over the 15
+  recorded battles). Replaying one demo battle's trajectories
+  showed the bounding-box hit check (slice 4) would only raise
+  this to ~20% (534 vs 467 hits on identical trajectories) — the
+  box alone does not explain the old engine's ~5× bullet damage.
+- **Scan rate (prime suspect for slice 3):** the old engine fires
+  a scan event on (nearly) every turn the target is within the
+  radar beam — including while the radar is stationary during
+  movement — while this engine only fires on sweep crossings.
+  Measured with ProbeShooter (`reference-battles/probe/`,
+  behaves exactly like SmokeBotA, logs every scan): old engine
+  121 scan events in round 1, 72 of them on consecutive turns
+  (gap = 1), aim error at fire time mean 3.1° (abs mean 6.6°).
+  This engine: ~28 scans per robot per round, spaced exactly
+  35–36 turns apart, zero consecutive-turn scans. So the old
+  engine scans ~4× more often and fires ~3× more real shots,
+  with better aim — that is where the missing bullet damage
+  lives. Slice 3 must make the scan rule a per-turn "target is
+  within the beam" check, not just a crossing check, and verify
+  the scan/aim timing against the probe trace.
 
 ## API surface
 
@@ -200,7 +279,7 @@ the internet from here), so the local build is plain `javac`/`java`
 — no downloads, no test framework. CI runs the same script.
 
 ```sh
-sh battle-engine/build.sh        # compile + EngineSelfTest (21 checks)
+sh battle-engine/build.sh        # compile + EngineSelfTest (49 checks)
 sh battle-engine/build.sh demo   # full battle, SmokeBotA vs SmokeBotB
 ```
 
@@ -212,9 +291,15 @@ stdout, exactly as the old runner did.
 ## Verification (2026-12-01, this VM)
 
 - `sh build.sh` — compiles clean, `EngineSelfTest: ALL CHECKS
-  PASSED` (21 checks): no-op pair survives a full 50-round battle
-  (score 2500 each, 50,000 turn events), determinism, non-default
-  config, shooting, movement.
+  PASSED` (49 checks, was 21 in slice 1): no-op pair survives a
+  full 50-round battle (score 2500 each, 50,000 turn events),
+  determinism, non-default config, shooting, movement. New slice-2
+  checks: `MovementPhysics` unit checks; the deceleration profile
+  (velocity sequence 1,2,3,4,5,6,7,8,8,8,8,8,8,8,7,5,3,0 and 99 px
+  between turn 0 and turn 17); turn-rate heading deltas 9.25, 8.5,
+  7.75, 7, 6.25, 5.5, 4.75, 4, 4; wall stop (velocity 0 on hit turn,
+  energy drop = wall damage, stopped exactly 18 px from the wall,
+  stays put); gun 20°/turn and radar 45°/turn.
 - Demo, full defaults, real jars (`reference-battles/*.jar`):
   SmokeBotA 3338 (9 firsts), SmokeBotB 3479 (10 firsts); recording
   47,120 turns, 2,602 shots, 560 bullet hits, 19 deaths. No
@@ -224,13 +309,32 @@ stdout, exactly as the old runner did.
 - Non-default config: `--seed 999 --rounds 10 --width 1000
   --height 800` → 10 rounds, 10,000 turns, `battle_started`
   records 1000×800.
+- Slice-2 20-battle batch (seeds 1–20, no recordings, deterministic
+  re-run reproduces the numbers exactly): A mean 3305
+  (2906–3932), B mean 3316 (2801–3708), A wins 10/20, draws
+  35.5/50 rounds. Raw results:
+  `reference-battles/slice2-batch/results.txt`, stats:
+  `reference-battles/slice2-batch/summary.json`. Note: the batch
+  was first run with recordings to `/tmp`, which filled the 512 MB
+  tmpfs at seed 16 — write large recordings under `~/workspace/`,
+  never `/tmp`.
 
 ## What's deferred (later slices)
 
-- Slice 2: physics fidelity — deceleration profile, bounding-box
-  bullet hits, bullet–bullet collisions, inactivity rule.
+- Slice 3: radar/events — the scan rule must fire a scan event on
+  (nearly) every turn the target is within the radar beam, not just
+  on sweep crossings (measured: old engine 121 scans/robot/round
+  vs 28 here; see "Slice 2" above). Verify against the ProbeShooter
+  trace in `reference-battles/probe/`.
+- Slice 4: bullets/collisions/energy — bounding-box bullet hits
+  (replay says ~1.14× the circle hits, not the whole gap),
+  bullet–bullet collisions, and robot–robot collision resolution
+  (this engine's bots grind against each other — 364 robot_hits
+  per battle vs ~0 ram damage on the old engine — because a
+  collision does not cancel the move; verify whether the old engine
+  does).
 - Slice 5: scoring verification against the reference battles and
-  the RoboRumble-style APS mirror ladder.
+  the RoboRumble-style APS mirror ladder; inactivity rule.
 - Mongo recording writer (battle-service integration).
 - Sandboxing: data-directory confinement, quota enforcement,
   CPU/memory limits.
