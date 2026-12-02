@@ -374,32 +374,83 @@ public final class BattleEngine {
         host.lastDamageKind = null;
     }
 
-    /** Waits until every live, non-done robot is parked for this turn. */
+    /**
+     * Waits until every live, non-done robot is parked for this
+     * turn or has exhausted its per-robot CPU budget (pass 3).
+     * Each host is charged its own thread CPU time against
+     * {@code maxTurnWaitMillis} (ten times that on the first turn,
+     * the old engine's slice — probe-proven 2026-12-02), so a
+     * heavy opponent cannot starve a light robot the way the
+     * earlier shared wall-clock deadline did: a starved robot
+     * consumes little CPU, so the engine keeps waiting for it to
+     * park. A sleeping/blocked robot is skipped at the budget
+     * pace (sleep counts against the old slice too), and
+     * {@code maxTurnWallMillis} bounds how long a
+     * runnable-but-starved robot can hold the turn, so a hung
+     * robot cannot stall the battle. Skipped turns are paced at
+     * the budget: a robot busy for 12 ms against a 6 ms budget
+     * skips 2 turns over 12 ms of wall time, not hundreds of
+     * turns in a burst. Caller holds the lock; waiting releases it.
+     */
     private void waitForAllParkedLocked() {
-        long deadline = System.currentTimeMillis() + config.maxTurnWaitMillis();
+        for (RobotHost host : hosts) {
+            if (host.state.alive && !host.done) {
+                host.beginCpuPhase();
+            }
+        }
+        long phaseWallStart = System.nanoTime();
         while (true) {
-            boolean allParked = true;
+            if (!roundActive) {
+                return;
+            }
+            long wallMillis = (System.nanoTime() - phaseWallStart) / 1_000_000L;
+            boolean allReady = true;
             for (RobotHost host : hosts) {
                 if (!host.state.alive || host.done) {
+                    host.clearCpuPhase();
                     continue;
                 }
-                if (!host.parkedForCurrentTurn()) {
-                    allParked = false;
+                if (host.parkedForCurrentTurn()) {
+                    host.clearCpuPhase();
+                    continue;
+                }
+                long budgetMillis = config.maxTurnWaitMillis()
+                        * (host.cpuPhaseStartTurn == 0 ? 10L : 1L);
+                boolean overCpu = host.cpuBudgetExceeded(budgetMillis * 1_000_000L);
+                Thread.State threadState = host.threadState();
+                // BLOCKED is excluded: a light robot blocked on the
+                // engine lock behind another robot's API call is
+                // starved, not sleeping, and must not be skipped.
+                boolean sleepingOrBlocked = threadState == Thread.State.TIMED_WAITING
+                        || threadState == Thread.State.WAITING;
+                boolean over = overCpu
+                        || wallMillis >= config.maxTurnWallMillis()
+                        || (sleepingOrBlocked && wallMillis >= budgetMillis);
+                if (!over) {
+                    allReady = false;
+                    break;
+                }
+                // Pace skipped turns at the budget (capped by the
+                // wall safety bound): do not advance faster than
+                // one budget of wall time per skipped turn.
+                long paceMillis = Math.min(budgetMillis, config.maxTurnWallMillis());
+                if (wallMillis < paceMillis) {
+                    allReady = false;
                     break;
                 }
             }
-            if (allParked) {
-                return;
-            }
-            long remaining = deadline - System.currentTimeMillis();
-            if (remaining <= 0) {
-                // Per-turn time limit: skipped turn for the stragglers.
+            if (allReady) {
                 for (RobotHost host : hosts) {
-                    if (host.state.alive && !host.done && !host.parkedForCurrentTurn()) {
+                    if (host.state.alive && !host.done && !host.parked) {
+                        // A parked host is waiting for the engine to
+                        // advance, even if it parked for an earlier
+                        // turn while a heavy opponent overran: that
+                        // is not a skipped turn for the parked robot.
                         // The turn being skipped is the one about to
                         // be simulated (label turn, original number
                         // turn + 1): stamp the event with that number
                         // so it matches the clock at dispatch.
+                        host.clearPendingEventsForSkippedTurn();
                         host.queueEventAt(new SkippedTurnEvent(turn + 1), turn + 1);
                         recordSkippedTurn(host);
                     }
@@ -407,7 +458,8 @@ public final class BattleEngine {
                 return;
             }
             try {
-                lock.wait(remaining);
+                // Poll: CPU-budget expiry produces no notify.
+                lock.wait(0, 500_000);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 return;
@@ -714,6 +766,13 @@ public final class BattleEngine {
         double radarTurn = clamp(s.radarTurnRemaining, -Rules.RADAR_TURN_RATE_RADIANS, Rules.RADAR_TURN_RATE_RADIANS);
         s.radarHeading = normalizeAngle(s.radarHeading + radarTurn);
         s.radarTurnRemaining -= radarTurn;
+
+        // Scan flag: the old engine scans when the robot moved or
+        // turned at all this turn, even with a frozen radar
+        // (probe-proven 2026-12-02, pass 3: scans every turn while
+        // the gun turns). Cleared after the scan phase.
+        s.movedOrTurned = s.velocity != 0 || bodyTurn != 0
+                || gunTurn != 0 || radarTurn != 0;
 
         // Snap floating-point dust to zero: 360 degrees of gun turn
         // is 18 turns of pi/9, but in doubles the remainder can be
@@ -1238,8 +1297,10 @@ public final class BattleEngine {
                 if (!droid) {
                     if (sweep != 0) {
                         scanned = scanArcHitsTarget(s, other.state, sweep);
-                    }
-                    if (!scanned && s.rescanRequested) {
+                    } else if (s.rescanRequested || s.movedOrTurned) {
+                        // Zero-width sweep: scan only when the scan
+                        // flag is set (explicit scan, satisfied wait
+                        // condition, or moved/turned this turn).
                         scanned = radarHeadingInTargetSpan(s, other.state);
                     }
                 }
@@ -1252,6 +1313,7 @@ public final class BattleEngine {
                 }
             }
             s.rescanRequested = false;
+            s.movedOrTurned = false;
         }
     }
 

@@ -64,8 +64,20 @@ final class RobotState {
     }
     /** stop()/setStop() latched until resume()/setResume(). */
     boolean stopped;
-    /** rescan() requested: force a radar check this turn. */
+    /**
+     * Scan flag: force a radar check this turn even with a frozen
+     * radar. Set by rescan() and by a satisfied wait condition
+     * (probe-proven 2026-12-02, pass 3: an already-true waitFor
+     * ticks a turn and scans during that tick).
+     */
     boolean rescanRequested;
+    /**
+     * The robot moved or turned (body, gun or radar) this turn:
+     * the old engine sets the scan flag then too, so a frozen
+     * radar still scans while the gun turns (probe-proven
+     * 2026-12-02, pass 3). Cleared after the scan phase.
+     */
+    boolean movedOrTurned;
 
     // --- robot preferences ---
     boolean adjustGunForBodyTurn;
@@ -107,6 +119,7 @@ final class RobotState {
         this.pendingFires.clear();
         this.stopped = false;
         this.rescanRequested = false;
+        this.movedOrTurned = false;
         this.prevX = x;
         this.prevY = y;
     }

@@ -6,6 +6,8 @@ import java.awt.image.BufferedImage;
 import java.io.File;
 import java.io.IOException;
 import java.io.Serializable;
+import java.lang.management.ManagementFactory;
+import java.lang.management.ThreadMXBean;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -72,9 +74,13 @@ import robocode.robotinterfaces.peer.ITeamRobotPeer;
  * Because a robot only counts as parked for the turn it actually
  * waited for, the engine can never apply a turn while a robot is
  * still issuing commands — the turn order is deterministic for a
- * given config + seed. A robot that does not park within
- * {@code maxTurnWaitMillis} gets a skipped turn and the engine moves
- * on; this is the slice 1 per-turn time limit.
+ * given config + seed. A robot that does not park within its
+ * per-robot CPU budget ({@code maxTurnWaitMillis} of thread CPU
+ * time, ten times that on the first turn — the old engine's slice,
+ * probe-proven 2026-12-02) gets a skipped turn and the engine moves
+ * on while its thread keeps working; the budget is accounted per
+ * host, so a heavy opponent cannot starve a light robot out of its
+ * turn the way the earlier shared wall-clock deadline did.
  *
  * <p>Events are delivered on the robot thread at turn boundaries:
  * when a robot wakes after a turn, it first dispatches its queued
@@ -127,6 +133,29 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
     /** Parked accounting, guarded by {@link BattleEngine#lock}. */
     boolean parked;
     long parkedTurn = -1;
+
+    /**
+     * Per-robot CPU budget accounting (pass 3). A CPU phase starts
+     * when the engine begins waiting for this host to park and ends
+     * when it parks; a host that overruns keeps the same phase
+     * across skipped turns, so its total work is charged against
+     * one budget, as on the old engine (busy 12 ms against a
+     * ~5.4 ms slice skips 2 turns, not 1). Guarded by the lock.
+     */
+    private static final ThreadMXBean THREAD_MX = ManagementFactory.getThreadMXBean();
+    private boolean cpuPhaseActive;
+    private long cpuPhaseStartCpuNanos = -1;
+    long cpuPhaseStartTurn = -1;
+
+    /**
+     * Condition currently being waited on in {@link #waitFor}, if
+     * any. It is tested at the start of every event dispatch (as
+     * on the old engine, where a wait condition is tested twice
+     * per turn: once at dispatch, once by the wait loop) without
+     * queueing a CustomEvent.
+     */
+    private volatile Condition waitCondition;
+    private volatile boolean waitConditionSatisfied;
 
     /**
      * Event-dispatch nesting depth on the robot thread: &gt; 0 while a
@@ -245,6 +274,11 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
     void startRound() {
         dead = false;
         done = false;
+        cpuPhaseActive = false;
+        cpuPhaseStartCpuNanos = -1;
+        cpuPhaseStartTurn = -1;
+        waitCondition = null;
+        waitConditionSatisfied = false;
         thread = new Thread(this::runRobotThread, "robot-" + name + "-round-" + engine.round);
         thread.setDaemon(true);
         thread.start();
@@ -417,11 +451,74 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
         return done || dead || (parked && parkedTurn == engine.turn);
     }
 
+    /** Robot-thread CPU time in nanoseconds, or -1 if unavailable. */
+    private long threadCpuNanos() {
+        Thread t = thread;
+        if (t == null || !THREAD_MX.isThreadCpuTimeSupported()) {
+            return -1;
+        }
+        return THREAD_MX.getThreadCpuTime(t.getId());
+    }
+
+    /**
+     * Start this host's CPU phase if one is not already running
+     * (caller holds the lock). The snapshot is taken before the
+     * engine releases the lock to wait, so no robot code for this
+     * turn has run yet — parked robots cannot resume until the
+     * engine waits. A host still working from a previous turn
+     * keeps its original phase (and budget).
+     */
+    void beginCpuPhase() {
+        if (!cpuPhaseActive) {
+            cpuPhaseActive = true;
+            cpuPhaseStartTurn = engine.turn;
+            cpuPhaseStartCpuNanos = threadCpuNanos();
+        }
+    }
+
+    /** End the CPU phase: the host parked (caller holds the lock). */
+    void clearCpuPhase() {
+        cpuPhaseActive = false;
+        cpuPhaseStartCpuNanos = -1;
+        cpuPhaseStartTurn = -1;
+    }
+
+    /**
+     * True when this host has consumed more than {@code budgetNanos}
+     * of thread CPU time in its current phase. Falls back to false
+     * when CPU time is unavailable; the wall-clock safety bound in
+     * the engine then governs.
+     */
+    boolean cpuBudgetExceeded(long budgetNanos) {
+        if (!cpuPhaseActive || cpuPhaseStartCpuNanos < 0) {
+            return false;
+        }
+        long now = threadCpuNanos();
+        return now >= 0 && now - cpuPhaseStartCpuNanos > budgetNanos;
+    }
+
+    /** Robot thread state, for the sleeping/blocked check. */
+    Thread.State threadState() {
+        Thread t = thread;
+        return t == null ? Thread.State.TERMINATED : t.getState();
+    }
+
     /** Queue an event for this robot (called by the engine, under the lock). */
     void queueEvent(Event event) {
         event.setTime(engine.eventTime());
         applyUserPriority(event);
         pendingEvents.add(event);
+    }
+
+    /**
+     * Drop queued non-critical events when a turn is skipped: the
+     * old engine clears the robot's queue and queues skipped-turn
+     * notices instead (spec section 4), so a robot busy in a
+     * handler does not then work through a backlog of stale
+     * statuses/scans, busy-waiting in each. Caller holds the lock.
+     */
+    void clearPendingEventsForSkippedTurn() {
+        pendingEvents.removeIf(event -> !isCritical(event));
     }
 
     /** Queue an event with an explicit time (skipped turns only). */
@@ -584,10 +681,20 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
      * old engine).
      */
     private List<CustomEvent> collectCustomEvents() {
-        if (customEvents.isEmpty() || engine.turn == lastCustomTestClock) {
+        if ((customEvents.isEmpty() && waitCondition == null)
+                || engine.turn == lastCustomTestClock) {
             return List.of();
         }
         lastCustomTestClock = engine.turn;
+        // The wait condition is tested at dispatch start too
+        // (probe-proven 2026-12-02, pass 3: a clock wait condition
+        // is tested twice per turn on the old engine — once at
+        // dispatch, once by the wait loop — and the dispatch test
+        // is the one that returns the wait when it turns true).
+        Condition waiting = waitCondition;
+        if (waiting != null && testWaitCondition(waiting)) {
+            waitConditionSatisfied = true;
+        }
         List<CustomEvent> result = new ArrayList<>();
         for (Condition condition : List.copyOf(customEvents)) {
             boolean test;
@@ -904,15 +1011,52 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
         // No-op: the engine drives turns; robots wait via getCall()/execute().
     }
 
+    /**
+     * Wait until {@code condition} is true. Old-engine semantics
+     * (probe-proven 2026-12-02, pass 3): the condition is tested
+     * once at entry, the wait always ticks at least one turn even
+     * when the condition is already true, it is tested again at
+     * the start of every event dispatch and after every tick, and
+     * a condition that is already true before a tick sets the
+     * scan flag for that tick (a stationary robot with a frozen
+     * radar scans during an already-true wait). Ours previously
+     * returned immediately on an already-true condition and never
+     * set the scan flag.
+     */
     @Override
     public void waitFor(Condition condition) {
-        awaitCondition(() -> {
-            try {
-                return condition.test();
-            } catch (Throwable t) {
-                return true;
+        boolean satisfied = testWaitCondition(condition);
+        Condition previous = waitCondition;
+        waitCondition = condition;
+        waitConditionSatisfied = false;
+        try {
+            while (true) {
+                if (satisfied) {
+                    synchronized (engine.lock) {
+                        state.rescanRequested = true;
+                    }
+                }
+                execute();
+                if (waitConditionSatisfied) {
+                    return;
+                }
+                satisfied = testWaitCondition(condition);
+                if (satisfied) {
+                    return;
+                }
             }
-        });
+        } finally {
+            waitCondition = previous;
+            waitConditionSatisfied = false;
+        }
+    }
+
+    private boolean testWaitCondition(Condition condition) {
+        try {
+            return condition.test();
+        } catch (Throwable t) {
+            return true;
+        }
     }
 
     // ------------------------------------------------------------------
