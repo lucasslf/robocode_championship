@@ -594,16 +594,54 @@ public final class BattleEngine {
         double newX = s.x + Math.sin(s.heading) * step;
         double newY = s.y + Math.cos(s.heading) * step;
 
-        // Walls: clamp to the arena, damage, stop the move. The
-        // margin is a fixed robotSize/2 regardless of heading
-        // (measured on the old engine: a robot at heading 45 stops
-        // at the same 18 px margin as heading 0).
+        // Walls: the old engine does NOT clamp the step to the
+        // arena — it shortens the step along the heading so the
+        // robot stops ON the wall, on its original line of motion.
+        // Probe-measured on the old engine (Dec 2026, DiagWall: a
+        // robot driving at heading 45 deg at full speed into the
+        // top wall stops at (unclampedX - overshoot, 582), not at
+        // the pure clamp (unclampedX, 582) — the component parallel
+        // to the wall is cut by exactly the overshoot, i.e. the step
+        // ends where the movement segment crosses the wall). Only
+        // the first violated edge is handled, in left/right/bottom/
+        // top order (spec section 11); the final clamp catches the
+        // other coordinate on a corner hit. The margin is a fixed
+        // robotSize/2 regardless of heading (measured on the old
+        // engine: a robot at heading 45 stops at the same 18 px
+        // margin as heading 0).
         double r = config.robotSize() / 2;
-        double clampedX = clamp(newX, r, config.battlefieldWidth() - r);
-        double clampedY = clamp(newY, r, config.battlefieldHeight() - r);
-        if (clampedX != newX || clampedY != newY) {
+        double minX = r, maxX = config.battlefieldWidth() - r;
+        double minY = r, maxY = config.battlefieldHeight() - r;
+        if (newX < minX || newX > maxX || newY < minY || newY > maxY) {
+            // First violated edge: shorten the step along the
+            // heading so the robot ends exactly on that wall.
+            double wallX = newX, wallY = newY;
+            double hitDx = 0, hitDy = 0;
+            if (newX < minX) {
+                double t = (minX - s.x) / (newX - s.x);
+                wallX = minX;
+                wallY = s.y + t * (newY - s.y);
+                hitDx = -1;
+            } else if (newX > maxX) {
+                double t = (maxX - s.x) / (newX - s.x);
+                wallX = maxX;
+                wallY = s.y + t * (newY - s.y);
+                hitDx = 1;
+            } else if (newY < minY) {
+                double t = (minY - s.y) / (newY - s.y);
+                wallY = minY;
+                wallX = s.x + t * (newX - s.x);
+                hitDy = -1;
+            } else { // newY > maxY
+                double t = (maxY - s.y) / (newY - s.y);
+                wallY = maxY;
+                wallX = s.x + t * (newX - s.x);
+                hitDy = 1;
+            }
+            double clampedX = clamp(wallX, minX, maxX);
+            double clampedY = clamp(wallY, minY, maxY);
             double wallDamage = Rules.getWallHitDamage(Math.abs(s.velocity));
-            double wallBearing = wallBearing(s, newX, newY, clampedX, clampedY);
+            double wallBearing = normalizeRelative(Math.atan2(hitDx, hitDy) - s.heading);
             s.x = clampedX;
             s.y = clampedY;
             s.velocity = 0;
@@ -635,18 +673,6 @@ public final class BattleEngine {
                 s.velocity = 0;
             }
         }
-    }
-
-    /** Bearing of the wall hit, relative to the robot's heading. */
-    private double wallBearing(RobotState s, double newX, double newY, double clampedX, double clampedY) {
-        double dx = 0;
-        double dy = 0;
-        if (clampedX != newX) {
-            dx = newX > clampedX ? 1 : -1;
-        } else if (clampedY != newY) {
-            dy = newY > clampedY ? 1 : -1;
-        }
-        return normalizeRelative(Math.atan2(dx, dy) - s.heading);
     }
 
     // ------------------------------------------------------------------
