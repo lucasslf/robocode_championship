@@ -1,0 +1,597 @@
+"""Public ladders (app slice 6): human / AI / mega, divisions, APS.
+
+Membership is synced from robot-service (the source of truth for
+ownership, the ai_built declaration, ladder_participation, and the
+active version). A robot with ladder participation on and an active
+version enters its specific ladder (human or AI) plus the mega rumble,
+starting in the access division. Activating a new version vacates any
+main-division spot: the membership drops back to access and only
+battles fought by the current version count.
+
+Battles are tagged with every ladder they count for at schedule time:
+human-vs-human counts for human + mega, AI-vs-AI for AI + mega, cross
+battles for mega only. The scheduler therefore never needs to run the
+same pairing twice for two ladders.
+"""
+
+import logging
+import os
+import threading
+import time
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from itertools import combinations
+from uuid import UUID, uuid5, NAMESPACE_URL
+
+from championship_service.data.events import BattleEvent
+from championship_service.domain.results import BattleResultRecord
+from championship_service.infra import robot_client
+from championship_service.infra.db import db
+
+logger = logging.getLogger(__name__)
+
+LADDER_HUMAN = 'human'
+LADDER_AI = 'ai'
+LADDER_MEGA = 'mega'
+LADDERS = (LADDER_HUMAN, LADDER_AI, LADDER_MEGA)
+LADDER_NAMES = {
+    LADDER_HUMAN: 'Human ladder',
+    LADDER_AI: 'AI ladder',
+    LADDER_MEGA: 'Mega rumble',
+}
+DIVISION_MAIN = 'main'
+DIVISION_ACCESS = 'access'
+DIVISIONS = (DIVISION_MAIN, DIVISION_ACCESS)
+
+
+def _utcnow():
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def _iso(value):
+    return value.isoformat() + 'Z' if value else None
+
+
+def _env_int(name, default, minimum=1):
+    try:
+        return max(minimum, int(os.environ.get(name, default)))
+    except (TypeError, ValueError):
+        return default
+
+
+@dataclass(frozen=True)
+class LadderConfig:
+    main_cap: int = 50
+    promotion_count: int = 5
+    promotion_interval_days: int = 7
+    access_rounds: int = 10
+    main_rounds: int = 35
+    battles_per_pairing: int = 3
+    scheduler_batch_limit: int = 100
+    scheduler_interval_seconds: int = 0
+
+    @classmethod
+    def from_env(cls):
+        return cls(
+            main_cap=_env_int('PUBLIC_LADDER_MAIN_CAP', 50),
+            promotion_count=_env_int('PUBLIC_LADDER_PROMOTION_COUNT', 5),
+            promotion_interval_days=_env_int(
+                'PUBLIC_LADDER_PROMOTION_INTERVAL_DAYS', 7),
+            access_rounds=_env_int('PUBLIC_LADDER_ACCESS_ROUNDS', 10),
+            main_rounds=_env_int('PUBLIC_LADDER_MAIN_ROUNDS', 35),
+            battles_per_pairing=_env_int(
+                'PUBLIC_LADDER_BATTLES_PER_PAIRING', 3),
+            scheduler_batch_limit=_env_int(
+                'PUBLIC_LADDER_SCHEDULER_BATCH_LIMIT', 100),
+            scheduler_interval_seconds=_env_int(
+                'PUBLIC_LADDER_SCHEDULER_INTERVAL_SECONDS', 0, minimum=0),
+        )
+
+    def rounds_for(self, division):
+        return self.main_rounds if division == DIVISION_MAIN \
+            else self.access_rounds
+
+    def to_dict(self):
+        return {
+            'main_cap': self.main_cap,
+            'promotion_count': self.promotion_count,
+            'promotion_interval_days': self.promotion_interval_days,
+            'access_rounds': self.access_rounds,
+            'main_rounds': self.main_rounds,
+            'battles_per_pairing': self.battles_per_pairing,
+            'scheduler_batch_limit': self.scheduler_batch_limit,
+            'scheduler_interval_seconds': self.scheduler_interval_seconds,
+        }
+
+
+class PublicLadderEntry(db.Model):
+    """One robot's membership in one ladder pipeline."""
+
+    __tablename__ = 'public_ladder_entry'
+
+    ladder = db.Column(db.String(16), primary_key=True)
+    robot_id = db.Column(db.String(36), primary_key=True)
+    division = db.Column(
+        db.String(16), nullable=False, default=DIVISION_ACCESS)
+    active = db.Column(db.Boolean, nullable=False, default=True)
+    ai_built = db.Column(db.Boolean, nullable=False, default=False)
+    owner_id = db.Column(db.String(36), nullable=True)
+    owner_username = db.Column(db.String(64), nullable=True)
+    robot_name = db.Column(db.String(255), nullable=True)
+    version_id = db.Column(db.String(36), nullable=True)
+    version_label = db.Column(db.String(64), nullable=True)
+    url = db.Column(db.String(512), nullable=True)
+    entered_at = db.Column(db.DateTime, nullable=False, default=_utcnow)
+    version_since = db.Column(db.DateTime, nullable=True)
+    updated_at = db.Column(db.DateTime, nullable=False, default=_utcnow)
+
+
+class PublicLadderState(db.Model):
+    __tablename__ = 'public_ladder_state'
+
+    id = db.Column(db.Integer, primary_key=True)
+    last_promotion_at = db.Column(db.DateTime, nullable=True)
+    last_schedule_at = db.Column(db.DateTime, nullable=True)
+
+
+def _state():
+    state = db.session.get(PublicLadderState, 1)
+    if state is None:
+        state = PublicLadderState(id=1)
+        db.session.add(state)
+        db.session.flush()
+    return state
+
+
+def ladders_for_robot(ai_built):
+    return (LADDER_AI if ai_built else LADDER_HUMAN, LADDER_MEGA)
+
+
+def battle_contexts(primary_ladder, robot_1_ai, robot_2_ai):
+    """Every ladder a battle counts for (dual counting)."""
+    contexts = [primary_ladder]
+    if primary_ladder in (LADDER_HUMAN, LADDER_AI):
+        contexts.append(LADDER_MEGA)
+    elif robot_1_ai == robot_2_ai:
+        contexts.append(LADDER_AI if robot_1_ai else LADDER_HUMAN)
+    return contexts
+
+
+# --- membership sync ---------------------------------------------------
+
+def sync_memberships(robots=None):
+    """Reconcile memberships with robot-service. Returns a summary.
+
+    New robots enter access; a version change drops the robot back to
+    access in every ladder (spot vacated, must requalify); opting out
+    of ladder participation (or soft delete, which hides the robot
+    upstream) deactivates the membership but keeps its history.
+    """
+    if robots is None:
+        robots = robot_client.list_robots()
+    now = _utcnow()
+    eligible = {}
+    for robot in robots or []:
+        active_version = robot.get('active_version') or {}
+        if not robot.get('ladder_participation', True):
+            continue
+        if not active_version.get('id'):
+            continue
+        eligible[str(robot['id'])] = robot
+
+    entries = PublicLadderEntry.query.all()
+    by_key = {(entry.ladder, entry.robot_id): entry for entry in entries}
+    summary = {'entered': 0, 'requalified': 0, 'deactivated': 0,
+               'active_robots': len(eligible)}
+
+    wanted = set()
+    for robot_id, robot in eligible.items():
+        ai_built = bool(robot.get('ai_built'))
+        version = robot['active_version']
+        for ladder in ladders_for_robot(ai_built):
+            wanted.add((ladder, robot_id))
+            entry = by_key.get((ladder, robot_id))
+            if entry is None:
+                entry = PublicLadderEntry(
+                    ladder=ladder, robot_id=robot_id,
+                    division=DIVISION_ACCESS, entered_at=now,
+                    version_since=now)
+                db.session.add(entry)
+                by_key[(ladder, robot_id)] = entry
+                summary['entered'] += 1
+            elif entry.version_id != str(version['id']):
+                # New version: vacate the main spot, requalify from
+                # access. Old-version battles stop counting because
+                # standings/scheduler match on version ids.
+                entry.division = DIVISION_ACCESS
+                entry.version_since = now
+                summary['requalified'] += 1
+            entry.active = True
+            entry.ai_built = ai_built
+            entry.owner_id = robot.get('owner_id')
+            entry.owner_username = robot.get('owner_username')
+            entry.robot_name = robot.get('name')
+            entry.version_id = str(version['id'])
+            entry.version_label = version.get('version_label')
+            entry.url = version.get('url')
+            entry.updated_at = now
+
+    for entry in entries:
+        if (entry.ladder, entry.robot_id) not in wanted and entry.active:
+            entry.active = False
+            entry.updated_at = now
+            # An ai_built correction moves pipelines: the old specific
+            # membership must not keep a main spot if it ever returns.
+            robot = eligible.get(entry.robot_id)
+            if robot is not None and entry.ladder != LADDER_MEGA and \
+                    bool(robot.get('ai_built')) != entry.ai_built:
+                entry.division = DIVISION_ACCESS
+            summary['deactivated'] += 1
+
+    db.session.commit()
+    return summary
+
+
+def try_sync_memberships():
+    """Sync if robot-service answers; standings stay readable from the
+    stored memberships when it does not."""
+    try:
+        return sync_memberships()
+    except robot_client.RobotServiceError:
+        logger.warning('Public ladder sync skipped: robot-service down')
+        db.session.rollback()
+        return None
+
+
+# --- standings ---------------------------------------------------------
+
+def _entries(ladder, active_only=True):
+    query = PublicLadderEntry.query.filter_by(ladder=ladder)
+    if active_only:
+        query = query.filter_by(active=True)
+    return query.all()
+
+
+def _counted_battles(ladder, entries_by_robot):
+    """Finished battles counting for this ladder with current versions.
+
+    A battle counts only when both sides' version ids still match the
+    memberships, so a new version starts with a clean record.
+    """
+    battles = []
+    records = BattleResultRecord.query.filter_by(status='finished').all()
+    for record in records:
+        if ladder not in (record.ladder_contexts or []):
+            continue
+        entry_1 = entries_by_robot.get(record.robot_1)
+        entry_2 = entries_by_robot.get(record.robot_2)
+        if entry_1 is None or entry_2 is None:
+            continue
+        if record.robot_1_version_id != entry_1.version_id or \
+                record.robot_2_version_id != entry_2.version_id:
+            continue
+        battles.append(record)
+    return battles
+
+
+def ladder_standings(ladder):
+    """Division standings with APS, pairings/battles, provisional flag.
+
+    APS is the mean percent score per opponent (summed scores across
+    their battles), as in championship standings. A robot is
+    provisional until it has faced every other robot in its division.
+    """
+    all_entries = _entries(ladder, active_only=False)
+    by_robot = {entry.robot_id: entry for entry in all_entries}
+    active = [entry for entry in all_entries if entry.active]
+    battles = _counted_battles(ladder, by_robot)
+
+    stats = {entry.robot_id: {'battles': 0, 'total_score': 0, 'vs': {}}
+             for entry in active}
+    for battle in battles:
+        for robot_id, opponent_id, own, opponent in (
+            (battle.robot_1, battle.robot_2,
+             battle.score_1, battle.score_2),
+            (battle.robot_2, battle.robot_1,
+             battle.score_2, battle.score_1),
+        ):
+            if robot_id not in stats:
+                continue
+            row = stats[robot_id]
+            row['battles'] += 1
+            row['total_score'] += own or 0
+            versus = row['vs'].setdefault(opponent_id, [0, 0])
+            versus[0] += own or 0
+            versus[1] += opponent or 0
+
+    divisions = {}
+    for division in DIVISIONS:
+        members = [e for e in active if e.division == division]
+        rows = []
+        for entry in members:
+            row = stats[entry.robot_id]
+            percents = []
+            for own, opponent in row['vs'].values():
+                total = own + opponent
+                percents.append(100.0 * own / total if total > 0 else 50.0)
+            rows.append({
+                'robot_id': entry.robot_id,
+                'robot_name': entry.robot_name,
+                'owner_id': entry.owner_id,
+                'owner_username': entry.owner_username,
+                'ai_built': bool(entry.ai_built),
+                'version_id': entry.version_id,
+                'version_label': entry.version_label,
+                'division': division,
+                'aps': round(sum(percents) / len(percents), 2)
+                       if percents else None,
+                'pairings': len(row['vs']),
+                'battles': row['battles'],
+                'total_score': row['total_score'],
+                'provisional': not row['vs'] or len(row['vs']) < len(members) - 1,
+            })
+        rows.sort(key=lambda r: (r['aps'] is None, -(r['aps'] or 0),
+                                 -r['total_score'], r['robot_id']))
+        for index, row in enumerate(rows, start=1):
+            row['rank'] = index
+        divisions[division] = rows
+
+    return {
+        'ladder': ladder,
+        'name': LADDER_NAMES[ladder],
+        'divisions': divisions,
+    }
+
+
+def all_standings(config=None):
+    config = config or LadderConfig.from_env()
+    state = _state()
+    return {
+        'config': config.to_dict(),
+        'last_promotion_at': _iso(state.last_promotion_at),
+        'last_schedule_at': _iso(state.last_schedule_at),
+        'ladders': [ladder_standings(ladder) for ladder in LADDERS],
+    }
+
+
+# --- scheduler ---------------------------------------------------------
+
+def _pairing_counts(ladder, entries_by_robot):
+    """Pending+finished ladder battles per current-version pairing."""
+    counts = {}
+    records = BattleResultRecord.query.filter(
+        BattleResultRecord.status.in_(('pending', 'finished'))).all()
+    for record in records:
+        if ladder not in (record.ladder_contexts or []):
+            continue
+        entry_1 = entries_by_robot.get(record.robot_1)
+        entry_2 = entries_by_robot.get(record.robot_2)
+        if entry_1 is None or entry_2 is None:
+            continue
+        if record.robot_1_version_id != entry_1.version_id or \
+                record.robot_2_version_id != entry_2.version_id:
+            continue
+        pairing = tuple(sorted((record.robot_1, record.robot_2)))
+        counts[pairing] = counts.get(pairing, 0) + 1
+    return counts
+
+
+def plan_battles(config, limit):
+    """Deterministic schedule plan: missing pairings first, then the
+    lowest battle counts, across all ladders/divisions. Simulated
+    dual counting means a planned human battle also fills the mega
+    pairing, so it is not planned again there."""
+    memberships = {}
+    counts = {}
+    for ladder in LADDERS:
+        entries = _entries(ladder, active_only=False)
+        by_robot = {entry.robot_id: entry for entry in entries}
+        memberships[ladder] = by_robot
+        counts[ladder] = _pairing_counts(ladder, by_robot)
+
+    plan = []
+    while len(plan) < limit:
+        best = None
+        for ladder_index, ladder in enumerate(LADDERS):
+            active = [e for e in memberships[ladder].values() if e.active]
+            for division_index, division in enumerate(DIVISIONS):
+                members = sorted(
+                    (e for e in active if e.division == division),
+                    key=lambda e: e.robot_id)
+                for entry_1, entry_2 in combinations(members, 2):
+                    pairing = (entry_1.robot_id, entry_2.robot_id)
+                    count = counts[ladder].get(pairing, 0)
+                    if count >= config.battles_per_pairing:
+                        continue
+                    key = (count, ladder_index, division_index, pairing)
+                    if best is None or key < best[0]:
+                        best = (key, ladder, division, entry_1, entry_2)
+        if best is None:
+            break
+        _, ladder, division, entry_1, entry_2 = best
+        contexts = battle_contexts(
+            ladder, bool(entry_1.ai_built), bool(entry_2.ai_built))
+        pairing = tuple(sorted((entry_1.robot_id, entry_2.robot_id)))
+        for context in contexts:
+            counts[context][pairing] = counts[context].get(pairing, 0) + 1
+        plan.append({
+            'ladder': ladder,
+            'division': division,
+            'contexts': contexts,
+            'rounds': config.rounds_for(division),
+            'entry_1': entry_1,
+            'entry_2': entry_2,
+        })
+    return plan
+
+
+def schedule_battles(producer, config=None, limit=None, sync=True):
+    """Sync memberships, plan, persist pending records, emit
+    BattleCreated events. Returns a summary; a producer failure drops
+    that battle's pending record instead of leaving a phantom."""
+    config = config or LadderConfig.from_env()
+    if sync:
+        try_sync_memberships()
+    if limit is None:
+        limit = config.scheduler_batch_limit
+    limit = max(0, min(int(limit), 1000))
+    plan = plan_battles(config, limit)
+
+    scheduled = []
+    errors = 0
+    for item in plan:
+        entry_1, entry_2 = item['entry_1'], item['entry_2']
+        championship_id = uuid5(
+            NAMESPACE_URL, f"public-ladder:{item['ladder']}")
+        event = BattleEvent.battle_created(
+            championship_id=championship_id,
+            robot_1=UUID(entry_1.robot_id),
+            robot_2=UUID(entry_2.robot_id),
+            robot_1_url=entry_1.url,
+            robot_2_url=entry_2.url,
+            robot_1_name=entry_1.robot_name,
+            robot_2_name=entry_2.robot_name,
+            rounds=item['rounds'],
+            ladder_contexts=item['contexts'],
+            robot_1_version_id=entry_1.version_id,
+            robot_2_version_id=entry_2.version_id,
+        )
+        record = BattleResultRecord(
+            battle_id=str(event.battle_id),
+            championship_id=str(championship_id),
+            robot_1=entry_1.robot_id,
+            robot_2=entry_2.robot_id,
+            status='pending',
+            robot_1_name=entry_1.robot_name,
+            robot_2_name=entry_2.robot_name,
+            ladder_contexts=item['contexts'],
+            robot_1_version_id=entry_1.version_id,
+            robot_2_version_id=entry_2.version_id,
+            rounds=item['rounds'],
+            created_at=_utcnow(),
+        )
+        db.session.add(record)
+        db.session.commit()
+        try:
+            producer.send(event)
+        except Exception:
+            logger.exception('Failed to emit public ladder battle')
+            db.session.delete(record)
+            db.session.commit()
+            errors += 1
+            continue
+        scheduled.append({
+            'battle_id': str(event.battle_id),
+            'ladder': item['ladder'],
+            'division': item['division'],
+            'contexts': item['contexts'],
+            'rounds': item['rounds'],
+            'robot_1': entry_1.robot_id,
+            'robot_2': entry_2.robot_id,
+        })
+
+    state = _state()
+    state.last_schedule_at = _utcnow()
+    db.session.commit()
+    return {'scheduled': len(scheduled), 'errors': errors,
+            'battles': scheduled}
+
+
+# --- promotion / relegation --------------------------------------------
+
+def run_promotion(config=None, force=False, now=None, sync=True):
+    """Weekly cycle: top access robots swap with bottom main robots.
+
+    Vacancies in main (below cap) are filled without relegation.
+    Only access robots with at least one counted battle (APS known)
+    can promote. Admin-triggerable with force=True; otherwise runs
+    only when the configured interval has elapsed.
+    """
+    config = config or LadderConfig.from_env()
+    now = now or _utcnow()
+    if sync:
+        try_sync_memberships()
+    state = _state()
+    if not force:
+        if state.last_promotion_at is None:
+            # First automatic check starts the clock instead of
+            # promoting an untested field immediately.
+            state.last_promotion_at = now
+            db.session.commit()
+            return {'ran': False, 'reason': 'interval not elapsed',
+                    'changes': []}
+        due = state.last_promotion_at + timedelta(
+            days=config.promotion_interval_days)
+        if now < due:
+            return {'ran': False, 'reason': 'interval not elapsed',
+                    'changes': []}
+
+    changes = []
+    for ladder in LADDERS:
+        standings = ladder_standings(ladder)['divisions']
+        main_rows = standings[DIVISION_MAIN]
+        access_rows = [row for row in standings[DIVISION_ACCESS]
+                       if row['aps'] is not None]
+        vacancies = config.main_cap - len(main_rows)
+        if vacancies > 0:
+            promote = access_rows[:min(config.promotion_count, vacancies)]
+            relegate = []
+        elif vacancies < 0:
+            promote = []
+            relegate = main_rows[vacancies:]  # excess over a lowered cap
+        else:
+            swap = min(config.promotion_count, len(access_rows),
+                       len(main_rows))
+            promote = access_rows[:swap]
+            relegate = main_rows[len(main_rows) - swap:] if swap else []
+        for row in promote:
+            entry = db.session.get(
+                PublicLadderEntry, (ladder, row['robot_id']))
+            entry.division = DIVISION_MAIN
+            entry.updated_at = now
+            changes.append({'ladder': ladder, 'robot_id': row['robot_id'],
+                            'robot_name': row['robot_name'],
+                            'from': DIVISION_ACCESS, 'to': DIVISION_MAIN})
+        for row in relegate:
+            entry = db.session.get(
+                PublicLadderEntry, (ladder, row['robot_id']))
+            entry.division = DIVISION_ACCESS
+            entry.updated_at = now
+            changes.append({'ladder': ladder, 'robot_id': row['robot_id'],
+                            'robot_name': row['robot_name'],
+                            'from': DIVISION_MAIN, 'to': DIVISION_ACCESS})
+
+    state.last_promotion_at = now
+    db.session.commit()
+    return {'ran': True, 'changes': changes}
+
+
+# --- optional scheduler loop -------------------------------------------
+
+def init_scheduler_loop(app, producer):
+    """Start the periodic scheduler when configured (env interval > 0).
+
+    Off by default so tests/imports never spawn threads; compose sets
+    PUBLIC_LADDER_SCHEDULER_INTERVAL_SECONDS for the running stack.
+    Each tick: promotion if due, then top up missing/low pairings.
+    """
+    config = LadderConfig.from_env()
+    interval = config.scheduler_interval_seconds
+    if interval <= 0:
+        return None
+
+    def loop():
+        while True:
+            time.sleep(interval)
+            try:
+                with app.app_context():
+                    run_promotion(config=config)
+                    schedule_battles(producer, config=config)
+            except Exception:
+                logger.exception('Public ladder scheduler tick failed')
+
+    thread = threading.Thread(
+        target=loop, name='public-ladder-scheduler', daemon=True)
+    thread.start()
+    logger.info('Public ladder scheduler every %ss', interval)
+    return thread

@@ -314,3 +314,49 @@ export function startChampionship(token: string, championshipId: string) {
     { method: "POST", service: "championship", token },
   );
 }
+
+export type PublicLadderStanding = {
+  rank: number;
+  robot_id: string;
+  robot_name: string | null;
+  owner_id: string | null;
+  owner_username: string | null;
+  ai_built: boolean;
+  version_id: string | null;
+  version_label: string | null;
+  division: string;
+  aps: number | null;
+  pairings: number;
+  battles: number;
+  total_score: number;
+  provisional: boolean;
+};
+
+export type PublicLadder = {
+  ladder: string;
+  name: string;
+  divisions: {
+    main: PublicLadderStanding[];
+    access: PublicLadderStanding[];
+  };
+};
+
+export type PublicLadders = {
+  config: {
+    main_cap: number;
+    promotion_count: number;
+    promotion_interval_days: number;
+    access_rounds: number;
+    main_rounds: number;
+    battles_per_pairing: number;
+  };
+  last_promotion_at: string | null;
+  last_schedule_at: string | null;
+  ladders: PublicLadder[];
+};
+
+export function getPublicLadders() {
+  return request<PublicLadders>("/public-ladders/", {
+    service: "championship",
+  });
+}

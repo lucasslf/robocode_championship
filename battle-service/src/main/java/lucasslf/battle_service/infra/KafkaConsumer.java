@@ -44,7 +44,9 @@ public class KafkaConsumer {
                     (String) map.get("robot_1_url"),
                     (String) map.get("robot_2_url"),
                     (String) map.get("robot_1_name"),
-                    (String) map.get("robot_2_name")
+                    (String) map.get("robot_2_name"),
+                    map.get("rounds") instanceof Number
+                            ? ((Number) map.get("rounds")).intValue() : null
             );
             battleService.handle(battleCreatedEvent);
         }

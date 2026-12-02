@@ -32,6 +32,13 @@ class Robot(db.Model):
         'RobotVersion', back_populates='robot',
         order_by='RobotVersion.created_at')
 
+    def _owner_username(self):
+        if not self.owner_id:
+            return None
+        from robot_service.domain.account import User
+        owner = db.session.get(User, self.owner_id)
+        return owner.username if owner else None
+
     @property
     def active_version(self):
         for version in self.versions:
@@ -47,6 +54,7 @@ class Robot(db.Model):
             'file_name': self.file_name,
             'url': robot_file_url(self.file_name),
             'owner_id': str(self.owner_id) if self.owner_id else None,
+            'owner_username': self._owner_username(),
             'ai_built': bool(self.ai_built),
             'ladder_participation': bool(self.ladder_participation),
             'private_ladder_allowed': bool(self.private_ladder_allowed),

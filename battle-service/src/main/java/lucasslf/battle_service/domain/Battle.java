@@ -14,14 +14,22 @@ public class Battle {
     private final String robot2Url;
     private final String robot1Name;
     private final String robot2Name;
+    private final Integer rounds;
 
     public Battle(UUID id, UUID championshipId, UUID robot1, UUID robot2) {
-        this(id, championshipId, robot1, robot2, null, null, null, null);
+        this(id, championshipId, robot1, robot2, null, null, null, null, null);
     }
 
     public Battle(UUID id, UUID championshipId, UUID robot1, UUID robot2,
                   String robot1Url, String robot2Url,
                   String robot1Name, String robot2Name) {
+        this(id, championshipId, robot1, robot2,
+                robot1Url, robot2Url, robot1Name, robot2Name, null);
+    }
+
+    public Battle(UUID id, UUID championshipId, UUID robot1, UUID robot2,
+                  String robot1Url, String robot2Url,
+                  String robot1Name, String robot2Name, Integer rounds) {
         this.id = id;
         this.championshipId = championshipId;
         this.robot1 = robot1;
@@ -30,6 +38,7 @@ public class Battle {
         this.robot2Url = robot2Url;
         this.robot1Name = robot1Name;
         this.robot2Name = robot2Name;
+        this.rounds = rounds;
     }
 
     @Override
@@ -72,5 +81,9 @@ public class Battle {
 
     public String getRobot2Name() {
         return robot2Name;
+    }
+
+    public Integer getRounds() {
+        return rounds;
     }
 }

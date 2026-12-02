@@ -208,6 +208,30 @@ public final class BattleConfig {
         return bulletExplosionTurns;
     }
 
+    /** Copy with a different round count (per-battle rounds, app
+     * slice 6: access divisions run fewer rounds than main). */
+    public BattleConfig withRounds(int newRounds) {
+        Builder b = new Builder();
+        b.battlefieldWidth = battlefieldWidth;
+        b.battlefieldHeight = battlefieldHeight;
+        b.rounds = newRounds;
+        b.seed = seed;
+        b.maxTurnsPerRound = maxTurnsPerRound;
+        b.gunCoolingRate = gunCoolingRate;
+        b.inactivityTime = inactivityTime;
+        b.maxConsecutiveDraws = maxConsecutiveDraws;
+        b.sentryBorderSize = sentryBorderSize;
+        b.hideEnemyNames = hideEnemyNames;
+        b.maxTurnWaitMillis = maxTurnWaitMillis;
+        b.maxTurnWallMillis = maxTurnWallMillis;
+        b.initialEnergy = initialEnergy;
+        b.robotSize = robotSize;
+        b.initialGunHeat = initialGunHeat;
+        b.bulletWallMargin = bulletWallMargin;
+        b.bulletExplosionTurns = bulletExplosionTurns;
+        return b.build();
+    }
+
     /** A fresh RNG seeded from this config. Same seed = same battle. */
     public Random newRandom() {
         return new Random(seed);

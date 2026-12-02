@@ -72,6 +72,7 @@ class KafkaConsumerTest {
                 + ",\"robot_2_url\":\"http://robot-service:8080/_uploads/robots/B_2.0.jar\""
                 + ",\"robot_1_name\":\"A\""
                 + ",\"robot_2_name\":\"B\""
+                + ",\"rounds\":10"
                 + ",\"event\":\"BattleCreated\"}";
 
         consumer().listenToChampionshipEvents(json);
@@ -84,6 +85,7 @@ class KafkaConsumerTest {
         assertEquals("http://robot-service:8080/_uploads/robots/B_2.0.jar",
                 captor.getValue().getRobot2Url());
         assertEquals("A", captor.getValue().getRobot1Name());
+        assertEquals(10, captor.getValue().getRounds());
     }
 
     @Test

@@ -130,4 +130,20 @@ for _ in $(seq 1 300); do
   sleep 2
 done
 [ "$FINISHED" = "finished" ] || { echo "private ladder battle never finished"; exit 1; }
+echo "== public ladders: schedule and standings =="
+SCHEDULED=$($CURL "${AUTH[@]}" -X POST -H 'Content-Type: application/json' \
+  -d '{"limit":1}' "$CHAMP_URL/public-ladders/schedule" | json_field "['scheduled']")
+echo "scheduled public ladder battles: $SCHEDULED"
+[ "$SCHEDULED" = "1" ] || { echo "public ladder scheduler did not schedule"; exit 1; }
+# The access-division battle (10 rounds) must finish and land in the
+# human standings (dual-counted for mega, not run twice).
+BATTLES=0
+for _ in $(seq 1 300); do
+  BATTLES=$($CURL "$CHAMP_URL/public-ladders/human/standings" | python3 -c "import sys,json; d=json.load(sys.stdin); print(sum(r['battles'] for r in d['divisions']['access']))" 2>/dev/null || echo 0)
+  [ "$BATTLES" -ge 2 ] && break
+  sleep 2
+done
+[ "$BATTLES" -ge 2 ] || { echo "public ladder battle never reached standings"; exit 1; }
+echo "public ladder standings passed (access battles counted: $BATTLES)"
+
 echo "EXTENDED SMOKE TEST PASSED"

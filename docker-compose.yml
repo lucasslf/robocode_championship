@@ -91,6 +91,9 @@ services:
             # Private-ladder permission checks ask robot-service
             # directly (app slice 5).
             - ROBOT_SERVICE_URL=http://robot-service:8080
+            # Public ladders (slice 6): hourly scheduler tick tops up
+            # missing/low pairings; promotion cycle is weekly.
+            - PUBLIC_LADDER_SCHEDULER_INTERVAL_SECONDS=${PUBLIC_LADDER_SCHEDULER_INTERVAL_SECONDS:-3600}
             # Results projection store (SQLite on a volume).
             - CHAMPIONSHIP_DATABASE_URL=sqlite:////data/championship.db
         volumes:
