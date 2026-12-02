@@ -8,8 +8,10 @@ import java.io.IOException;
 import java.io.Serializable;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.Vector;
 import robocode.AdvancedRobot;
 import robocode.BattleEndedEvent;
@@ -35,6 +37,7 @@ import robocode.StatusEvent;
 import robocode.WinEvent;
 import robocode._RobotBase;
 import robocode.exception.DeathException;
+import robocode.exception.EventInterruptedException;
 import robocode.exception.WinException;
 import robocode.robotinterfaces.IBasicEvents;
 import robocode.robotinterfaces.IBasicEvents2;
@@ -150,30 +153,28 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
 
     /** Queued events, guarded by the engine lock. */
     private final List<Event> pendingEvents = new ArrayList<>();
-    /** Events dispatched on the most recent wake (for getAllEvents). */
-    private volatile List<Event> lastTurnEvents = List.of();
+    /**
+     * Events in the batch currently being dispatched that have not
+     * been dispatched yet, in dispatch order. This is what
+     * getAllEvents() lists (probe-proven 2026-12-02: on the old
+     * engine onStatus lists [CustomEvent, ScannedRobotEvent],
+     * onCustomEvent lists [ScannedRobotEvent], and onScannedRobot
+     * lists [] — the remaining queue, never the current or already
+     * dispatched events, and never the StatusEvent).
+     */
+    private volatile List<Event> dispatchQueue = List.of();
+    /** Priority of the handler currently running, or null outside one. */
+    private volatile Integer currentHandlerPriority;
+    /** Handler priorities marked interruptible via setInterruptible. */
+    private final Set<Integer> interruptiblePriorities = new HashSet<>();
+    /** Clock at which custom conditions were last tested. */
+    private long lastCustomTestClock = Long.MIN_VALUE;
 
     /**
-     * Gun heading (radians, absolute) to use for a fire() called
-     * while dispatching a ScannedRobotEvent, or null outside such a
-     * dispatch. It is the bearing to the scanned target's centre at
-     * scan time (this robot's body heading plus the event's relative
-     * bearing). The old engine fires a scan-triggered shot with the
-     * gun on the target — measured slice 6 (snapshot batch, 50,286
-     * bullets: aim error mean 0.02 deg, median 0.00) — because the
-     * handler runs while the radar is on the target. This engine
-     * dispatches events only after the turn, by which time the gun
-     * has swept ~5 deg past the target, so a fire() from the handler
-     * must use the scan-time heading or every scan-triggered shot
-     * flies ~5 deg off (hit rate 0.21 vs the old engine's 0.42).
-     * This applies to fire() ONLY (the blocking call, whose bullet
-     * the old engine creates immediately with the gun heading at
-     * call time). setFire() does NOT use it: the old engine creates
-     * a setFire() bullet after the turn's movement, so the gun has
-     * turned one turn toward the aim — a lead aimed in the handler
-     * is honored (see PendingFire). JuniorRobots do not get this:
-     * they poll the scanned event and fire later from run(),
-     * outside any dispatch.
+     * Aim-assist heading for a basic robot's fire() from a scan
+     * handler (see dispatchBatch): body heading plus scan bearing.
+     * Null for advanced robots — their fire() uses the gun heading
+     * at call time, lead included (probe-proven 2026-12-02).
      */
     private Double scanFireHeading;
 
@@ -226,7 +227,10 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
             debugProperties.clear();
             messageEvents.clear();
             pendingEvents.clear();
-            lastTurnEvents = List.of();
+            dispatchQueue = List.of();
+            currentHandlerPriority = null;
+            interruptiblePriorities.clear();
+            lastCustomTestClock = Long.MIN_VALUE;
         }
         robot.setPeer(this);
         robot.setOut(System.out);
@@ -338,6 +342,7 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
                 if (!engine.roundActive) {
                     throw new RoundEndedException();
                 }
+                checkInterruptLocked();
                 if (dispatchDepth == 0 && !pendingEvents.isEmpty()) {
                     // Events are already queued (the previous batch's
                     // handler advanced the turn with execute(),
@@ -378,6 +383,31 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
                 // Even an empty drain dispatches: checkCustomEvents
                 // (custom conditions are tested every wake).
                 dispatchEvents(toDispatch);
+            }
+        }
+    }
+
+    /**
+     * Interruptible-handler check (caller holds the lock). A handler
+     * that marked its priority interruptible and then blocks is
+     * unwound with EventInterruptedException when a pending event of
+     * equal or higher priority arrives (probe-proven 2026-12-02: a
+     * scan handler that setInterruptible(true) and blocks in
+     * turnGunRight(180) is interrupted by the next scan; with
+     * setInterruptible(false) it runs to completion and the scans
+     * generated meanwhile are dropped as stale). StatusEvents do
+     * not interrupt — they arrive every turn and the old engine
+     * still let the handler run until the next scan.
+     */
+    private void checkInterruptLocked() {
+        if (dispatchDepth == 0 || currentHandlerPriority == null
+                || !interruptiblePriorities.contains(currentHandlerPriority)) {
+            return;
+        }
+        for (Event event : pendingEvents) {
+            if (!(event instanceof StatusEvent)
+                    && event.getPriority() >= currentHandlerPriority) {
+                throw new EventInterruptedException(currentHandlerPriority);
             }
         }
     }
@@ -423,8 +453,6 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
         List<Event> events = new ArrayList<>(pendingEvents);
         pendingEvents.clear();
         events.sort(null); // Event.compareTo: time, then priority desc
-        // lastTurnEvents is finalized in dispatchBatch, after custom
-        // events are merged in (see there).
         return events;
     }
 
@@ -456,30 +484,60 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
             events.addAll(custom);
             events.sort(null); // Event.compareTo: time, then priority desc
         }
-        List<Event> listed = new ArrayList<>(events.size());
+        // Staleness: events older than the current clock minus 2 are
+        // dropped, except critical ones (spec section 14; probe:
+        // a non-interruptible scan handler blocking for 9 turns
+        // never receives the scans generated meanwhile — the next
+        // scan dispatched is fresh). Without this, a bot whose
+        // handler blocks (or whose thread is deadline-starved)
+        // acts on a batch of stale enemy states.
+        long clock = engine.turn;
+        List<Event> fresh = new ArrayList<>(events.size());
         for (Event event : events) {
-            if (!(event instanceof StatusEvent)) {
-                listed.add(event);
+            if (event.getTime() >= clock - 2 || isCritical(event)) {
+                fresh.add(event);
             }
         }
-        lastTurnEvents = List.copyOf(listed);
-        for (Event event : events) {
+        events = fresh;
+        // Lifecycle events (round-ended/win/death/battle-ended) do
+        // not stop the batch: on the old engine every handler in
+        // the batch runs, in priority order — RoundEnded, then Win,
+        // then RobotDeath (probe-proven 2026-12-02). Our control
+        // flow exceptions are deferred until the batch completes,
+        // so learning bots that save state in onWin/onDeath/
+        // onRoundEnded all get their call.
+        RuntimeException deferred = null;
+        for (int i = 0; i < events.size(); i++) {
+            Event event = events.get(i);
+            dispatchQueue = List.copyOf(events.subList(i + 1, events.size()));
+            currentHandlerPriority = event.getPriority();
+            try {
             if (event instanceof ScannedRobotEvent e) {
-                // The body heading has not changed since the scan
-                // (the scan runs after the turn's movement and the
-                // dispatch before the next turn's), so body heading
-                // plus the event's relative bearing is the absolute
-                // bearing to the target's centre at scan time. Read
-                // under the lock: the engine is waiting, not moving.
-                // This sets scanFireHeading for fire() calls made
-                // from this handler only (see the field doc);
-                // setFire() ignores it.
-                double bodyHeading;
-                synchronized (engine.lock) {
-                    bodyHeading = state.heading;
+                // Aim assist is basic-robots only (probe-proven
+                // 2026-12-02: an AdvancedRobot that aims +30 degrees
+                // off the direct bearing in its scan handler and
+                // calls fire(1) deals 0 damage to a stationary
+                // target on the old engine — its lead is honored —
+                // while forcing the scan bearing here dealt 5000.
+                // A basic Robot with gun and radar together gets
+                // the assist: the bullet flies along body heading
+                // plus the scan bearing. Advanced robots' bullets
+                // always follow the gun heading at call time.)
+                boolean basic = robot instanceof Robot
+                        && !(robot instanceof AdvancedRobot);
+                if (basic) {
+                    double bodyHeading;
+                    boolean gunRadarTogether;
+                    synchronized (engine.lock) {
+                        bodyHeading = state.heading;
+                        gunRadarTogether = Math.abs(BattleEngine.normalizeAngle(
+                                state.gunHeading - state.radarHeading)) < 1e-9;
+                    }
+                    if (gunRadarTogether) {
+                        scanFireHeading = BattleEngine.normalizeAngle(
+                                bodyHeading + e.getBearingRadians());
+                    }
                 }
-                scanFireHeading = BattleEngine.normalizeAngle(
-                        bodyHeading + e.getBearingRadians());
                 try {
                     dispatchEvent(robot, event);
                 } finally {
@@ -488,18 +546,48 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
             } else {
                 dispatchEvent(robot, event);
             }
+            } catch (EventInterruptedException ex) {
+                // An interruptible handler was unwound by a pending
+                // event; the batch continues and the interrupting
+                // event dispatches in the next batch.
+            } catch (DeathException | WinException | RoundEndedException ex) {
+                if (deferred == null) {
+                    deferred = ex;
+                }
+            }
         }
+        currentHandlerPriority = null;
+        dispatchQueue = List.of();
+        if (deferred != null) {
+            throw deferred;
+        }
+    }
+
+    /** Critical events are always delivered, however stale. */
+    private static boolean isCritical(Event event) {
+        return event instanceof BattleEndedEvent
+                || event instanceof RoundEndedEvent
+                || event instanceof DeathEvent
+                || event instanceof WinEvent
+                || event instanceof SkippedTurnEvent
+                || event instanceof CustomEvent;
     }
 
     /**
      * Test registered conditions (robot thread, at dispatch start)
      * and return a CustomEvent for each satisfied one, stamped with
-     * the current clock.
+     * the current clock. Conditions are tested at most once per
+     * clock value: our dispatch can run several batches in one turn
+     * (execute-in-handler, deadline starvation), and re-testing
+     * produced duplicate CustomEvents for the same turn (probe:
+     * gunCool dispatched 10x at t=30 here, once per turn on the
+     * old engine).
      */
     private List<CustomEvent> collectCustomEvents() {
-        if (customEvents.isEmpty()) {
+        if (customEvents.isEmpty() || engine.turn == lastCustomTestClock) {
             return List.of();
         }
+        lastCustomTestClock = engine.turn;
         List<CustomEvent> result = new ArrayList<>();
         for (Condition condition : List.copyOf(customEvents)) {
             boolean test;
@@ -595,7 +683,13 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
     @Override
     public double getEnergy() {
         synchronized (engine.lock) {
-            return state.energy;
+            // Net of queued shots (old engine: energy drops the
+            // moment setFireBullet is called — probe-proven).
+            double energy = state.energy;
+            for (RobotState.PendingFire pending : state.pendingFires) {
+                energy -= pending.power();
+            }
+            return energy;
         }
     }
 
@@ -644,7 +738,13 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
     @Override
     public double getGunHeat() {
         synchronized (engine.lock) {
-            return state.gunHeat;
+            // Gross of queued shots (old engine: heat jumps the
+            // moment setFireBullet is called — probe-proven).
+            double heat = state.gunHeat;
+            for (RobotState.PendingFire pending : state.pendingFires) {
+                heat = Math.max(heat, robocode.Rules.getGunHeat(pending.power()));
+            }
+            return heat;
         }
     }
 
@@ -821,22 +921,28 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
 
     @Override
     public Bullet fire(double power) {
-        // Blocking fire: the bullet flies along the gun heading at
-        // call time — for a fire from an onScannedRobot handler,
-        // the scan-time bearing to the target (the gun is on the
-        // target when the scan happens; by dispatch time it has
-        // swept ~5 degrees past). Slice 6: aim error 0.02 degrees.
+        // Blocking fire: queues the shot along the gun heading at
+        // call time (except a basic robot's scan-handler fire with
+        // gun and radar together, which gets the aim assist), then
+        // ticks a turn (probe-proven 2026-12-02: fire() advances
+        // the clock by one and the gun turn queued before it
+        // completes during that tick; ours returned immediately).
         double heading = scanFireHeading != null ? scanFireHeading : state.gunHeading;
-        return queueFire(power, heading);
+        Bullet bullet = queueFire(power, heading);
+        execute();
+        return bullet;
     }
 
     @Override
     public Bullet setFire(double power) {
-        // Non-blocking fire: the heading is resolved at creation
-        // time, after the next turn's gun rotation (see
-        // applyTurnLocked step 3) — a lead aimed in the scan
-        // handler is honored instead of discarded.
-        return queueFire(power, null);
+        // Non-blocking fire: the bullet flies along the gun
+        // heading at call time (probe-proven 2026-12-02:
+        // setTurnGunRight(20) then setFireBullet(1) produces a
+        // bullet heading equal to the pre-turn gun heading, not
+        // the heading after the gun turns). Resolving the heading
+        // after the next turn's rotation gave every shot up to
+        // 20 degrees of extra gun turn the old engine never gave.
+        return queueFire(power, state.gunHeading);
     }
 
     /**
@@ -850,28 +956,36 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
      * the bullet immediately.) Slice 4: the bullet starts at the
      * firing robot's centre and first moves on the turn after it is
      * created, matching the old engine's probe-measured timing.
-     * The snapshot's heading is the gun heading at call time. The
-     * real bullet's heading depends on which call queued it: fire()
-     * flies along the heading passed in here — the scan-time bearing
-     * to the target for a fire from an onScannedRobot handler, else
-     * the gun heading at call time; setFire() flies along the gun
-     * heading at creation time, after the next turn's rotation (null
-     * heading here — see applyTurnLocked step 3) — which is what
-     * lets a bot that aims with a lead in its scan handler and fires
-     * in the same handler hit with the lead.
+     * The bullet's heading is the heading passed in here: the gun
+     * heading at call time, or the scan-time bearing for a basic
+     * robot's scan-handler fire() with gun and radar together
+     * (aim assist). Probe-proven 2026-12-02 for both fire() and
+     * setFire(): a gun turn queued before the shot does not
+     * change the bullet's heading.
      *
-     * @param heading the gun heading at call time, for fire(); null
-     *                for setFire(), whose heading is resolved at
-     *                creation time
+     * @param heading the bullet heading, resolved at call time
      */
     private Bullet queueFire(double power, Double heading) {
-        if (power < robocode.Rules.MIN_BULLET_POWER || power > robocode.Rules.MAX_BULLET_POWER) {
+        // Old-engine semantics (probe-proven 2026-12-02): NaN is
+        // rejected (null); power is clamped to [0.1, 3] (3.5 -> 3.0,
+        // 0.05/-1 -> 0.1); firing while the gun is hot — including
+        // heat from a shot queued earlier this execution — returns
+        // null and queues nothing.
+        if (Double.isNaN(power)) {
             return null;
         }
+        double clamped = Math.max(robocode.Rules.MIN_BULLET_POWER,
+                Math.min(robocode.Rules.MAX_BULLET_POWER, power));
         synchronized (engine.lock) {
+            if (getGunHeat() > 0 || getEnergy() <= 0) {
+                return null;
+            }
+            clamped = Math.min(clamped, getEnergy());
             double snapshotHeading = heading != null ? heading : state.gunHeading;
-            state.pendingFires.add(new RobotState.PendingFire(power, heading));
-            return new Bullet(state.x, state.y, snapshotHeading, power, displayName, null, true, -1);
+            Bullet bullet = new Bullet(state.x, state.y, snapshotHeading, clamped,
+                    displayName, null, true, -1);
+            state.pendingFires.add(new RobotState.PendingFire(clamped, heading, bullet));
+            return bullet;
         }
     }
 
@@ -967,10 +1081,21 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
 
     @Override
     public void setInterruptible(boolean interruptible) {
-        // Slice 1: events dispatch at turn boundaries and never
-        // interrupt a blocking call, so the flag is stored but has
-        // no effect yet.
+        // Marks the current handler's priority interruptible (or
+        // not): a blocking call in such a handler is unwound with
+        // EventInterruptedException when an equal/higher-priority
+        // event is pending (probe-proven 2026-12-02).
         state.interruptible = interruptible;
+        Integer priority = currentHandlerPriority;
+        if (priority != null) {
+            synchronized (engine.lock) {
+                if (interruptible) {
+                    interruptiblePriorities.add(priority);
+                } else {
+                    interruptiblePriorities.remove(priority);
+                }
+            }
+        }
     }
 
     // ------------------------------------------------------------------
@@ -1017,9 +1142,16 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
 
     @Override
     public void rescan() {
+        // The scan call itself ticks a turn (probe-proven
+        // 2026-12-02: scan() advances the clock by one on the old
+        // engine, in run() and in a scan handler; ours only set
+        // the flag). It also marks the current handler's priority
+        // interruptible, so a fresh scan can restart the handler.
         synchronized (engine.lock) {
             state.rescanRequested = true;
         }
+        setInterruptible(true);
+        execute();
     }
 
     // ------------------------------------------------------------------
@@ -1087,7 +1219,24 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
 
     @Override
     public List<Event> getAllEvents() {
-        return new ArrayList<>(lastTurnEvents);
+        // The remaining event queue: events not yet dispatched,
+        // never the StatusEvent (probe-proven 2026-12-02).
+        List<Event> result = new ArrayList<>();
+        for (Event event : dispatchQueue) {
+            if (!(event instanceof StatusEvent)) {
+                result.add(event);
+            }
+        }
+        synchronized (engine.lock) {
+            List<Event> pending = new ArrayList<>(pendingEvents);
+            pending.sort(null);
+            for (Event event : pending) {
+                if (!(event instanceof StatusEvent)) {
+                    result.add(event);
+                }
+            }
+        }
+        return result;
     }
 
     @Override
@@ -1137,7 +1286,7 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
 
     private <T extends Event> List<T> filterEvents(Class<T> type) {
         List<T> result = new ArrayList<>();
-        for (Event event : lastTurnEvents) {
+        for (Event event : getAllEvents()) {
             if (type.isInstance(event)) {
                 result.add(type.cast(event));
             }
@@ -1172,7 +1321,10 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
             case "BulletHitBulletEvent" -> 55;
             case "BulletMissedEvent" -> 60;
             case "RobotDeathEvent" -> 70;
-            case "CustomEvent" -> 80;
+            // Registry default is 0 on the old engine (probe-proven
+            // 2026-12-02); a CustomEvent's own priority comes from
+            // its Condition (default 80).
+            case "CustomEvent" -> 0;
             case "MessageEvent" -> 75;
             case "StatusEvent" -> 99;
             case "WinEvent", "SkippedTurnEvent", "BattleEndedEvent" -> 100;
@@ -1227,7 +1379,19 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
 
     @Override
     public long getDataQuotaAvailable() {
-        return 200_000; // Robocode's default quota; not enforced in slice 1.
+        // 200000 minus bytes currently in the data directory (old
+        // engine: quota decreases as data files grow — probe-proven
+        // 2026-12-02).
+        long used = 0;
+        File[] files = getDataDirectory().listFiles();
+        if (files != null) {
+            for (File file : files) {
+                if (file.isFile()) {
+                    used += file.length();
+                }
+            }
+        }
+        return Math.max(0, 200_000 - used);
     }
 
     // ------------------------------------------------------------------

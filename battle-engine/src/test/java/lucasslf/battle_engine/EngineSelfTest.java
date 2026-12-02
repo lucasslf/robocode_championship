@@ -35,6 +35,7 @@ import lucasslf.battle_engine.test.GraphicsProbeRobot;
 import lucasslf.battle_engine.test.NameRecorderRobot;
 import lucasslf.battle_engine.test.StatusTimeRobot;
 import lucasslf.battle_engine.test.LeadProbeRobot;
+import lucasslf.battle_engine.test.LifecycleEventsRobot;
 import lucasslf.battle_engine.test.LifecycleProbeRobot;
 import lucasslf.battle_engine.test.MatesProbeRobot;
 import lucasslf.battle_engine.test.ReturnProbeRobot;
@@ -110,6 +111,7 @@ public final class EngineSelfTest {
         testGetAllEventsContents();
         testVersionedRobotNames();
         testConditionNames();
+        testLifecycleEventsAndFireSemantics();
         if (failures == 0) {
             System.out.println("EngineSelfTest: ALL CHECKS PASSED");
         } else {
@@ -181,7 +183,11 @@ public final class EngineSelfTest {
     /** Same config + seed + robots = byte-identical recording. */
     private static void testDeterminism() throws Exception {
         UUID battleId = UUID.fromString("22222222-2222-2222-2222-222222222222");
-        BattleConfig config = BattleConfig.builder().seed(7).rounds(3).maxTurnsPerRound(200).build();
+        // Generous CPU wait: the per-turn deadline is wall-clock
+        // (old engine's CPU slice is too), so determinism is only
+        // claimed when no robot is deadline-bound.
+        BattleConfig config = BattleConfig.builder().seed(7).rounds(3).maxTurnsPerRound(200)
+                .maxTurnWaitMillis(1000).build();
         String first = runToString(battleId, config, "MoverA", "MoverB");
         String second = runToString(battleId, config, "MoverA", "MoverB");
         check("determinism: identical recordings for same config+seed", first.equals(second));
@@ -331,7 +337,10 @@ public final class EngineSelfTest {
      */
     private static void testInactivityDrain() throws Exception {
         UUID battleId = UUID.fromString("12121212-1212-1212-1212-121212121212");
-        BattleConfig config = BattleConfig.builder().seed(21).rounds(1).build();
+        // Generous wait: determinism is only claimed when no robot
+        // is deadline-bound (see testDeterminism).
+        BattleConfig config = BattleConfig.builder().seed(21).rounds(1)
+                .maxTurnWaitMillis(1000).build();
         String recording = runSpecsToString(battleId, config,
                 RobotSpec.fromInstance("Mover", new MoverRobot()),
                 RobotSpec.fromInstance("Still", new NoOpRobot()));
@@ -886,7 +895,8 @@ public final class EngineSelfTest {
     private static void testSlowSweepScans() throws Exception {
         UUID battleId = UUID.fromString("66666666-6666-6666-6666-666666666666");
         BattleConfig config = BattleConfig.builder().seed(5).rounds(1)
-                .battlefieldWidth(300).battlefieldHeight(300).build();
+                .battlefieldWidth(300).battlefieldHeight(300)
+                .maxTurnWaitMillis(1000).build();
         ScanLoggerRobot sweeper = new ScanLoggerRobot(true);
         String recording = runSpecsToString(battleId, config,
                 RobotSpec.fromInstance("Sweeper", sweeper),
@@ -910,7 +920,8 @@ public final class EngineSelfTest {
         // sweep scans just as well.
         UUID ccwId = UUID.fromString("77777777-7777-7777-7777-777777777777");
         BattleConfig ccwConfig = BattleConfig.builder().seed(6).rounds(1)
-                .battlefieldWidth(300).battlefieldHeight(300).build();
+                .battlefieldWidth(300).battlefieldHeight(300)
+                .maxTurnWaitMillis(1000).build();
         String ccwRecording = runSpecsToString(ccwId, ccwConfig,
                 RobotSpec.fromInstance("Sweeper", new ScanLoggerRobot(false)),
                 RobotSpec.fromInstance("Target", new NoOpRobot()));
@@ -932,9 +943,12 @@ public final class EngineSelfTest {
     }
 
     /**
-     * Slice 3: rescan() with a frozen radar fires on (nearly) every
-     * turn the target is in the beam, and every such scan really has
-     * the radar heading inside the target's angular span.
+     * Slice 3: rescan() with a frozen radar fires on about every
+     * other turn the target is in the beam — the scan call itself
+     * ticks a turn, so RescanRobot's scan()+execute() loop ticks
+     * twice per iteration (probe-proven 2026-12-02) — and every
+     * such scan really has the radar heading inside the target's
+     * angular span.
      */
     private static void testRescanFrozenRadar() throws Exception {
         UUID battleId = UUID.fromString("99999999-9999-9999-9999-999999999999");
@@ -947,8 +961,9 @@ public final class EngineSelfTest {
         long firstScan = turns.get(0);
         long lastTurn = lastTurnInRecording(recording);
         long afterFreeze = turns.stream().filter(t -> t > firstScan).count();
-        check("rescan: scans on at least 95% of the turns after the freeze",
-                afterFreeze >= 0.95 * (lastTurn - firstScan));
+        check("rescan: scans on about every other turn after the freeze",
+                afterFreeze >= 0.35 * (lastTurn - firstScan)
+                        && afterFreeze <= 0.65 * (lastTurn - firstScan));
         boolean allInBeam = true;
         for (long t : turns) {
             if (t <= firstScan) {
@@ -1003,10 +1018,9 @@ public final class EngineSelfTest {
 
     /**
      * Slice 4: a bullet starts at the firing robot's centre and
-     * first moves on the turn after creation (lag 1), travelling
-     * 17 px/turn for power 1 (speed 20 - 3*power). Probed against
-     * the old engine: the bullet-bullet position data pins muzzle 0
-     * and lag 1 to 0.01 px.
+     * moves in the same turn it is created (command load precedes
+     * the bullet update), travelling 17 px/turn for power 1
+     * (speed 20 - 3*power).
      */
     private static void testBulletFlight() throws Exception {
         UUID battleId = UUID.fromString("cccccccc-cccc-cccc-cccc-cccccccccccc");
@@ -1027,9 +1041,9 @@ public final class EngineSelfTest {
         check("bullet flight: exactly one bullet in flight right after the first shot",
                 atT.size() == 1 && atT1.size() == 1 && atT2.size() == 1);
         BulletState b = atT.get(0);
-        check("bullet flight: bullet starts at the firing robot's centre (muzzle 0)",
-                Math.abs(b.x() - shotPos[0]) < 0.01 && Math.abs(b.y() - shotPos[1]) < 0.01);
-        check("bullet flight: power-1 bullet moves 17 px/turn from the turn after creation",
+        check("bullet flight: bullet starts at the firing robot's centre (muzzle 0) and moves the same turn",
+                Math.abs(Math.hypot(b.x() - shotPos[0], b.y() - shotPos[1]) - 17.0) < 0.01);
+        check("bullet flight: power-1 bullet moves 17 px/turn",
                 Math.abs(distance(b, atT1.get(0)) - 17.0) < 0.01
                         && Math.abs(distance(b, atT2.get(0)) - 34.0) < 0.01);
         double headingRad = Math.toRadians(b.heading());
@@ -1078,7 +1092,7 @@ public final class EngineSelfTest {
         check("energy: hit bonuses push the shooter above 100 (no cap)",
                 maxEnergy(recording, "Aimer") > 100.0);
         check("energy: the target actually took damage",
-                turnState(recording, "Target", 500).energy() < 100.0);
+                turnState(recording, "Target", lastTurnInRecording(recording)).energy() < 100.0);
     }
 
     /**
@@ -1364,7 +1378,10 @@ public final class EngineSelfTest {
      */
     private static void testEventTimeEqualsHandlerClock() throws Exception {
         UUID battleId = UUID.fromString("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
-        BattleConfig config = BattleConfig.builder().seed(5).rounds(1).build();
+        // Generous wait: deadline-starved dispatch would make
+        // handlers observe a later clock than the event time.
+        BattleConfig config = BattleConfig.builder().seed(5).rounds(1)
+                .maxTurnWaitMillis(1000).build();
         ClockCheckRobot clock = new ClockCheckRobot();
         String recording = runSpecsToString(battleId, config,
                 RobotSpec.fromInstance("Clock", clock),
@@ -1662,6 +1679,10 @@ public final class EngineSelfTest {
         check("all-events: scan and custom listed together", robot.sawScanAndCustom);
         check("all-events: scan (priority 90) listed before custom (80)",
                 robot.scanBeforeCustom);
+        check("all-events: dispatched event no longer listed (remaining queue)",
+                !robot.sawSelfInAllEvents);
+        check("all-events: custom condition tested once per turn (no duplicates)",
+                !robot.sawDuplicateCustomTime);
     }
 
     /**
@@ -2108,6 +2129,34 @@ public final class EngineSelfTest {
             i = recording.indexOf("\"type\":\"turn\"", i + 1);
         }
         return max;
+    }
+
+    /** Lifecycle order + fire clamp/heat/bullet-object semantics. */
+    private static void testLifecycleEventsAndFireSemantics() throws Exception {
+        UUID battleId = UUID.fromString("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbc1");
+        BattleConfig config = BattleConfig.builder().seed(11).rounds(2).build();
+        LifecycleEventsRobot.events.clear();
+        LifecycleEventsRobot.clampedPower = -1;
+        runSpecsToString(battleId, config,
+                RobotSpec.fromInstance("Lifecycle", new LifecycleEventsRobot()),
+                RobotSpec.fromInstance("Target", new NoOpRobot()));
+        List<String> events = LifecycleEventsRobot.events;
+        check("lifecycle-events: roundEnded delivered every round",
+                events.stream().filter("roundEnded"::equals).count() == 2);
+        check("lifecycle-events: battleEnded delivered once",
+                events.stream().filter("battleEnded"::equals).count() == 1);
+        int battleEndedAt = events.indexOf("battleEnded");
+        check("lifecycle-events: battleEnded after final roundEnded",
+                battleEndedAt > events.lastIndexOf("roundEnded") - 1
+                        && events.get(battleEndedAt - 1).equals("win")
+                        || events.get(battleEndedAt - 1).equals("roundEnded"));
+        check("fire: power clamped to 3.0", LifecycleEventsRobot.clampedPower == 3.0);
+        check("fire: energy drops immediately", LifecycleEventsRobot.energyAfterFire == 97.0);
+        check("fire: heat rises immediately", Math.abs(LifecycleEventsRobot.heatAfterFire - 1.6) < 1e-9);
+        check("fire: second shot while hot returns null", LifecycleEventsRobot.secondFireNull);
+        check("fire: returned bullet object ends inactive",
+                LifecycleEventsRobot.trackedBullet != null
+                        && !LifecycleEventsRobot.trackedBullet.isActive());
     }
 
     private static void check(String name, boolean ok) {

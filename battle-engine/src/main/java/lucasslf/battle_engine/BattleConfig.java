@@ -221,7 +221,11 @@ public final class BattleConfig {
         private int maxConsecutiveDraws = 10;
         private int sentryBorderSize = 100;
         private boolean hideEnemyNames = false;
-        private int maxTurnWaitMillis = 1000;
+        // Old engine per-turn CPU slice measured ~5.4 ms on this
+        // machine (CpuProbe, 2026-12-02); 1000 ms granted heavy
+        // bots ~185x the compute and distorted the mirror ladder
+        // (Anastasia). Wall-clock deadline shared by both robots.
+        private int maxTurnWaitMillis = 6;
         private double initialEnergy = 100.0;
         private double robotSize = 36.0;
         private double initialGunHeat = 3.0;

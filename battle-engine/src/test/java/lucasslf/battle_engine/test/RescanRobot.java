@@ -6,9 +6,9 @@ import robocode.ScannedRobotEvent;
 /**
  * Slice-3 rescan check: sweeps the radar 1 degree per turn until the
  * first scan, then freezes the radar and calls scan() every turn.
- * The old engine fires a scan on about every other in-beam turn in
- * this situation; this engine fires on every in-beam turn (see the
- * scan-rule note in BattleEngine.doRadarScans).
+ * The scan call itself ticks a turn, so scan()+execute() ticks
+ * twice per iteration and scans land on about every other in-beam
+ * turn — the old engine's behaviour (probe-proven 2026-12-02).
  */
 public class RescanRobot extends AdvancedRobot {
 

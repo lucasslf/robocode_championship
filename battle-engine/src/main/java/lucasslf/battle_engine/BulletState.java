@@ -15,6 +15,8 @@ final class BulletState {
     /** Heading in radians, 0 = north, clockwise. */
     double heading;
     boolean active = true;
+    /** Robot-visible bullet object returned at fire time, kept current. */
+    robocode.Bullet robotBullet;
     /** Turn the bullet was created on; it first moves the next turn (slice 4). */
     final long createdTurn;
 
@@ -49,6 +51,12 @@ final class BulletState {
         this.createdTurn = createdTurn;
         this.prevX = x;
         this.prevY = y;
+    }
+
+    void syncRobotBullet(String victim) {
+        if (robotBullet != null) {
+            robotBullet.update(x, y, heading, victim, active);
+        }
     }
 
     /** A snapshot in the public API shape, for events. */

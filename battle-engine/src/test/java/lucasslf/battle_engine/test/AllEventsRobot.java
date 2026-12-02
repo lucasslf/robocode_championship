@@ -26,6 +26,9 @@ public class AllEventsRobot extends AdvancedRobot {
     public boolean sawCustom;
     public boolean sawScanAndCustom;
     public boolean scanBeforeCustom = true;
+    public boolean sawSelfInAllEvents;
+    public boolean sawDuplicateCustomTime;
+    private final java.util.Set<Long> customTimes = new java.util.HashSet<>();
     private boolean setupDone;
 
     @Override
@@ -69,5 +72,28 @@ public class AllEventsRobot extends AdvancedRobot {
         setInterruptible(false);
         execute();
         setTurnRadarRight(360);
+    }
+
+    @Override
+    public void onScannedRobot(ScannedRobotEvent e) {
+        // getAllEvents is the remaining queue: the event being
+        // dispatched is no longer listed (probe-proven 2026-12-02).
+        for (Event event : getAllEvents()) {
+            if (event == e) {
+                sawSelfInAllEvents = true;
+            }
+        }
+    }
+
+    @Override
+    public void onCustomEvent(CustomEvent e) {
+        for (Event event : getAllEvents()) {
+            if (event == e) {
+                sawSelfInAllEvents = true;
+            }
+        }
+        if (!customTimes.add(e.getTime())) {
+            sawDuplicateCustomTime = true;
+        }
     }
 }
