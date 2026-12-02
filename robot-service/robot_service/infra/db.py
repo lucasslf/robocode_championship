@@ -13,8 +13,7 @@ def init_db(app):
     # compose database so `docker compose up` works out of the box.
     app.config['SQLALCHEMY_DATABASE_URI'] = os.environ.get(
         'DATABASE_URL',
-        'mysql+pymysql://robot-service:robotsarecool'
-        '@robot-service-db:3306/robot-service')
+        'mysql+pymysql://robot-service:robotsarecool@robot-service-db:3306/robot-service')
     db.init_app(app)
 
 

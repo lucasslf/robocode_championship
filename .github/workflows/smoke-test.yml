@@ -179,10 +179,10 @@ jobs:
 
       - name: Create .env for compose
         run: |
-          # robot-service hardcodes its DB credentials in
-          # robot-service/robot_service/infra/db.py, so the compose .env must
-          # match them until that is moved to environment variables. Read the
-          # password out of db.py instead of duplicating it here.
+          # robot-service reads DATABASE_URL in production; locally it
+          # falls back to dev credentials in infra/db.py, so the compose
+          # .env must match them. Read the password out of db.py instead
+          # of duplicating it here.
           DB_PASSWORD=$(python3 -c "import re; print(re.search(r'mysql\+pymysql://[^:]+:([^@]+)@', open('robot-service/robot_service/infra/db.py').read()).group(1))")
           printf 'MYSQL_ROOT_PASSWORD=%s\nMYSQL_DATABASE=robot-service\nMYSQL_USER=robot-service\nMYSQL_PASSWORD=%s\n' "$DB_PASSWORD" "$DB_PASSWORD" > .env
           # Robot uploads require auth (slice 2): seed a smoke admin.
