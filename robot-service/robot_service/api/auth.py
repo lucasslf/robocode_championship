@@ -19,7 +19,10 @@ def _json_body():
 
 @bp.errorhandler(AuthError)
 def handle_auth_error(error):
-    return jsonify(error=error.message), error.status
+    response = jsonify(error=error.message)
+    if error.retry_after:
+        response.headers['Retry-After'] = str(error.retry_after)
+    return response, error.status
 
 
 @bp.route('/register', methods=['POST'])

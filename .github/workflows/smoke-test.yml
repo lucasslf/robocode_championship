@@ -190,6 +190,33 @@ jobs:
           printf 'ADMIN_USERNAME=smoke-admin\n' >> .env
           printf 'ADMIN_PASSWORD=smoke-admin-password\n' >> .env
 
+
+      - name: Validate production compose override
+        # Slice 9: prod override must parse, require its secrets, and
+        # publish only Caddy's 80/443 (web/backends stay internal).
+        env:
+          DOMAIN: robocode.example.com
+          MYSQL_DATABASE: robot-service
+          MYSQL_USER: robot-service
+          MYSQL_PASSWORD: <redacted>
+        run: |
+          docker compose -f docker-compose.yml \
+            -f docker-compose.prod.yml config --format json \
+            > /tmp/prod-compose.json
+          python3 - <<'PYEOF'
+          import json
+          services = json.load(open('/tmp/prod-compose.json'))['services']
+          published = {
+              name: sorted(p['published'] for p in svc.get('ports', []))
+              for name, svc in services.items() if svc.get('ports')}
+          assert published == {'caddy': ['443', '80']}, published
+          for name, svc in services.items():
+              for volume in svc.get('volumes', []):
+                  assert volume['type'] == 'volume' or \
+                      volume['read_only'], (name, volume)
+          print('prod compose ok:', published)
+          PYEOF
+
       - name: Start the stack
         run: docker compose up -d --build
 

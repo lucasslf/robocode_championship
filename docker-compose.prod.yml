@@ -1,0 +1,127 @@
+# Production override (app slice 9). Always use together with the
+# base file:
+#
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml \
+#       up -d --build
+#
+# Differences from local dev: only Caddy publishes ports (80/443,
+# automatic HTTPS for $DOMAIN); web and every backend/data service
+# stay on the internal compose network. No source bind mounts, named
+# volumes for all state, restart unless-stopped, rotated logs, and
+# secrets required from .env (compose fails fast when one is missing
+# instead of starting with a dev default).
+#
+# Required in .env: DOMAIN, AUTH_SECRET_KEY (32+ chars),
+# MYSQL_ROOT_PASSWORD, MYSQL_DATABASE, MYSQL_USER, MYSQL_PASSWORD.
+# Optional: ADMIN_USERNAME/ADMIN_PASSWORD (first-admin seed; remove
+# the password after seeding), rate-limit and recording-retention
+# knobs (see README "Hardening").
+#
+# The !override tags need Docker Compose v2.24+; they replace (not
+# merge) the base file's published ports and dev bind mounts.
+
+x-logging: &default-logging
+    driver: json-file
+    options:
+        max-size: "10m"
+        max-file: "3"
+
+services:
+    caddy:
+        image: caddy:2-alpine
+        container_name: caddy
+        restart: unless-stopped
+        logging: *default-logging
+        environment:
+            - DOMAIN=${DOMAIN:?set DOMAIN in .env}
+        ports:
+            - "80:80"
+            - "443:443"
+        volumes:
+            - ./Caddyfile:/etc/caddy/Caddyfile:ro
+            - caddy-data:/data
+            - caddy-config:/config
+        depends_on:
+            - web
+
+    web:
+        restart: unless-stopped
+        logging: *default-logging
+        environment:
+            - SESSION_COOKIE_SECURE=true
+        # Behind Caddy only; not published directly.
+        ports: !override []
+
+    robot-service:
+        restart: unless-stopped
+        logging: *default-logging
+        environment:
+            - AUTH_SECRET_KEY=${AUTH_SECRET_KEY:?set AUTH_SECRET_KEY in .env}
+            - DATABASE_URL=mysql+pymysql://${MYSQL_USER:?set MYSQL_USER in .env}:${MYSQL_PASSWORD:?set MYSQL_PASSWORD in .env}@robot-service-db:3306/${MYSQL_DATABASE:?set MYSQL_DATABASE in .env}
+            # Web forwards the browser IP; this service is internal
+            # only, so the header cannot be spoofed by clients.
+            - TRUST_PROXY_HEADERS=true
+            - LOGIN_RATE_LIMIT_PER_MINUTE=${LOGIN_RATE_LIMIT_PER_MINUTE:-20}
+            - REGISTER_RATE_LIMIT_PER_HOUR=${REGISTER_RATE_LIMIT_PER_HOUR:-20}
+            - API_KEY_RATE_LIMIT_PER_MINUTE=${API_KEY_RATE_LIMIT_PER_MINUTE:-600}
+        ports: !override []
+        volumes: !override
+            # Uploaded robot jars must survive container recreation.
+            - robot-files:/var/files
+
+    championship-service:
+        restart: unless-stopped
+        logging: *default-logging
+        environment:
+            - AUTH_SECRET_KEY=${AUTH_SECRET_KEY:?set AUTH_SECRET_KEY in .env}
+        ports: !override []
+        volumes: !override
+            - championship-data:/data
+
+    battle-service:
+        restart: unless-stopped
+        logging: *default-logging
+        environment:
+            - RECORDING_RETENTION_KEEP_DAYS=${RECORDING_RETENTION_KEEP_DAYS:-30}
+            - RECORDING_RETENTION_MAX_RECORDINGS=${RECORDING_RETENTION_MAX_RECORDINGS:-500}
+        ports: !override []
+        volumes: !override
+            # Downloaded robot jar cache.
+            - battle-robots:/robots
+
+    database:
+        restart: unless-stopped
+        logging: *default-logging
+        environment:
+            - MYSQL_ROOT_PASSWORD=${MYSQL_ROOT_PASSWORD:?set MYSQL_ROOT_PASSWORD in .env}
+            - MYSQL_DATABASE=${MYSQL_DATABASE:?set MYSQL_DATABASE in .env}
+            - MYSQL_USER=${MYSQL_USER:?set MYSQL_USER in .env}
+            - MYSQL_PASSWORD=${MYSQL_PASSWORD:?set MYSQL_PASSWORD in .env}
+        ports: !override []
+        volumes: !override
+            # Schema init scripts (fresh volumes only) + named data.
+            - ./robot-service/db/entrypoint:/docker-entrypoint-initdb.d:ro
+            - mysql-data:/var/lib/mysql
+
+    battle-service-mongo:
+        restart: unless-stopped
+        logging: *default-logging
+        ports: !override []
+        volumes: !override
+            - mongo-data:/data/db
+
+    kafka:
+        restart: unless-stopped
+        logging: *default-logging
+        ports: !override []
+        volumes:
+            - kafka-data:/var/lib/kafka/data
+
+volumes:
+    caddy-data:
+    caddy-config:
+    robot-files:
+    battle-robots:
+    mysql-data:
+    mongo-data:
+    kafka-data:

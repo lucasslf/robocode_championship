@@ -1,3 +1,4 @@
+import os
 import uuid
 
 from flask_sqlalchemy import SQLAlchemy
@@ -7,7 +8,13 @@ db = SQLAlchemy()
 
 
 def init_db(app):
-    app.config['SQLALCHEMY_DATABASE_URI'] = 'mysql+pymysql://robot-service:robotsarecool@robot-service-db:3306/robot-service'
+    # Production sets DATABASE_URL from .env secrets (see
+    # docker-compose.prod.yml); the fallback matches the local-dev
+    # compose database so `docker compose up` works out of the box.
+    app.config['SQLALCHEMY_DATABASE_URI'] = os.environ.get(
+        'DATABASE_URL',
+        'mysql+pymysql://robot-service:robotsarecool'
+        '@robot-service-db:3306/robot-service')
     db.init_app(app)
 
 

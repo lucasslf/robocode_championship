@@ -1,5 +1,6 @@
 // Server-side only: imported exclusively by Server Components and
 // Server Actions. The browser never calls backend services directly.
+import { headers } from "next/headers";
 export type User = {
   id: string;
   username: string;
@@ -70,13 +71,26 @@ type RequestOptions = {
 };
 
 async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
-  const headers = new Headers();
+  const requestHeaders = new Headers();
   if (options.token) {
-    headers.set("Authorization", `Bearer ${options.token}`);
+    requestHeaders.set("Authorization", `Bearer ${options.token}`);
+  }
+  // Forward the browser's address (set by Caddy in production) so
+  // backend rate limits bucket by client, not by this web server.
+  // robot-service only trusts it when TRUST_PROXY_HEADERS=true.
+  try {
+    const incoming = await headers();
+    const forwardedFor =
+      incoming.get("x-forwarded-for") ?? incoming.get("x-real-ip");
+    if (forwardedFor) {
+      requestHeaders.set("X-Forwarded-For", forwardedFor);
+    }
+  } catch {
+    // Outside a request scope (build/prerender): nothing to forward.
   }
   let body: BodyInit | undefined;
   if (options.json !== undefined) {
-    headers.set("Content-Type", "application/json");
+    requestHeaders.set("Content-Type", "application/json");
     body = JSON.stringify(options.json);
   } else if (options.formData) {
     // Let fetch set the multipart boundary itself.
@@ -91,7 +105,7 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
   try {
     response = await fetch(`${baseUrl}${path}`, {
       method: options.method ?? "GET",
-      headers,
+      headers: requestHeaders,
       body,
       cache: "no-store",
     });
