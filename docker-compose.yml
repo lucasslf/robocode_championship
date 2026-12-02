@@ -61,6 +61,12 @@ services:
             context: ./robot-service/
             dockerfile: Dockerfile
         container_name: robot-service
+        environment:
+            # Accounts/auth (app slice 1). Set AUTH_SECRET_KEY (32+ chars)
+            # in .env for real use; ADMIN_* seed the first admin once.
+            - AUTH_SECRET_KEY=${AUTH_SECRET_KEY:-}
+            - ADMIN_USERNAME=${ADMIN_USERNAME:-}
+            - ADMIN_PASSWORD=${ADMIN_PASSWORD:-}
         volumes:
             # update changes on container
             - ./robot-service/:/code

@@ -11,9 +11,11 @@ this system. Existing Java robot jars keep working unchanged.
 
 ## Current status
 
-Backend only. There is no frontend, no user accounts, and no auth yet —
-the services expose APIs and Kafka events, and championships are driven
-through those APIs (see the smoke tests for the full flow).
+Backend only. There is no frontend yet. Accounts and auth exist in
+robot-service (invite-only registration, JWT login, API keys), but the
+existing robot/championship APIs do not enforce auth yet — that lands
+with robot ownership. Championships are still driven through the APIs
+(see the smoke tests for the full flow).
 
 What works today:
 
@@ -30,7 +32,7 @@ What works today:
   and residual differences remain. Competitive parity is a goal, not a
   claim yet. See `battle-engine/README.md` for the fidelity log.
 
-Not yet: frontend/app, accounts and ownership, public or private
+Not yet: frontend/app, robot ownership, public or private
 ladders, a recording visualizer, and runtime sandboxing (see
 "Security posture" below).
 
@@ -133,6 +135,27 @@ Robot-service listens on port 8080 and championship-service on 8081.
 The smoke test needs the smoke robot jars built first; see
 `smoke-test/README.md` for the exact steps, including the `.env`
 credentials the database expects.
+
+### Accounts and auth
+
+Accounts live in robot-service. Registration is invite-only; roles are
+`admin` and `player`. Login returns a stateless HS256 JWT
+(`Authorization: Bearer <token>`, 24h by default); programmatic access
+uses per-user API keys (`X-Api-Key: <key>`), stored hashed and shown
+once at creation. Endpoints: `POST /auth/register`, `POST /auth/login`,
+`GET /auth/me`, `POST /auth/invites` (admin), and
+`POST|GET|DELETE /auth/api-keys`.
+
+Configuration via environment (compose passes these through from
+`.env`):
+
+- `AUTH_SECRET_KEY` — JWT signing secret, at least 32 characters.
+  Required for login/token validation; keep it out of git.
+- `ADMIN_USERNAME` / `ADMIN_PASSWORD` — seed the first admin at
+  startup if that username does not exist yet. The admin then creates
+  invite codes for everyone else. Remove `ADMIN_PASSWORD` from the
+  environment after seeding.
+- `AUTH_TOKEN_TTL_HOURS` — optional token lifetime (default 24).
 
 ## Testing and CI
 

@@ -1,0 +1,93 @@
+import logging
+
+from flask import Blueprint, g, jsonify, request
+
+from robot_service.service import auth as auth_service
+from robot_service.service.auth import AuthError
+
+bp = Blueprint('auth', __name__, url_prefix='/auth')
+
+logger = logging.getLogger(__name__)
+
+
+def _json_body():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        raise AuthError('JSON body required')
+    return data
+
+
+@bp.errorhandler(AuthError)
+def handle_auth_error(error):
+    return jsonify(error=error.message), error.status
+
+
+@bp.route('/register', methods=['POST'])
+def register():
+    data = _json_body()
+    user = auth_service.register(
+        data.get('username'),
+        data.get('password'),
+        data.get('invite_code'),
+    )
+    return jsonify(user=user.serialize(),
+                   token=auth_service.token_for(user)), 201
+
+
+@bp.route('/login', methods=['POST'])
+def login():
+    data = _json_body()
+    user, token = auth_service.login(
+        data.get('username'), data.get('password'))
+    return jsonify(user=user.serialize(), token=token)
+
+
+@bp.route('/me', methods=['GET'])
+@auth_service.require_auth()
+def me():
+    return jsonify(user=g.current_user.serialize(),
+                   auth_method=g.auth_method)
+
+
+@bp.route('/invites', methods=['POST'])
+@auth_service.require_admin
+def create_invite():
+    data = request.get_json(silent=True) or {}
+    expires_in_days = data.get('expires_in_days')
+    if expires_in_days is not None and (
+            not isinstance(expires_in_days, int) or expires_in_days <= 0):
+        raise AuthError('expires_in_days must be a positive integer')
+    invite, code = auth_service.create_invite(
+        g.current_user, expires_in_days=expires_in_days)
+    # The plaintext code is returned only here; only its hash is stored.
+    return jsonify(
+        invite_code=code,
+        expires_at=(
+            invite.expires_at.isoformat() if invite.expires_at else None),
+    ), 201
+
+
+@bp.route('/api-keys', methods=['POST'])
+@auth_service.require_auth(jwt_only=True)
+def create_api_key():
+    data = _json_body()
+    api_key, plaintext = auth_service.create_api_key(
+        g.current_user, data.get('name'))
+    # The plaintext key is returned only here; only its hash is stored.
+    body = api_key.serialize()
+    body['api_key'] = plaintext
+    return jsonify(body), 201
+
+
+@bp.route('/api-keys', methods=['GET'])
+@auth_service.require_auth(jwt_only=True)
+def list_api_keys():
+    keys = auth_service.list_api_keys(g.current_user)
+    return jsonify(api_keys=[key.serialize() for key in keys])
+
+
+@bp.route('/api-keys/<api_key_id>', methods=['DELETE'])
+@auth_service.require_auth(jwt_only=True)
+def revoke_api_key(api_key_id):
+    auth_service.revoke_api_key(g.current_user, api_key_id)
+    return '', 204

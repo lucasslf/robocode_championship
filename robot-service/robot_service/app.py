@@ -20,4 +20,24 @@ init_db(app)
 with app.app_context():
     from robot_service.infra.web import init_web
     init_web(app)
+    # Create any missing tables (accounts tables on existing databases;
+    # fresh databases also get them from db/entrypoint/schema.sql).
+    # create_all never alters existing tables. Compose starts services
+    # without waiting for MySQL readiness, so retry instead of
+    # crash-looping until the database accepts connections.
+    import time
+
+    from robot_service.infra.db import db
+    from robot_service.service.auth import seed_admin_from_env
+    for attempt in range(30):
+        try:
+            db.create_all()
+            seed_admin_from_env()
+            break
+        except Exception:
+            db.session.rollback()
+            if attempt == 29:
+                raise
+            logger.info('Database not ready yet, retrying in 2s')
+            time.sleep(2)
     init_message_listening(app)
