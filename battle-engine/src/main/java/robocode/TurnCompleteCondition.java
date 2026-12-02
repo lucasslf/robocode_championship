@@ -11,7 +11,7 @@ public class TurnCompleteCondition extends Condition {
     }
 
     public TurnCompleteCondition(AdvancedRobot robot, int priority) {
-        super("TurnCompleteCondition", priority);
+        super("robocode.TurnCompleteCondition", priority);
         this.robot = robot;
         this.priority = priority;
     }

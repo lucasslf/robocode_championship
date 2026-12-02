@@ -9,10 +9,12 @@ import robocode.robotinterfaces.peer.ITeamRobotPeer;
 
 /**
  * Team robot API. Teams are not configured in this system (every
- * robot fights alone), so {@link #getTeammates()} is empty and
- * messaging throws {@link IOException} for unknown teammates, as in
- * Robocode. The engine's message bus exists so team support can be
- * added without changing this API.
+ * robot fights alone), so {@link #getTeammates()} returns null and
+ * a robot is its own only teammate ({@link #isTeammate(String)}
+ * is true for its own name), matching the original engine; messaging
+ * throws {@link IOException} for unknown teammates, as in Robocode.
+ * The engine's message bus exists so team support can be added
+ * without changing this API.
  */
 public class TeamRobot extends AdvancedRobot implements ITeamRobot, ITeamEvents {
 

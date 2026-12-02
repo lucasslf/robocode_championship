@@ -10,7 +10,7 @@ public class GunTurnCompleteCondition extends Condition {
     }
 
     public GunTurnCompleteCondition(AdvancedRobot robot, int priority) {
-        super("GunTurnCompleteCondition", priority);
+        super("robocode.GunTurnCompleteCondition", priority);
         this.robot = robot;
     }
 
