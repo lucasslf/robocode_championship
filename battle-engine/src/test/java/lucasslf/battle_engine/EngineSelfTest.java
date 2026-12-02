@@ -1,6 +1,9 @@
 package lucasslf.battle_engine;
 
+import java.io.InputStream;
 import java.io.StringWriter;
+import java.util.jar.JarEntry;
+import java.util.jar.JarOutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -26,6 +29,16 @@ import lucasslf.battle_engine.test.RescanRobot;
 import lucasslf.battle_engine.test.RoundNumRobot;
 import lucasslf.battle_engine.test.ScanFireRobot;
 import lucasslf.battle_engine.test.ScanLoggerRobot;
+import lucasslf.battle_engine.test.AllEventsRobot;
+import lucasslf.battle_engine.test.ExecInStatusRobot;
+import lucasslf.battle_engine.test.GraphicsProbeRobot;
+import lucasslf.battle_engine.test.NameRecorderRobot;
+import lucasslf.battle_engine.test.StatusTimeRobot;
+import lucasslf.battle_engine.test.LeadProbeRobot;
+import lucasslf.battle_engine.test.LifecycleProbeRobot;
+import lucasslf.battle_engine.test.MatesProbeRobot;
+import lucasslf.battle_engine.test.ReturnProbeRobot;
+import lucasslf.battle_engine.test.SetTurnProbeRobot;
 import lucasslf.battle_engine.test.ShootAwayRobot;
 import lucasslf.battle_engine.test.ShooterRobot;
 import lucasslf.battle_engine.test.SniperRobot;
@@ -48,7 +61,7 @@ public final class EngineSelfTest {
     }
 
     public static void main(String[] args) throws Exception {
-        testNoOpBattleKilledForInactivity();
+        testNoOpBattleDrawsAllRounds();
         testDeterminism();
         testNonDefaultConfig();
         testShooting();
@@ -86,6 +99,17 @@ public final class EngineSelfTest {
         testRobotCollisionCancelsMove();
         testRecordingReplays();
         testEventTimeEqualsHandlerClock();
+        testSetTurnReplaces();
+        testGraphicsNonNull();
+        testTeammatesNullForLoneRobot();
+        testRunReturnStillDispatchesEvents();
+        testFreshInstancePerRound();
+        testSetFireHonorsLead();
+        testExecuteInStatusDispatchesScan();
+        testStatusTimeEqualsEventTime();
+        testGetAllEventsContents();
+        testVersionedRobotNames();
+        testConditionNames();
         if (failures == 0) {
             System.out.println("EngineSelfTest: ALL CHECKS PASSED");
         } else {
@@ -97,18 +121,25 @@ public final class EngineSelfTest {
     // --- checks -------------------------------------------------------
 
     /**
-     * Slice 5: two no-op robots never fire and never get hit, so both
-     * are inactive — both start draining on turn 451 and the match is
-     * killed at the end of that turn, in round 1. This is the test
-     * that used to OOM when the round cap was removed: without the
-     * inactivity kill, a NoOp battle runs forever and the recording
-     * grows until the heap dies. Now it terminates after 452 turns
-     * (turns 0..451) with scores as they stand (0 — the partial round
-     * scores nothing) and the recording marked inactive.
+     * Slice 5, rewritten in the real-bot-compat work: two no-op robots
+     * never fire and never get hit, so both start draining on turn 451
+     * and die together from the drain at turn 1451. Spec section 13
+     * is explicit that there is NO match kill for inactivity — "a
+     * round with no activity ends only because the drain eventually
+     * kills the robots" — so each round ends drawn and the battle
+     * plays all its rounds (here 3, kept small so the test stays
+     * fast and clear of the inconclusive backstop at 10 draws).
+     * The old version of this test asserted a match kill at the end
+     * of turn 451; that killed real-bot matches mid-battle (mirror
+     * ladder: 6 of 11 pairings killed, e.g. DrussGT vs Wiggins in
+     * round 13 of 50) and is removed. Scores stay 0 throughout
+     * (drawn rounds score no survival and no firsts); the ranking
+     * tie-break puts NoOpA second in every drawn round, so it
+     * accrues 3 seconds while NoOpB accrues none.
      */
-    private static void testNoOpBattleKilledForInactivity() throws Exception {
+    private static void testNoOpBattleDrawsAllRounds() throws Exception {
         UUID battleId = UUID.fromString("11111111-1111-1111-1111-111111111111");
-        BattleConfig config = BattleConfig.builder().seed(42).build();
+        BattleConfig config = BattleConfig.builder().seed(42).rounds(3).build();
         Path recordingFile = Files.createTempFile("noop-battle-", ".jsonl");
         try {
             List<BattleResult> results;
@@ -120,25 +151,28 @@ public final class EngineSelfTest {
             }
             check("no-op: two results", results.size() == 2);
             for (BattleResult r : results) {
-                // The match was killed in round 1 before any round
-                // completed: no survival, no firsts, score 0.
+                // Three drawn rounds: no survival, no firsts, score 0.
                 check("no-op: " + r.robotName() + " score == 0", r.score() == 0);
                 check("no-op: " + r.robotName() + " survival == 0", r.survival() == 0);
                 check("no-op: " + r.robotName() + " firsts == 0", r.firsts() == 0);
-                check("no-op: " + r.robotName() + " seconds == 0", r.seconds() == 0);
             }
+            check("no-op: NoOpA seconds == 3 (second in every drawn round)",
+                    results.get(0).seconds() == 3);
+            check("no-op: NoOpB seconds == 0",
+                    results.get(1).seconds() == 0);
             long rounds = countLines(recordingFile, "\"type\":\"round_started\"");
             long turns = countLines(recordingFile, "\"type\":\"turn\"");
-            check("no-op: 1 round_started event (killed in round 1)", rounds == 1);
-            check("no-op: 452 turn events (turns 0..451)", turns == 452);
+            check("no-op: 3 round_started events (all rounds played)", rounds == 3);
+            check("no-op: 4356 turn events (3 x 1452, drain deaths on turn 1451)",
+                    turns == 4356);
+            check("no-op: no match_killed event",
+                    countLines(recordingFile, "\"type\":\"match_killed\"") == 0);
             check("no-op: battle_ended event present",
                     countLines(recordingFile, "\"type\":\"battle_ended\"") == 1);
-            check("no-op: battle_ended reason is inactive",
-                    countLines(recordingFile, "\"endReason\":\"inactive\"") == 1);
-            check("no-op: match_killed event present",
-                    countLines(recordingFile, "\"type\":\"match_killed\"") == 1);
-            check("no-op: match_killed reason is inactive",
-                    countLines(recordingFile, "\"reason\":\"inactive\"") == 1);
+            check("no-op: battle_ended reason is completed",
+                    countLines(recordingFile, "\"endReason\":\"completed\"") == 1);
+            check("no-op: 3 round_ended events (drawn rounds still end)",
+                    countLines(recordingFile, "\"type\":\"round_ended\"") == 3);
         } finally {
             Files.deleteIfExists(recordingFile);
         }
@@ -158,10 +192,7 @@ public final class EngineSelfTest {
      * A non-default config runs, and a different seed changes the
      * battle. The pair is a DuelRobot (fires forever, so it stays
      * active) against a NoOp: the NoOp drains or is shot and dies
-     * each round, so all 10 rounds complete. A Mover/NoOp pair would
-     * NOT complete here — both are inactive (movement does not
-     * count), so the match is killed in round 1 (see the no-op
-     * test); that is the intended slice-5 behaviour, not a bug.
+     * each round, so all 10 rounds complete.
      */
     private static void testNonDefaultConfig() throws Exception {
         UUID battleId = UUID.fromString("33333333-3333-3333-3333-333333333333");
@@ -192,8 +223,10 @@ public final class EngineSelfTest {
             BattleEngine engine = new BattleEngine(battleId, config, writer);
             // DuelRobot fires forever (a ShooterRobot stops after 40
             // iterations and goes idle, so a NoOp target would drain
-            // and the match would be killed for inactivity in round
-            // 1 before round 2 ever runs).
+            // and the round would end in round 1 — drawn, or a
+            // Shooter win if the target took bullet damage — and
+            // round 2 would still run, since the match is never
+            // killed for inactivity).
             results = engine.runBattle(List.of(
                     RobotSpec.fromInstance("Shooter", new DuelRobot()),
                     RobotSpec.fromInstance("Target", new NoOpRobot())));
@@ -315,9 +348,17 @@ public final class EngineSelfTest {
         check("inactivity: movement does not reset the counter (mover drains on turn 451 too)",
                 Math.abs((turnState(recording, "Mover", 450).energy()
                         - turnState(recording, "Mover", 451).energy()) - 0.1) < 0.001);
-        check("inactivity: match killed at the end of turn 451",
-                countOccurrences(recording, "\"type\":\"match_killed\"") == 1
-                        && recording.contains("\"turn\":451,\"reason\":\"inactive\""));
+        // No match kill for inactivity (spec section 13): the drain
+        // runs until both robots die at turn 1451, the round ends
+        // drawn, and the battle ends normally — it does not stop at
+        // turn 451 the way the old inactivity kill did.
+        check("inactivity: no match_killed event",
+                countOccurrences(recording, "\"type\":\"match_killed\"") == 0);
+        check("inactivity: round ends drawn after 1452 turns (turns 0..1451)",
+                countOccurrences(recording, "\"type\":\"turn\"") == 1452
+                        && countOccurrences(recording, "\"type\":\"round_ended\"") == 1);
+        check("inactivity: battle_ended reason is completed",
+                recording.contains("\"endReason\":\"completed\""));
         String again = runSpecsToString(battleId, config,
                 RobotSpec.fromInstance("Mover", new MoverRobot()),
                 RobotSpec.fromInstance("Still", new NoOpRobot()));
@@ -1130,12 +1171,13 @@ public final class EngineSelfTest {
      */
     private static void testBulletBulletMovingCase() throws Exception {
         UUID battleId = UUID.fromString("e0e0e0e0-e0e0-e0e0-e0e0-e0e0e0e0e0e0");
-        // Seed 5: seeds 1-4 produce no bullet-bullet crossing in 3
-        // rounds under the corrected gun-turn timing (the sweep period
-        // is 19 turns, not 18, so the firing pattern shifts); seed 5
-        // does, which is what this check needs — the rule itself is
-        // pinned by testBulletBulletCollision.
-        BattleConfig config = BattleConfig.builder().seed(5).rounds(3).maxTurnsPerRound(1000).build();
+        // Seed 14: seeds 1-13 produce no bullet-bullet crossing in 3
+        // rounds under the setFire lead fix (the firing pattern
+        // shifted when pending fires moved to after movement);
+        // seed 14 does, which is what this check needs — the rule
+        // itself is pinned by testBulletBulletCollision. (Seed 5 was
+        // the pick before that fix, for the same reason.)
+        BattleConfig config = BattleConfig.builder().seed(14).rounds(3).maxTurnsPerRound(1000).build();
         String recording = runSpecsToString(battleId, config,
                 RobotSpec.fromInstance("ScanA", new ScanFireRobot()),
                 RobotSpec.fromInstance("ScanB", new ScanFireRobot()));
@@ -1241,9 +1283,9 @@ public final class EngineSelfTest {
                 hits.size() == 1);
         long hitTurn = hits.get(0);
         // Turn 450, not 500: neither robot ever fires, so both are
-        // inactive and the match is killed at the end of turn 451
-        // (slice 5); turn 450 is the last turn before the first
-        // drain tick, so both robots are still at 99.4 there.
+        // inactive and the drain starts at turn 451 (slice 5); turn
+        // 450 is the last turn before the first drain tick, so both
+        // robots are still at 99.4 there.
         check("robot collision: both robots took 0.6 damage",
                 Math.abs(turnState(recording, "Rammer", 450).energy() - 99.4) < 0.01
                         && Math.abs(turnState(recording, "Target", 450).energy() - 99.4) < 0.01);
@@ -1273,7 +1315,8 @@ public final class EngineSelfTest {
             // Two DuelRobots under distinct names: they fight forever
             // (fire whenever cool), so both rounds run to a death and
             // the battle completes — robots that stop acting (Shooter,
-            // Mover) get the match killed for inactivity instead.
+            // Mover) end the round via the drain instead (drawn, or a
+            // win if one dies first).
             results = engine.runBattle(List.of(
                     RobotSpec.fromInstance("DuelA", new DuelRobot()),
                     RobotSpec.fromInstance("DuelB", new DuelRobot())));
@@ -1376,6 +1419,311 @@ public final class EngineSelfTest {
         return runSpecsToString(battleId, config,
                 RobotSpec.fromInstance(nameA, new MoverRobot()),
                 RobotSpec.fromInstance(nameB, new NoOpRobot()));
+    }
+
+    /**
+     * Real-bot compat: set* turns REPLACE the pending remainder.
+     * Probe-measured on the old engine (SetTurnProbe, both engines):
+     * set 90 on gun/radar/body, one turn, then set 10 on all three,
+     * one turn, then setAhead(30) and setAhead(20) on the next two
+     * turns. Old engine: [70, 45, 80, 0] then [0, 0, 0, 0], then
+     * dist 29 and 18. The pre-fix engine ADDED the second
+     * submission, leaving [60, 10, 80, 0] — the gun kept spinning at
+     * max rate, so real bots re-issuing setTurnGunRight(bearingError)
+     * every turn never settled and never fired (DrussGT, WaveSerpent,
+     * Derp, Test0 inert; BeepBoop's run loop never advanced either).
+     */
+    private static void testSetTurnReplaces() throws Exception {
+        UUID battleId = UUID.fromString("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb");
+        BattleConfig config = BattleConfig.builder().seed(5).rounds(1).build();
+        SetTurnProbeRobot probe = new SetTurnProbeRobot();
+        runSpecsToString(battleId, config,
+                RobotSpec.fromInstance("Probe", probe),
+                RobotSpec.fromInstance("NoOp", new NoOpRobot()));
+        List<double[]> snapshots = probe.snapshots();
+        check("set-turn replace: four snapshots recorded", snapshots.size() == 4);
+        if (snapshots.size() == 4) {
+            double[] first = snapshots.get(0);
+            check("set-turn replace: after 90s, gun 70", first[0] == 70.0);
+            check("set-turn replace: after 90s, radar 45", first[1] == 45.0);
+            check("set-turn replace: after 90s, body 80", first[2] == 80.0);
+            check("set-turn replace: after 90s, distance 0", first[3] == 0.0);
+            double[] second = snapshots.get(1);
+            check("set-turn replace: after 10s, gun 0", second[0] == 0.0);
+            check("set-turn replace: after 10s, radar 0", second[1] == 0.0);
+            check("set-turn replace: after 10s, body 0", second[2] == 0.0);
+            check("set-turn replace: after 10s, distance 0", second[3] == 0.0);
+            check("set-turn replace: setAhead(30) leaves 29",
+                    snapshots.get(2)[3] == 29.0);
+            check("set-turn replace: setAhead(20) leaves 18",
+                    snapshots.get(3)[3] == 18.0);
+        }
+    }
+
+    /**
+     * Real-bot compat: getGraphics() returns a non-null Graphics2D.
+     * The old engine always hands the bot one; HariSeldon died 50
+     * times on ours returning null (Graphics2D.setColor NPE). The
+     * no-op is a placeholder pending the visualizer (see README
+     * "What remains open"): calls work, nothing is displayed.
+     */
+    private static void testGraphicsNonNull() throws Exception {
+        UUID battleId = UUID.fromString("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbc");
+        BattleConfig config = BattleConfig.builder().seed(5).rounds(1).build();
+        GraphicsProbeRobot probe = new GraphicsProbeRobot();
+        runSpecsToString(battleId, config,
+                RobotSpec.fromInstance("Painter", probe),
+                RobotSpec.fromInstance("NoOp", new NoOpRobot()));
+        check("graphics: getGraphics() non-null", probe.sawNonNullGraphics());
+        check("graphics: painting calls run without throwing", probe.paintedOk());
+    }
+
+    /**
+     * Real-bot compat: getTeammates() is null for a lone robot, and
+     * isTeammate() is true for the robot's own name (both
+     * probe-measured on the old engine). SandboxDT null-checks
+     * getTeammates() to detect "no team" and indexes [0] on a
+     * non-null array — our old empty array made it throw
+     * ArrayIndexOutOfBounds in round 1 of every battle.
+     */
+    private static void testTeammatesNullForLoneRobot() throws Exception {
+        UUID battleId = UUID.fromString("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbd");
+        BattleConfig config = BattleConfig.builder().seed(5).rounds(1).build();
+        MatesProbeRobot probe = new MatesProbeRobot();
+        runSpecsToString(battleId, config,
+                RobotSpec.fromInstance("Mates", probe),
+                RobotSpec.fromInstance("NoOp", new NoOpRobot()));
+        check("teammates: getTeammates() is null for a lone robot",
+                Boolean.TRUE.equals(probe.teammatesNull()));
+        check("teammates: isTeammate(own name) is true",
+                Boolean.TRUE.equals(probe.selfIsTeammate()));
+        check("teammates: isTeammate(other name) is false",
+                Boolean.FALSE.equals(probe.enemyIsTeammate()));
+    }
+
+    /**
+     * Real-bot compat: events keep dispatching after run() returns.
+     * The old engine keeps dispatching to a robot whose run() has
+     * returned (probe-proven: ReturnProbe scores 3712 there with a
+     * run() that only spins the radar and returns). Derp and Test0
+     * are built this way and went completely inert here — their
+     * run() returns in 0-11 ms and their threads ended, so no
+     * handler ever ran. A ReturnProbeRobot against a stationary
+     * NoOpRobot must fire (its onScannedRobot aims and shoots)
+     * without any robot error.
+     */
+    private static void testRunReturnStillDispatchesEvents() throws Exception {
+        UUID battleId = UUID.fromString("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbe");
+        BattleConfig config = BattleConfig.builder().seed(5).rounds(1).build();
+        String recording = runSpecsToString(battleId, config,
+                RobotSpec.fromInstance("Returner", new ReturnProbeRobot()),
+                RobotSpec.fromInstance("NoOp", new NoOpRobot()));
+        int shots = 0;
+        int hits = 0;
+        boolean error = false;
+        for (String line : recording.split("\n")) {
+            if (line.contains("\"type\":\"shot\"") && line.contains("\"robot\":\"Returner\"")) {
+                shots++;
+            }
+            if (line.contains("\"type\":\"bullet_hit\"") && line.contains("\"shooter\":\"Returner\"")) {
+                hits++;
+            }
+            if (line.contains("\"type\":\"robot_error\"") && line.contains("\"robot\":\"Returner\"")) {
+                error = true;
+            }
+        }
+        check("run-return: Returner fires after run() returns", shots > 0);
+        check("run-return: Returner hits the stationary target", hits > 0);
+        check("run-return: no robot_error for Returner", !error);
+    }
+
+    /** Fresh instance per round for class/jar robots (BeepBoop fix). */
+    private static void testFreshInstancePerRound() throws Exception {
+        UUID battleId = UUID.fromString("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbf");
+        BattleConfig config = BattleConfig.builder().seed(11).rounds(3).maxTurnsPerRound(120).build();
+        LifecycleProbeRobot.rounds.clear();
+        LifecycleProbeRobot.staticRunCount = 0;
+        String recording = runSpecsToString(battleId, config,
+                RobotSpec.fromClass(LifecycleProbeRobot.class),
+                RobotSpec.fromInstance("NoOp", new NoOpRobot()));
+        check("lifecycle: run() called once per round", LifecycleProbeRobot.rounds.size() == 3);
+        List<String> identities = new ArrayList<>();
+        boolean instanceCountsAllOne = true;
+        boolean staticCounts123 = true;
+        for (int i = 0; i < LifecycleProbeRobot.rounds.size(); i++) {
+            String[] parts = LifecycleProbeRobot.rounds.get(i).split(":");
+            identities.add(parts[0]);
+            if (!parts[1].equals("1")) {
+                instanceCountsAllOne = false;
+            }
+            if (!parts[2].equals(String.valueOf(i + 1))) {
+                staticCounts123 = false;
+            }
+        }
+        check("lifecycle: a different instance each round",
+                identities.stream().distinct().count() == 3);
+        check("lifecycle: instance runCount is 1 every round", instanceCountsAllOne);
+        check("lifecycle: static counter persists across rounds (1,2,3)", staticCounts123);
+        check("lifecycle: no robot_error (no round-2 NPE like BeepBoop)",
+                !recording.contains("\"type\":\"robot_error\""));
+    }
+
+    /** setFire from a scan handler honors the bot's aim (lead fix). */
+    private static void testSetFireHonorsLead() throws Exception {
+        UUID battleId = UUID.fromString("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbc0");
+        BattleConfig config = BattleConfig.builder().seed(7).rounds(1).maxTurnsPerRound(300).build();
+        String recording = runSpecsToString(battleId, config,
+                RobotSpec.fromInstance("Leader", new LeadProbeRobot()),
+                RobotSpec.fromInstance("Target", new NoOpRobot()));
+        // First accepted shot: its heading vs the direct bearing to
+        // the (stationary) target at that turn. The gun turns 20
+        // degrees per turn toward the +30 lead, so the bullet must
+        // fly well off the direct bearing — if the lead were
+        // discarded (the old scan-time-bearing override) it would
+        // fly direct (offset ~0) and hit every time.
+        int shotAt = recording.indexOf("\"type\":\"shot\"");
+        check("lead-fire: a shot was fired", shotAt >= 0);
+        if (shotAt < 0) {
+            return;
+        }
+        int lineEnd = recording.indexOf('\n', shotAt);
+        String line = lineEnd < 0 ? recording.substring(shotAt) : recording.substring(shotAt, lineEnd);
+        long turn = Long.parseLong(line.split("\"turn\":")[1].split(",")[0]);
+        double heading = Double.parseDouble(line.split("\"heading\":")[1].split("}")[0]);
+        TurnState shooter = turnState(recording, "Leader", turn);
+        TurnState target = turnState(recording, "Target", turn);
+        double bearing = Math.toDegrees(Math.atan2(target.x() - shooter.x(), target.y() - shooter.y()));
+        double offset = Math.abs(normalizeDegrees(heading - bearing));
+        check("lead-fire: first shot flies off the direct bearing (offset " + String.format("%.1f", offset) + " deg > 10)",
+                offset > 10.0);
+        check("lead-fire: no hits on the stationary target (lead honored, bullets fly past)",
+                !recording.contains("\"type\":\"bullet_hit\""));
+    }
+
+    /**
+     * Real-bot-compat: execute() called from onStatus (Test0's
+     * pattern — run() returns, onStatus executes every turn) must
+     * not starve the same-turn scan. Before the fix the nested
+     * execute() dispatched the next batch first and the scan never
+     * reached the handler (0 shots); the follow-up lag fix keeps
+     * statuses on time so scans keep arriving all round.
+     */
+    private static void testExecuteInStatusDispatchesScan() throws Exception {
+        UUID battleId = UUID.fromString("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbc1");
+        BattleConfig config = BattleConfig.builder().seed(7).rounds(1).maxTurnsPerRound(300).build();
+        ExecInStatusRobot robot = new ExecInStatusRobot();
+        String recording = runSpecsToString(battleId, config,
+                RobotSpec.fromInstance("ExecInStatus", robot),
+                RobotSpec.fromInstance("Target", new NoOpRobot()));
+        check("exec-in-status: scan handler runs repeatedly (scans=" + robot.scans + ")",
+                robot.scans > 5);
+        check("exec-in-status: robot fires", recording.contains("\"type\":\"shot\""));
+        check("exec-in-status: robot hits the stationary target",
+                recording.contains("\"type\":\"bullet_hit\""));
+        check("exec-in-status: no robot_error", !recording.contains("robot_error"));
+    }
+
+    /**
+     * Real-bot-compat: RobotStatus.getTime() equals the StatusEvent
+     * time and the handler clock (StatusTimeProbe on the original
+     * engine). Ours was one less.
+     */
+    private static void testStatusTimeEqualsEventTime() throws Exception {
+        UUID battleId = UUID.fromString("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbc2");
+        BattleConfig config = BattleConfig.builder().seed(7).rounds(1).maxTurnsPerRound(60).build();
+        StatusTimeRobot robot = new StatusTimeRobot();
+        runSpecsToString(battleId, config,
+                RobotSpec.fromInstance("StatusTime", robot),
+                RobotSpec.fromInstance("Target", new NoOpRobot()));
+        check("status-time: statuses received (" + robot.statuses + ")", robot.statuses > 10);
+        check("status-time: status.getTime() == event time (max diff " + robot.maxStatusDiff + ")",
+                robot.maxStatusDiff == 0);
+        check("status-time: handler clock == event time (max diff " + robot.maxClockDiff + ")",
+                robot.maxClockDiff == 0);
+        check("status-time: round-start status at clock 0 (first evTime " + robot.firstEvTime + ")",
+                robot.firstEvTime == 0);
+    }
+
+    /**
+     * Real-bot-compat: getAllEvents() polled from onStatus lists
+     * the current turn's events including custom events, never the
+     * StatusEvent, in priority order (AllEventsProbe). Test0 polls
+     * it for its scan + gunCool trigger.
+     */
+    private static void testGetAllEventsContents() throws Exception {
+        UUID battleId = UUID.fromString("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbc3");
+        BattleConfig config = BattleConfig.builder().seed(7).rounds(1).maxTurnsPerRound(200).build();
+        AllEventsRobot robot = new AllEventsRobot();
+        runSpecsToString(battleId, config,
+                RobotSpec.fromInstance("AllEvents", robot),
+                RobotSpec.fromInstance("Target", new NoOpRobot()));
+        check("all-events: custom event listed once gun cools", robot.sawCustom);
+        check("all-events: StatusEvent never listed", !robot.sawStatus);
+        check("all-events: scan and custom listed together", robot.sawScanAndCustom);
+        check("all-events: scan (priority 90) listed before custom (80)",
+                robot.scanBeforeCustom);
+    }
+
+    /**
+     * Real-bot-compat: robot-visible names carry the jar version
+     * ("name version", NameProbe on the original engine). Builds a
+     * tiny jar around NoOpRobot with robot.version=9.9 and checks
+     * the name an opponent sees in its scan; the instance robot's
+     * own getName() stays unversioned.
+     */
+    private static void testVersionedRobotNames() throws Exception {
+        Path jar = Files.createTempFile("versioned-robot-", ".jar");
+        String classPath = "lucasslf/battle_engine/test/NoOpRobot.class";
+        try (JarOutputStream out = new JarOutputStream(Files.newOutputStream(jar))) {
+            out.putNextEntry(new JarEntry("lucasslf/battle_engine/test/NoOpRobot.properties"));
+            out.write(("robot.version=9.9\n"
+                    + "robot.classname=lucasslf.battle_engine.test.NoOpRobot\n")
+                    .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            out.closeEntry();
+            out.putNextEntry(new JarEntry(classPath));
+            try (InputStream in = EngineSelfTest.class.getClassLoader()
+                    .getResourceAsStream(classPath)) {
+                in.transferTo(out);
+            }
+            out.closeEntry();
+        }
+        UUID battleId = UUID.fromString("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbc4");
+        BattleConfig config = BattleConfig.builder().seed(7).rounds(1).maxTurnsPerRound(200).build();
+        NameRecorderRobot recorder = new NameRecorderRobot();
+        runSpecsToString(battleId, config,
+                RobotSpec.fromInstance("Recorder", recorder),
+                RobotSpec.fromJar(jar));
+        check("names: scan name carries jar version (saw " + recorder.scanName + ")",
+                "lucasslf.battle_engine.test.NoOpRobot 9.9".equals(recorder.scanName));
+        check("names: instance robot own name unversioned (saw " + recorder.ownName + ")",
+                "Recorder".equals(recorder.ownName));
+        Files.deleteIfExists(jar);
+    }
+
+    /**
+     * Real-bot-compat: built-in condition names are fully qualified
+     * ("robocode.RadarTurnCompleteCondition") and a plain
+     * Condition's default name is its class name (CondNameProbe on
+     * the original engine). Test0 identifies its radar-complete
+     * custom event by that name — with the unqualified name it
+     * never fired (0 shots in 50 rounds); with it, it fires.
+     */
+    private static void testConditionNames() {
+        StatusTimeRobot robot = new StatusTimeRobot();
+        check("condition-names: radar-complete name is fully qualified",
+                "robocode.RadarTurnCompleteCondition".equals(
+                        new robocode.RadarTurnCompleteCondition(robot).getName()));
+        check("condition-names: gun-complete name is fully qualified",
+                "robocode.GunTurnCompleteCondition".equals(
+                        new robocode.GunTurnCompleteCondition(robot).getName()));
+        robocode.Condition plain = new robocode.Condition() {
+            @Override
+            public boolean test() {
+                return false;
+            }
+        };
+        check("condition-names: plain condition name is its class name",
+                plain.getClass().getName().equals(plain.getName()));
     }
 
     /** Runs a battle between the given specs and returns the recording. */

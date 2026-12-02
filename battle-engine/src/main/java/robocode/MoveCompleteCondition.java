@@ -10,7 +10,7 @@ public class MoveCompleteCondition extends Condition {
     }
 
     public MoveCompleteCondition(AdvancedRobot robot, int priority) {
-        super("MoveCompleteCondition", priority);
+        super("robocode.MoveCompleteCondition", priority);
         this.robot = robot;
     }
 

@@ -37,16 +37,30 @@ final class RobotState {
     final java.util.ArrayList<PendingFire> pendingFires = new java.util.ArrayList<>();
 
     /**
-     * One queued shot: the power, and the gun heading the bullet
-     * flies along. The heading is captured when the robot calls
-     * fire() — for a fire from an onScannedRobot handler it is the
-     * gun heading at the scan (the bearing to the target's centre),
-     * not the heading after the turn's gun rotation; for any other
-     * fire it is the gun heading at call time (which the gun keeps
-     * until the next turn's movement, so it is also the heading at
-     * creation). See RobotHost.queueFire.
+     * One queued shot: the power, and the heading the bullet flies
+     * along — or null, meaning "the gun heading at creation time".
+     * fire() passes a heading: the scan-time bearing to the target
+     * for a fire from an onScannedRobot handler, else the gun
+     * heading at call time (the old engine creates a fire() bullet
+     * immediately, so it flies along the gun heading when fire()
+     * was called — slice 6: ScanFireRobot's gun is on the target
+     * when it scans and fires, aim error 0.02 degrees). setFire()
+     * passes null: the old engine creates the bullet after the
+     * turn's movement, so the gun has turned one turn toward the
+     * aim when the bullet is created — a lead aimed in the scan
+     * handler is honored. An earlier version captured the heading
+     * at fire() time for both, and for handler fires forced the
+     * scan-time bearing to the target's centre — that discarded
+     * the lead for setFire() and made lead-aiming bots miss
+     * systematically: probe-proven by LeadProbe, which aims
+     * direct+30 degrees and fires from the handler — on the old
+     * engine it scores 0 (its bullets fly off-target and miss a
+     * stationary target every round), while this engine dealt 500
+     * bullet damage (every bullet flew direct, offset +0.0
+     * degrees). See RobotHost.queueFire and
+     * BattleEngine.applyTurnLocked step 3.
      */
-    record PendingFire(double power, double heading) {
+    record PendingFire(double power, Double heading) {
     }
     /** stop()/setStop() latched until resume()/setResume(). */
     boolean stopped;

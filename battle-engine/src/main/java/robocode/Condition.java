@@ -11,7 +11,13 @@ public abstract class Condition {
     public String name;
 
     public Condition() {
-        this("Condition", 80);
+        // Default name is the condition's class name (probe on the
+        // original engine: an anonymous Condition reports
+        // "probe.CondNameProbe$1", the built-ins report
+        // "robocode.RadarTurnCompleteCondition" etc.). Bots identify
+        // custom events by this name.
+        this.name = getClass().getName();
+        this.priority = 80;
     }
 
     public Condition(String name) {

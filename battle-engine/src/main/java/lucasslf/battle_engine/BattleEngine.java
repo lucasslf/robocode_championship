@@ -42,13 +42,13 @@ import robocode.Droid;
  *   <li>Radar sweeps generate scan events.</li>
  *   <li>Gun heat cools; then the inactivity rule runs (slice 5):
  *       a robot inactive for more than {@code inactivityTime} turns
- *       drains 0.1 energy, and if every robot still alive is
- *       draining, the match is killed (see below).</li>
+ *       drains 0.1 energy per turn until the drain kills the robots
+ *       and the round ends (spec section 13 — no match kill).</li>
  *   <li>Status events queue; deaths resolve.</li>
  *   <li>The turn is recorded.</li>
  * </ol>
  *
- * <h2>Inactivity and match kill (slice 5, shared counter since the
+ * <h2>Inactivity (slice 5, shared counter since the
  * remaining-divergences work)</h2>
  * ONE shared inactivity counter for the whole battle (spec section
  * 13): it advances by one every turn and resets to 0 whenever the
@@ -65,20 +65,25 @@ import robocode.Droid;
  * every living robot loses 0.1 energy per turn until something
  * loses 10 energy somewhere (usually a death, which resets the
  * counter) or every robot is dead; the drain is the classic
- * Robocode rule. On top of that, the battle is <em>killed</em>
- * (ended at once, whole battle, not just the round) when it cannot
- * conclude: (a) every robot still alive is draining — extended
- * inactivity; or (b) {@code maxConsecutiveDraws} rounds in a row
- * end drawn. A killed battle scores as it stands (damage already
- * banked counts; the partial round scores no survival or firsts)
- * and the recording marks it with a {@code match_killed} event and
- * an {@code endReason} of {@code "inactive"} or
- * {@code "inconclusive"} on {@code battle_ended} ({@code "completed"}
- * otherwise). Killing the match is stronger than classic Robocode,
- * which only drains; it is what the user asked for, and it is also
- * what makes a no-cap battle terminate: without it, a round between
- * robots that never fire runs forever and the recording grows
- * without bound.
+ * Robocode rule, and a round with no activity ends only because
+ * the drain eventually kills the robots — there is NO match kill
+ * for inactivity (spec section 13 is explicit). The old code
+ * killed the whole match on the first drain turn; that truncated
+ * real-bot matches (mirror ladder: 6 of 11 pairings killed
+ * mid-battle) and was removed in the real-bot-compat work. The
+ * only match kill left is the inconclusive backstop:
+ * {@code maxConsecutiveDraws} rounds in a row ending drawn (a
+ * deliberate, config-gated backstop for battles that cannot
+ * produce a winner — the original engine has no draw detection
+ * either, so this is a known deviation kept on purpose; 0 disables
+ * it). A killed battle scores as it stands (damage already banked
+ * counts; the partial round scores no survival or firsts) and the
+ * recording marks it with a {@code match_killed} event and an
+ * {@code endReason} of {@code "inconclusive"} on {@code battle_ended}
+ * ({@code "completed"} otherwise). Termination without an
+ * inactivity kill is still guaranteed: the drain kills every robot
+ * within 1000 turns of starting, so every round ends, and the
+ * battle is capped at {@code config.rounds()} rounds.
  *
  * <h2>Determinism</h2>
  * Start positions and headings come from a {@link Random} seeded
@@ -182,12 +187,13 @@ public final class BattleEngine {
     }
 
     /**
-     * Why the match was killed early, or null: {@code "inactive"}
-     * (every robot still alive was draining) or
-     * {@code "inconclusive"} ({@code maxConsecutiveDraws} drawn
-     * rounds in a row). Set by the inactivity rule or by
+     * Why the match was killed early, or null: {@code "inconclusive"}
+     * ({@code maxConsecutiveDraws} drawn rounds in a row). Set by
      * {@link #endRoundLocked}; read by the round loop, which stops
      * the battle. A killed round scores nothing (see runBattle).
+     * (An earlier "inactive" kill on the first drain turn was
+     * removed in the real-bot-compat work — spec section 13 has no
+     * match kill for inactivity; the drain ends the round instead.)
      */
     private String matchKilledReason;
 
@@ -208,10 +214,12 @@ public final class BattleEngine {
     /**
      * Runs a full battle and returns one {@link BattleResult} per
      * robot, in spec order. The recording is written as the battle
-     * runs. If the match is killed early (inactivity or inconclusive
-     * draws), the remaining rounds are skipped and the results are
-     * the scores as they stand: damage already banked counts, the
-     * partial round scores no survival points and no firsts.
+     * runs. If the match is killed early (inconclusive draws), the
+     * remaining rounds are skipped and the results are the scores
+     * as they stand: damage already banked counts, the partial round
+     * scores no survival points and no firsts. Inactivity never
+     * kills the match: the drain ends the round (drawn, or with a
+     * winner if one robot dies first) and the battle plays on.
      */
     public List<BattleResult> runBattle(List<RobotSpec> specs) throws IOException {
         loadRobots(specs);
@@ -238,11 +246,20 @@ public final class BattleEngine {
             _RobotHostEntry entry;
             if (spec.jar != null) {
                 RobotLoader.LoadedRobot loaded = RobotLoader.load(spec.jar);
-                entry = new _RobotHostEntry(loaded.name(), loaded.robot());
+                entry = new _RobotHostEntry(loaded.name(), loaded.version(),
+                        loaded.robot(), loaded.robot().getClass());
+            } else if (spec.robotClass != null) {
+                try {
+                    entry = new _RobotHostEntry(spec.name, null,
+                            spec.robotClass.getDeclaredConstructor().newInstance(), spec.robotClass);
+                } catch (ReflectiveOperationException e) {
+                    throw new IOException("cannot instantiate robot " + spec.robotClass.getName(), e);
+                }
             } else {
-                entry = new _RobotHostEntry(spec.name, spec.instance);
+                entry = new _RobotHostEntry(spec.name, null, spec.instance, null);
             }
-            RobotHost host = new RobotHost(this, entry.robot(), entry.name());
+            RobotHost host = new RobotHost(this, entry.robot(), entry.name(),
+                    entry.version(), entry.robotClass());
             host.robot.setPeer(host);
             host.robot.setOut(System.out);
             hosts.add(host);
@@ -252,7 +269,8 @@ public final class BattleEngine {
         }
     }
 
-    private record _RobotHostEntry(String name, robocode._RobotBase robot) {
+    private record _RobotHostEntry(String name, String version, robocode._RobotBase robot,
+                                   Class<? extends robocode._RobotBase> robotClass) {
     }
 
     // ------------------------------------------------------------------
@@ -270,6 +288,17 @@ public final class BattleEngine {
             host.score.resetRound();
             resetRobot(host);
         }
+        // Round-start status notice at clock 0, delivered before
+        // run() is invoked (probe on the original engine: first
+        // onStatus has clock=evTime=statusTime=0 and runs before
+        // the run() body; spec section 14). Bots that set up in
+        // their first onStatus (Test0 registers its custom events
+        // there) therefore have their commands apply from turn 1.
+        // Ours previously delivered the first status at clock 1,
+        // after an idle simulated turn.
+        for (RobotHost host : hosts) {
+            host.queueEvent(new StatusEvent(buildRobotStatus(host)));
+        }
         writeRoundStarted();
         for (RobotHost host : hosts) {
             host.startRound();
@@ -283,10 +312,14 @@ public final class BattleEngine {
                 }
                 applyTurnLocked();
                 if (matchKilledReason != null) {
-                    // Killed mid-round (inactivity): the partial round
-                    // scores nothing — no survival, no firsts, no
+                    // Killed (inconclusive backstop, set by
+                    // endRoundLocked): the partial round scores
+                    // nothing — no survival, no firsts, no
                     // round_ended event. The match_killed event
                     // carries the reason; battle_ended repeats it.
+                    // No mid-round kill exists anymore: inactivity
+                    // ends the round via the drain, it never kills
+                    // the match (spec section 13).
                     recordMatchKilledLocked();
                     roundActive = false;
                 } else if (aliveCount() <= 1 || turn >= config.maxTurnsPerRound()) {
@@ -325,6 +358,10 @@ public final class BattleEngine {
         return inTurnSimulation ? turn + 1 : turn;
     }
     private void resetRobot(RobotHost host) {
+        // Fresh instance per round for jar/class robots (the old
+        // engine re-instantiates per round); instance robots are
+        // reused. Must run before startRound spawns the thread.
+        host.resetRobotForRound();
         double margin = config.robotSize();
         double x = margin + random.nextDouble() * (config.battlefieldWidth() - 2 * margin);
         double y = margin + random.nextDouble() * (config.battlefieldHeight() - 2 * margin);
@@ -381,22 +418,7 @@ public final class BattleEngine {
     /** One turn of physics, events and recording. Caller holds the lock. */
     private void applyTurnLocked() {
         inTurnSimulation = true;
-        // 1. Pending fires (fire() and setFire()), in host order.
-        // Queued by the robot threads, created here — never by the
-        // robots themselves — so shot order is deterministic. Each
-        // queued shot carries the gun heading captured at fire()
-        // time (for a scan-triggered shot, the scan-time bearing).
-        for (RobotHost host : hosts) {
-            if (!host.state.alive) {
-                host.state.pendingFires.clear();
-                continue;
-            }
-            for (RobotState.PendingFire pending : host.state.pendingFires) {
-                fireBullet(host, pending.power(), pending.heading());
-            }
-            host.state.pendingFires.clear();
-        }
-        // 2. Bullets — before robots move (turn-order slice): the
+        // 1. Bullets — before robots move (turn-order slice): the
         // old engine updates bullets first, so the robot hit test
         // uses the robots' pre-move positions, a robot killed by a
         // bullet this turn never moves this turn, and a robot that
@@ -405,11 +427,48 @@ public final class BattleEngine {
         // unchanged (slice 7: shuffled per-bullet processing, wall
         // -> robot -> bullet checks, segment crossing).
         moveBullets();
-        // 3. Movement.
+        // 2. Movement.
         for (RobotHost host : hosts) {
             if (host.state.alive) {
                 updateMovement(host);
             }
+        }
+        // 3. Pending fires (fire() and setFire()), in host order.
+        // Queued by the robot threads, created here — never by the
+        // robots themselves — so shot order is deterministic. The
+        // bullet's heading depends on which call queued it (see
+        // RobotState.PendingFire): fire() flies along the gun
+        // heading at call time (stored on the pending fire);
+        // setFire() flies along the gun heading AFTER this turn's
+        // rotation (null heading — resolved here from the gun
+        // state), because the old engine creates the bullet after
+        // the turn's movement, so a bot that aims with a lead in
+        // its scan handler and fires in the same handler gets the
+        // gun one turn toward the lead when the bullet is created
+        // (probe-proven by LeadProbe: direct+30 degrees misses a
+        // stationary target on the old engine, 0 damage over 50
+        // rounds). Capturing the heading at fire() time for
+        // setFire() — and, for handler fires, forcing the scan-time
+        // bearing — discarded the lead and made lead-aiming bots
+        // (WaveSerpent, Maui, Dodger) miss systematically (hit
+        // rates ~1-3% vs 6-13% for the bots that fire from run()
+        // once aimed). A robot killed by a bullet this turn has its
+        // queued shot dropped here (it died before firing),
+        // matching "dead robots don't act". A bullet created here
+        // does not move until next turn (moveBullets skips
+        // createdTurn == turn), so creating after movement does
+        // not change bullet timing.
+        for (RobotHost host : hosts) {
+            if (!host.state.alive) {
+                host.state.pendingFires.clear();
+                continue;
+            }
+            for (RobotState.PendingFire pending : host.state.pendingFires) {
+                double heading = pending.heading() != null
+                        ? pending.heading() : host.state.gunHeading;
+                fireBullet(host, pending.power(), heading);
+            }
+            host.state.pendingFires.clear();
         }
         // 4. Robot-robot collisions.
         checkRobotCollisions();
@@ -458,15 +517,30 @@ public final class BattleEngine {
      * Inactivity rule (spec section 13), run once per turn after gun
      * cooling. ONE shared counter for the whole battle: once it
      * exceeds {@code inactivityTime} every living robot loses
-     * {@link #INACTIVITY_DRAIN} energy, and if more than one robot
-     * is still alive the match is killed (see runBattle — a killed
-     * round scores nothing). The counter itself advances after this
-     * step (step 7 of the turn loop), so the drain uses the count as
-     * of the previous turn — the drain starts on turn
-     * {@code inactivityTime + 1}, after that many inactive turns.
-     * The drain does not feed the accumulator and does not reset the
-     * counter, so once it starts it continues until something loses
-     * 10 energy somewhere (usually a death, which resets it).
+     * {@link #INACTIVITY_DRAIN} energy. There is NO match kill here
+     * (spec section 13: "no match kill, no draw detection, and no
+     * maximum round length in the original engine: a round with no
+     * activity ends only because the drain eventually kills the
+     * robots"). The drain runs until the robots die — the round then
+     * ends normally (drawn if both die on the same turn, or with a
+     * winner if the low-energy robot dies first) and the battle
+     * plays its remaining rounds. The old code killed the whole
+     * match on the first drain turn; that truncated real-bot matches
+     * (mirror ladder: 6 of 11 pairings killed mid-battle, e.g.
+     * DrussGT vs Wiggins killed in round 13 of 50) and is removed.
+     * Termination does not need the kill: the drain kills every
+     * robot within 1000 turns of starting (0.1/turn from 100
+     * energy), so every round ends, and the battle is capped at
+     * {@code config.rounds()} rounds. The only match kill left is
+     * the inconclusive backstop ({@code maxConsecutiveDraws} drawn
+     * rounds in a row, set in {@link #endRoundLocked}).
+     * The counter itself advances after this step (step 7 of the
+     * turn loop), so the drain uses the count as of the previous
+     * turn — the drain starts on turn {@code inactivityTime + 1},
+     * after that many inactive turns. The drain does not feed the
+     * accumulator and does not reset the counter, so once it starts
+     * it continues until something loses 10 energy somewhere
+     * (usually a death, which resets it).
      */
     private void applyInactivityLocked() {
         if (inactiveTurns > config.inactivityTime()) {
@@ -474,9 +548,6 @@ public final class BattleEngine {
                 if (host.state.alive) {
                     damageRobot(host, INACTIVITY_DRAIN, null, "inactivity");
                 }
-            }
-            if (aliveCount() > 1) {
-                matchKilledReason = "inactive";
             }
         }
     }
@@ -574,10 +645,11 @@ public final class BattleEngine {
         // N * speed px from the firing robot's centre (8 * 17 px in
         // the probe), i.e. the bullet starts at (x, y) and first
         // moves on the turn after it is created (see moveBullets).
-        // The heading is the one captured at fire() time (for a
-        // scan-triggered shot, the scan-time bearing to the target),
-        // not the gun heading after the turn's rotation.
-        BulletState bullet = new BulletState(nextBulletId++, host.name, power,
+        // The heading is the one passed in: the gun heading at
+        // call time for fire(), the gun heading at creation time
+        // (after this turn's rotation) for setFire() — see
+        // applyTurnLocked step 3.
+        BulletState bullet = new BulletState(nextBulletId++, host.name, host.displayName, power,
                 Rules.getBulletSpeed(power), s.x, s.y, heading, turn);
         bullets.add(bullet);
         recordShot(host, bullet);
@@ -862,10 +934,12 @@ public final class BattleEngine {
                     damageRobot(target, damage, owner, "bullet");
                     // Events carry post-damage energy.
                     if (owner != null) {
-                        owner.queueEvent(new BulletHitEvent(target.name, target.state.energy, bullet.toBullet(target.name)));
+                        owner.queueEvent(new BulletHitEvent(target.displayName, target.state.energy,
+                                bullet.toBullet(target.displayName)));
                     }
                     target.queueEvent(new HitByBulletEvent(
-                            normalizeRelative(bullet.heading - target.state.heading), bullet.toBullet(target.name)));
+                            normalizeRelative(bullet.heading - target.state.heading),
+                            bullet.toBullet(target.displayName)));
                     recordBulletHit(bullet, target, damage);
                     hitRobot = true;
                     break;
@@ -898,11 +972,13 @@ public final class BattleEngine {
                     RobotHost ownerB = hostByName(other.owner);
                     if (ownerA != null) {
                         ownerA.queueEvent(new BulletHitBulletEvent(
-                                bullet.toBullet(other.owner), other.toBullet(bullet.owner)));
+                                bullet.toBullet(other.ownerDisplayName),
+                                other.toBullet(bullet.ownerDisplayName)));
                     }
                     if (ownerB != null && ownerB != ownerA) {
                         ownerB.queueEvent(new BulletHitBulletEvent(
-                                other.toBullet(bullet.owner), bullet.toBullet(other.owner)));
+                                other.toBullet(bullet.ownerDisplayName),
+                                bullet.toBullet(other.ownerDisplayName)));
                     }
                     recordBulletHitBullet(bullet, other);
                     break;
@@ -1060,8 +1136,8 @@ public final class BattleEngine {
                 // Events carry post-damage energy.
                 double bearingA = normalizeRelative(Math.atan2(dx, dy) - a.state.heading);
                 double bearingB = normalizeRelative(Math.atan2(-dx, -dy) - b.state.heading);
-                a.queueEvent(new HitRobotEvent(b.name, bearingA, b.state.energy, aRams));
-                b.queueEvent(new HitRobotEvent(a.name, bearingB, a.state.energy, bRams));
+                a.queueEvent(new HitRobotEvent(b.displayName, bearingA, b.state.energy, aRams));
+                b.queueEvent(new HitRobotEvent(a.displayName, bearingB, a.state.energy, bRams));
                 recordRobotHit(a, b, aRams, bRams);
                 a.state.velocity = 0;
                 b.state.velocity = 0;
@@ -1165,7 +1241,7 @@ public final class BattleEngine {
                 if (scanned) {
                     double bearingTo = Math.atan2(dx, dy);
                     double bearing = normalizeRelative(bearingTo - s.heading);
-                    host.queueEvent(new ScannedRobotEvent(other.name, other.state.energy,
+                    host.queueEvent(new ScannedRobotEvent(other.displayName, other.state.energy,
                             bearing, dist, other.state.heading, other.state.velocity));
                     recordScan(host, other, dist);
                 }
@@ -1286,7 +1362,7 @@ public final class BattleEngine {
         victim.queueEvent(new DeathEvent());
         for (RobotHost other : hosts) {
             if (other != victim && other.state.alive) {
-                other.queueEvent(new RobotDeathEvent(victim.name));
+                other.queueEvent(new RobotDeathEvent(victim.displayName));
             }
         }
         recordDeath(victim, damager, kind);
@@ -1328,7 +1404,17 @@ public final class BattleEngine {
                 s.moveRemaining, s.gunHeat, aliveCount() - 1, 0,
                 // Round numbers are 0-based in the robot API (slice 6:
                 // the old engine reports round 0 first).
-                config.rounds(), round - 1, turn);
+                config.rounds(), round - 1,
+                // The status clock must equal the StatusEvent's time
+                // and the clock the handler observes (probe on the
+                // original engine: statusTime == evTime == clock on
+                // every turn). Passing the 0-based simulation label
+                // `turn` here made status.getTime() one less than
+                // both — a bot that reads its state from events and
+                // checks scan freshness against the status clock
+                // (jrm.Test0) then sees every scan as stale and never
+                // aims or fires.
+                eventTime());
     }
 
     void recordRobotError(RobotHost host, Throwable t) {

@@ -10,7 +10,7 @@ public class RadarTurnCompleteCondition extends Condition {
     }
 
     public RadarTurnCompleteCondition(AdvancedRobot robot, int priority) {
-        super("RadarTurnCompleteCondition", priority);
+        super("robocode.RadarTurnCompleteCondition", priority);
         this.robot = robot;
     }
 
