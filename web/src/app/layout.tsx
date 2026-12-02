@@ -1,0 +1,51 @@
+import type { Metadata } from "next";
+import Link from "next/link";
+import type { ReactNode } from "react";
+
+import { getCurrentUser } from "@/lib/session";
+
+import { logoutAction } from "./actions";
+import "./globals.css";
+
+export const metadata: Metadata = {
+  title: "Robocode Championship",
+  description: "Upload robot jars and compete in ladders and tournaments.",
+};
+
+export default async function RootLayout({ children }: { children: ReactNode }) {
+  const user = await getCurrentUser().catch(() => null);
+
+  return (
+    <html lang="en">
+      <body>
+        <header className="site-header">
+          <Link className="brand" href="/">
+            Robocode Championship
+          </Link>
+          <nav>
+            <Link href="/">Standings</Link>
+            {user ? (
+              <>
+                <Link href="/robots">My robots</Link>
+                <span className="muted">
+                  {user.username} ({user.role})
+                </span>
+                <form action={logoutAction}>
+                  <button className="button secondary" type="submit">
+                    Log out
+                  </button>
+                </form>
+              </>
+            ) : (
+              <>
+                <Link href="/login">Log in</Link>
+                <Link href="/register">Register</Link>
+              </>
+            )}
+          </nav>
+        </header>
+        <main>{children}</main>
+      </body>
+    </html>
+  );
+}

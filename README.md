@@ -11,10 +11,11 @@ this system. Existing Java robot jars keep working unchanged.
 
 ## Current status
 
-Backend only. There is no frontend yet. Accounts and auth exist in
-robot-service (invite-only registration, JWT login, API keys) and robot
-write endpoints enforce ownership; championship APIs do not enforce auth
-yet. Championships are still driven through the APIs
+A Next.js web shell (`web/`) covers invite-only registration/login and
+robot management (upload, versions, settings). It talks to robot-service
+server-side only. Accounts and auth exist in robot-service (JWT login,
+API keys) and robot write endpoints enforce ownership; championship APIs
+do not enforce auth yet. Championships are still driven through the APIs
 (see the smoke tests for the full flow).
 
 What works today:
@@ -32,14 +33,14 @@ What works today:
   and residual differences remain. Competitive parity is a goal, not a
   claim yet. See `battle-engine/README.md` for the fidelity log.
 
-Not yet: frontend/app, public or private
-ladders, a recording visualizer, and runtime sandboxing (see
-"Security posture" below).
+Not yet: public or private ladders, results pages, a recording
+visualizer, and runtime sandboxing (see "Security posture" below).
 
 ## Architecture
 
 | Component | Stack | Responsibility |
 | --- | --- | --- |
+| `web` | Next.js, TypeScript | Browser UI. Only public-facing component; calls robot-service server-side, session JWT in an httpOnly cookie. |
 | `robot-service` | Python, Flask, MySQL, Kafka | Robot catalog and jar upload. Scans uploads, stores robots, emits robot state events. |
 | `championship-service` | Python, Flask, Kafka | Championships, event-sourced. Validates robots, generates round-robin pairings, emits battle-created events. |
 | `battle-service` | Java 21, Spring Boot, MongoDB, Kafka | Runs battles on the in-process engine, downloads robot jars, stores recordings, emits battle results. |
@@ -122,8 +123,8 @@ mean heavy compute and storage costs.
 
 ## Running locally
 
-The full stack runs with Docker Compose (Kafka, MySQL, MongoDB, and the
-three services):
+The full stack runs with Docker Compose (Kafka, MySQL, MongoDB, web, and
+the three backend services):
 
 ```bash
 docker compose up -d --build
@@ -131,7 +132,9 @@ bash scripts/smoke-test.sh
 docker compose down -v
 ```
 
-Robot-service listens on port 8080 and championship-service on 8081.
+Web listens on port 3000, robot-service on 8080, and
+championship-service on 8081. In production only web should be public;
+the backend ports are for local development.
 The smoke test needs the smoke robot jars built first; see
 `smoke-test/README.md` for the exact steps, including the `.env`
 credentials the database expects.
