@@ -36,6 +36,8 @@ import lucasslf.battle_engine.test.NameRecorderRobot;
 import lucasslf.battle_engine.test.StatusTimeRobot;
 import lucasslf.battle_engine.test.LeadProbeRobot;
 import lucasslf.battle_engine.test.LifecycleEventsRobot;
+import lucasslf.battle_engine.test.CpuBudgetRobot;
+import lucasslf.battle_engine.test.WaitScanRobot;
 import lucasslf.battle_engine.test.LifecycleProbeRobot;
 import lucasslf.battle_engine.test.MatesProbeRobot;
 import lucasslf.battle_engine.test.ReturnProbeRobot;
@@ -112,6 +114,8 @@ public final class EngineSelfTest {
         testVersionedRobotNames();
         testConditionNames();
         testLifecycleEventsAndFireSemantics();
+        testWaitForTicksAndScanFlag();
+        testPerRobotCpuBudget();
         if (failures == 0) {
             System.out.println("EngineSelfTest: ALL CHECKS PASSED");
         } else {
@@ -2157,6 +2161,61 @@ public final class EngineSelfTest {
         check("fire: returned bullet object ends inactive",
                 LifecycleEventsRobot.trackedBullet != null
                         && !LifecycleEventsRobot.trackedBullet.isActive());
+    }
+
+    /**
+     * Pass 3 (probe-proven 2026-12-02): waitFor always ticks at
+     * least one turn, even when the condition is already true, and
+     * a condition true before the tick sets the scan flag for that
+     * tick; a frozen radar also scans while the gun turns
+     * (moved/turned scan flag). The robot is perfectly still
+     * during the already-true wait, so only the scan flag can
+     * produce the scan on the wait's tick turn.
+     */
+    private static void testWaitForTicksAndScanFlag() throws Exception {
+        UUID battleId = UUID.fromString("cccccccc-cccc-cccc-cccc-ccccccccccc1");
+        BattleConfig config = BattleConfig.builder().seed(5).rounds(1)
+                .maxTurnsPerRound(120).maxTurnWaitMillis(1000).build();
+        WaitScanRobot.scanClocks.clear();
+        WaitScanRobot.waitBefore = -1;
+        WaitScanRobot.waitAfter = -1;
+        runSpecsToString(battleId, config,
+                RobotSpec.fromInstance("WaitScan", new WaitScanRobot()),
+                RobotSpec.fromInstance("Target", new NoOpRobot()));
+        check("wait-scan: already-true waitFor ticks one turn",
+                WaitScanRobot.waitAfter == WaitScanRobot.waitBefore + 1);
+        check("wait-scan: scan during the already-true wait tick",
+                WaitScanRobot.scanClocks.contains(WaitScanRobot.waitAfter));
+        long gunScans = WaitScanRobot.scanClocks.stream()
+                .filter(t -> t > WaitScanRobot.gunTurnStart
+                        && t <= WaitScanRobot.gunTurnEnd)
+                .count();
+        check("wait-scan: frozen radar scans while gun turns", gunScans >= 3);
+    }
+
+    /**
+     * Pass 3: the CPU budget is per robot. A robot busy-waiting
+     * 25 ms per turn against the default 6 ms budget (60 ms on the
+     * first turn) skips turns after the first, while its light
+     * opponent is never skipped for the busy robot's load — the
+     * shared wall-clock deadline skipped both.
+     */
+    private static void testPerRobotCpuBudget() throws Exception {
+        UUID battleId = UUID.fromString("cccccccc-cccc-cccc-cccc-ccccccccccc2");
+        BattleConfig config = BattleConfig.builder().seed(5).rounds(1)
+                .maxTurnsPerRound(60).build();
+        CpuBudgetRobot.clockAfterFirstExecute = -1;
+        CpuBudgetRobot.skippedTurns = 0;
+        String recording = runSpecsToString(battleId, config,
+                RobotSpec.fromInstance("Busy", new CpuBudgetRobot()),
+                RobotSpec.fromInstance("Light", new NoOpRobot()));
+        check("cpu-budget: first turn allowance covers 25 ms busy",
+                CpuBudgetRobot.clockAfterFirstExecute == 1);
+        check("cpu-budget: busy robot skips turns", CpuBudgetRobot.skippedTurns > 0);
+        check("cpu-budget: light opponent never skipped",
+                recording.lines()
+                        .filter(l -> l.contains("\"skipped_turn\""))
+                        .noneMatch(l -> l.contains("\"Light\"")));
     }
 
     private static void check(String name, boolean ok) {
