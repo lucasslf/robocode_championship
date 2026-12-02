@@ -63,9 +63,8 @@ MongoDB (`battle_recordings`, one document per event), and announces the
 result.
 
 Recordings are JSON Lines, one event per line, replayable with the
-`RecordingReader` tool. A 50-round recording is roughly 60 MB, so
-recording storage is a real cost line at ladder scale and will need a
-retention/compression decision before public scale.
+`RecordingReader` tool. A 35-round recording is roughly 42 MB, so
+retention pruning (below) keeps only recent replays.
 
 ## No vendored Robocode
 
@@ -228,17 +227,61 @@ hourly and promotes when due. Other knobs:
 `PUBLIC_LADDER_MAIN_ROUNDS`, `PUBLIC_LADDER_BATTLES_PER_PAIRING`,
 `PUBLIC_LADDER_SCHEDULER_BATCH_LIMIT`.
 
+### Hardening
+
+- **Recording retention** (battle-service): an hourly scheduled prune
+  deletes recordings older than `RECORDING_RETENTION_KEEP_DAYS`
+  (default 30) or beyond the newest
+  `RECORDING_RETENTION_MAX_RECORDINGS` (default 500); 0 disables a
+  rule. Only replay events are deleted, never battle results.
+- **Rate limits** (robot-service, in-process sliding windows — correct
+  for the single-instance v1; move to a shared store before scaling
+  out): login `LOGIN_RATE_LIMIT_PER_MINUTE` (default 20 per
+  client-IP+username), registration `REGISTER_RATE_LIMIT_PER_HOUR`
+  (default 20 per client IP), API keys
+  `API_KEY_RATE_LIMIT_PER_MINUTE` (default 600 per key). Exceeding a
+  limit returns 429 with `Retry-After`; 0 disables a limit. The web
+  tier forwards the browser IP and robot-service trusts it only when
+  `TRUST_PROXY_HEADERS=true` (production compose sets this; the
+  service is internal-only there).
+
+## Deploying (production)
+
+Single-host production uses the base compose file plus the production
+override, which adds Caddy (automatic HTTPS) as the only public
+component:
+
+```bash
+cp .env.example .env   # then fill in real secrets, chmod 600 .env
+docker compose -f docker-compose.yml -f docker-compose.prod.yml \
+    up -d --build
+```
+
+Required `.env` values: `DOMAIN`, `AUTH_SECRET_KEY` (32+ chars),
+`MYSQL_ROOT_PASSWORD`, `MYSQL_DATABASE`, `MYSQL_USER`,
+`MYSQL_PASSWORD` (compose fails fast if one is missing). Optional:
+`ADMIN_USERNAME`/`ADMIN_PASSWORD` to seed the first admin (remove the
+password after seeding) and the hardening knobs above. Only Caddy
+publishes ports (80/443); web, backend services, MySQL, MongoDB, and
+Kafka stay on the internal compose network. State lives in named
+volumes (database, recordings, uploaded jars, Kafka, Caddy certs),
+containers restart `unless-stopped`, and logs rotate at 10 MB × 3.
+Point the domain's DNS at the host before first start so Caddy can
+issue its certificate. Needs Docker Compose v2.24+ (the override uses
+`!override` to replace dev ports/bind mounts).
+
 ## Testing and CI
 
 Every PR runs `.github/workflows/smoke-test.yml` (workflow "Smoke
-test"), four jobs in parallel:
+test"), five jobs in parallel:
 
 | Job | What it runs |
 | --- | --- |
 | Python tests | pytest for robot-service and championship-service, with coverage, plus `ruff check --select F` (pyflakes rules only) |
 | Battle-engine self-test | `sh battle-engine/build.sh` — the engine's plain-Java self-test (255 checks) |
 | Battle-service tests | `mvn -f battle-service/pom.xml test` — JUnit 5 + Mockito |
-| Smoke test | Full stack from docker-compose: the happy path (`scripts/smoke-test.sh`), then the failure path and the 3-robot case (`scripts/smoke-test-extended.sh`) |
+| Web build | `npm ci`, typecheck, and production build in `web/` |
+| Smoke test | Full stack from docker-compose (plus production-override validation): the happy path (`scripts/smoke-test.sh`), then the failure path and the 3-robot case (`scripts/smoke-test-extended.sh`) |
 
 Run the suites locally:
 

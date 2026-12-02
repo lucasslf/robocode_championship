@@ -33,6 +33,10 @@ from robot_service.domain.account import (
     User,
 )
 from robot_service.infra.db import db
+from robot_service.infra.rate_limit import (
+    RateLimitExceeded,
+    check_rate_limit,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -47,10 +51,11 @@ _DUMMY_HASH = generate_password_hash('not-a-real-password')
 
 
 class AuthError(Exception):
-    def __init__(self, message, status=400):
+    def __init__(self, message, status=400, retry_after=None):
         super().__init__(message)
         self.message = message
         self.status = status
+        self.retry_after = retry_after
 
 
 def _utcnow():
@@ -80,6 +85,39 @@ def _token_ttl_seconds() -> int:
         hours = DEFAULT_TOKEN_TTL_HOURS
     return hours * 3600
 
+def _env_int(name, default):
+    try:
+        return int(os.environ.get(name, default))
+    except ValueError:
+        return default
+
+
+def _client_ip():
+    """Client address for rate-limit buckets.
+
+    The web tier calls this service server-side, so without help every
+    login would share the web container's IP. In production the web
+    tier forwards the browser's address (set by Caddy) and
+    TRUST_PROXY_HEADERS=true lets us use it; robot-service is not
+    publicly reachable there, so the header cannot be spoofed by
+    clients. Locally the header is ignored unless explicitly trusted.
+    """
+    if os.environ.get('TRUST_PROXY_HEADERS', '').lower() == 'true':
+        forwarded = request.headers.get('X-Forwarded-For', '')
+        if forwarded.strip():
+            return forwarded.split(',')[0].strip()
+    return request.remote_addr or 'unknown'
+
+
+def _rate_limit(name, key, limit, window_seconds):
+    try:
+        check_rate_limit(name, key, limit, window_seconds)
+    except RateLimitExceeded as error:
+        raise AuthError(
+            'too many requests, try again later', status=429,
+            retry_after=error.retry_after_seconds) from error
+
+
 
 def normalize_username(username) -> str:
     if not isinstance(username, str) or not USERNAME_RE.match(username.strip()):
@@ -101,6 +139,9 @@ def get_user_by_username(username: str):
 
 
 def register(username, password, invite_code) -> User:
+    _rate_limit(
+        'register', _client_ip(),
+        _env_int('REGISTER_RATE_LIMIT_PER_HOUR', 20), 3600)
     username = normalize_username(username)
     validate_password(password)
     if not invite_code or not isinstance(invite_code, str):
@@ -133,6 +174,9 @@ def login(username, password):
     """Return (user, token). Raises AuthError(401) on bad credentials."""
     if not isinstance(username, str) or not isinstance(password, str):
         raise AuthError('invalid username or password', status=401)
+    _rate_limit(
+        'login', '%s:%s' % (_client_ip(), username.strip().lower()),
+        _env_int('LOGIN_RATE_LIMIT_PER_MINUTE', 20), 60)
     user = get_user_by_username(username.strip().lower())
     password_hash = user.password_hash if user else _DUMMY_HASH
     if not check_password_hash(password_hash, password) \
@@ -222,6 +266,9 @@ def authenticate():
         user = db.session.get(User, api_key.user_id)
         if user is None or not user.is_active:
             return None, None
+        _rate_limit(
+            'api-key', str(api_key.id),
+            _env_int('API_KEY_RATE_LIMIT_PER_MINUTE', 600), 60)
         api_key.last_used_at = _utcnow()
         db.session.commit()
         return user, 'api_key'
@@ -246,7 +293,13 @@ def require_auth(jwt_only=False):
     def decorator(view):
         @wraps(view)
         def wrapped(*args, **kwargs):
-            user, method = authenticate()
+            try:
+                user, method = authenticate()
+            except AuthError as error:
+                response = jsonify(error=error.message)
+                if error.retry_after:
+                    response.headers['Retry-After'] = str(error.retry_after)
+                return response, error.status
             if user is None or (jwt_only and method != 'jwt'):
                 return jsonify(error='authentication required'), 401
             g.current_user = user

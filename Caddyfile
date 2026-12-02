@@ -1,0 +1,6 @@
+# Production reverse proxy (app slice 9): automatic HTTPS for
+# $DOMAIN (from .env via docker-compose.prod.yml), everything else
+# stays on the internal compose network.
+{$DOMAIN} {
+	reverse_proxy web:3000
+}

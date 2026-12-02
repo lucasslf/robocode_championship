@@ -29,3 +29,13 @@ spring:
       # old driver 4.x default, so documents written by the old stack stay
       # readable.
       uuid: java-legacy
+battle:
+  recording:
+    retention:
+      # Recordings are ~42 MB per 35-round battle; keep recent
+      # replays only. 0 disables a rule. Pruning runs on a schedule
+      # (hourly by default) and only deletes replay events, never
+      # battle results.
+      keep-days: ${RECORDING_RETENTION_KEEP_DAYS:30}
+      max-recordings: ${RECORDING_RETENTION_MAX_RECORDINGS:500}
+      prune-interval-ms: ${RECORDING_RETENTION_PRUNE_INTERVAL_MS:3600000}
