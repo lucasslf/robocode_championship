@@ -1,76 +1,148 @@
 # robocode_championship
-This is a side project to practice different concepts. It is a system to manage Robocode tournaments. 
 
-Currently only backend. 
+A system to manage robot tank tournaments: upload robot jars, set up
+championships, run battles, and keep a replayable recording of every
+fight.
 
+Originally built in 2021 and dormant for years, the project was revived
+in late 2026: the stack was modernized and the original Robocode engine
+was replaced with a lean, clean-room core (`battle-engine`) built for
+this system. Existing Java robot jars keep working unchanged.
 
-## robot-service
+## Current status
 
-API - Basic CRUD - Relational DB - Kafka - Python
+Backend only. There is no frontend, no user accounts, and no auth yet —
+the services expose APIs and Kafka events, and championships are driven
+through those APIs (see the smoke tests for the full flow).
 
-Responsible for the robot catalog.
-Sends events after changing robot states
+What works today:
 
-Next steps:
+- Robot catalog with jar upload, including a malicious-code static scan
+  at submission time.
+- Championship setup with round-robin pairings, event-sourced on Kafka.
+- Battles run in-process on the new engine; every battle produces a
+  turn-by-turn recording stored in MongoDB.
+- The engine is deterministic (same config and seed, same recording) and
+  configurable: arena size, rounds, robot count, and rules are settings,
+  not hardcoded defaults.
+- Engine fidelity against the original Robocode is actively measured
+  with real robot jars; several probe-verified fix passes have landed,
+  and residual differences remain. Competitive parity is a goal, not a
+  claim yet. See `battle-engine/README.md` for the fidelity log.
 
-- Add robot states
-- Add ELO Rating
+Not yet: frontend/app, accounts and ownership, public or private
+ladders, a recording visualizer, and runtime sandboxing (see
+"Security posture" below).
 
+## Architecture
 
-## championship-service
+| Component | Stack | Responsibility |
+| --- | --- | --- |
+| `robot-service` | Python, Flask, MySQL, Kafka | Robot catalog and jar upload. Scans uploads, stores robots, emits robot state events. |
+| `championship-service` | Python, Flask, Kafka | Championships, event-sourced. Validates robots, generates round-robin pairings, emits battle-created events. |
+| `battle-service` | Java 21, Spring Boot, MongoDB, Kafka | Runs battles on the in-process engine, downloads robot jars, stores recordings, emits battle results. |
+| `battle-engine` | Pure Java 21, zero dependencies | The lean battle core. Provides the `robocode.*` API robot jars were compiled against and records every battle turn by turn. |
 
-API - Event sourcing - Kafka - Python
+Flow: a robot upload lands in robot-service and is announced on Kafka;
+battle-service downloads the jar. Creating a championship validates its
+robots; starting it emits one battle-created event per pairing.
+Battle-service runs each battle on the engine, stores the recording in
+MongoDB (`battle_recordings`, one document per event), and announces the
+result.
 
-Responsible for Championships capabilities.
-* Set up a Championship
-1. robot-service validate robots after championship created event
-2. championship is ready to be started after "Championship Validated" event
-* Start a Championship
+Recordings are JSON Lines, one event per line, replayable with the
+`RecordingReader` tool. A 50-round recording is roughly 60 MB, so
+recording storage is a real cost line at ladder scale and will need a
+retention/compression decision before public scale.
 
-Next steps:
+## No vendored Robocode
 
-- Add current state projection stored in mongodb
-- Trigger championship finished event when last battle finishes
-- Add queries for chapionship results and statistics
-- Add battle state projection stored in mongodb 
+This repository contains no Robocode code and no Robocode jars.
 
-## battle-service
+Earlier versions vendored Robocode 1.9.3.9 (EPL-1.0) and its
+dependencies (Apache BCEL, PicoContainer) in a separate battle-runner
+module. That module and all vendored jars were deleted when the new
+engine replaced Robocode entirely. The `robocode.*` API in
+`battle-engine` is a clean-room reimplementation — signatures and
+observed behavior only — so existing robot jars run unchanged without
+shipping any Robocode code. See `THIRD-PARTY-NOTICES.md`.
 
-Event driven - Document DB - Kafka - Spring/spring-boot - Java
+Robot jars are JVM bytecode, so Java, Kotlin, Scala, and Groovy robots
+all work as long as the jar is self-contained (shade your runtime
+dependencies in).
 
-Responsible for running battles on the lean in-process engine
-(`battle-engine`). It runs a battle at a time when it detects a battle
-created event. It downloads the Robots to store them locally when it
-detects a Robot Created event. Every battle produces a replayable
-recording, stored in MongoDB (`battle_recordings` collection, one
-document per event).
+One placeholder: robot painting (`getGraphics()`) is a no-op until a
+visualizer exists. The API is present and safe to call; it draws
+nothing yet.
 
-Next steps:
+## Security posture
 
-- Error handling
-- Send robot downloaded event
+Uploaded jars are scanned at submission time
+(`robot-service/robot_service/infra/scanner.py`): the scan rejects jars
+that reference dangerous APIs or break structural limits, before the
+robot is saved or announced. Already-stored jars can be audited with the
+read-only backfill `python robot-service/scripts/scan_stored_robots.py`,
+which reports hits and never deletes anything.
 
-## battle-engine
+That scan is layer one only. Robots currently run in-process inside
+battle-service, with its privileges. Runtime sandboxing is required
+before accepting untrusted public submissions, and is planned as its
+own slice before any public ladder opens. Until then, treat this as a
+system for trusted robots.
 
-Pure Java 21, zero dependencies — the lean Robocode-core replacement
-(Phase 4). It runs battles in-process (loaded by battle-service), so
-there is no separate runner process and no Robocode jar left in the
-system. Existing Java robot jars keep working: the engine provides
-the `robocode.*` base classes they were compiled against. Battles
-are recorded turn by turn as JSON Lines; see
-`battle-engine/README.md` and the `RecordingReader` replay tool.
+## Plan
 
----
+Phase 1 — the full championship app and ladders, JVM only:
+
+- Define and build the app: user registration, robot upload flow, and
+  the whole user flow. Accounts, ownership, and visibility are the new
+  parts; private tournaments/ladders (only friends, or only your own
+  bots) map onto what championship-service already does.
+- A main public ladder alongside the private ones, with separate human
+  and AI standings: AI-built bots fight the human field as opponents but
+  never enter human rankings, and "AI-assisted" is a disclosure tag.
+  Declaration is honor-based at launch.
+- Runtime sandboxing and anti-cheat designed in before the public/AI
+  ladder opens: recordings are the audit trail, plus submission
+  integrity, rate limits, and quotas.
+- A recording visualizer, so fights are watchable, not just replayable
+  data.
+
+Phase 2 — a separate project, only once Phase 1 works end to end:
+make the platform language-agnostic by running robots out of process
+over a small per-turn protocol (Python SDK first). This also becomes
+the structural sandboxing fix.
+
+Later: an API/CLI so agents can run the whole loop — upload a robot,
+run battles, read results, iterate — with rate limits, quotas, and
+battle budgets designed in first, since unlimited agent access would
+mean heavy compute and storage costs.
+
+## Running locally
+
+The full stack runs with Docker Compose (Kafka, MySQL, MongoDB, and the
+three services):
+
+```bash
+docker compose up -d --build
+bash scripts/smoke-test.sh
+docker compose down -v
+```
+
+Robot-service listens on port 8080 and championship-service on 8081.
+The smoke test needs the smoke robot jars built first; see
+`smoke-test/README.md` for the exact steps, including the `.env`
+credentials the database expects.
 
 ## Testing and CI
 
-Every PR runs `.github/workflows/smoke-test.yml` (workflow "Smoke test"),
-four jobs in parallel:
+Every PR runs `.github/workflows/smoke-test.yml` (workflow "Smoke
+test"), four jobs in parallel:
 
 | Job | What it runs |
 | --- | --- |
 | Python tests | pytest for robot-service and championship-service, with coverage, plus `ruff check --select F` (pyflakes rules only) |
-| Battle-engine self-test | `sh battle-engine/build.sh` — the engine's plain-Java self-test |
+| Battle-engine self-test | `sh battle-engine/build.sh` — the engine's plain-Java self-test (255 checks) |
 | Battle-service tests | `mvn -f battle-service/pom.xml test` — JUnit 5 + Mockito |
 | Smoke test | Full stack from docker-compose: the happy path (`scripts/smoke-test.sh`), then the failure path and the 3-robot case (`scripts/smoke-test-extended.sh`) |
 
@@ -84,33 +156,20 @@ python -m pytest championship-service/test -q
 # Battle engine (no dependencies, plain javac/java)
 sh battle-engine/build.sh
 
-# Battle-service unit tests need the engine installed first, and
-# Maven Central, which the dev VM cannot reach (Java HTTP clients
-# are blocked from the egress proxy there). They run in CI; see the
-# workflow for the exact commands.
+# Battle-service unit tests need the engine installed first
 mvn -B -f battle-engine/pom.xml install -DskipTests
 mvn -B -f battle-service/pom.xml test
-
-Robot uploads are scanned for malicious code at submission time (see
-`robot-service/robot_service/infra/scanner.py`): the scan rejects jars
-that reference dangerous APIs or break structural limits, before the
-robot is saved or announced. Already-stored jars are not re-checked on
-upload — audit them with the read-only backfill
-`python robot-service/scripts/scan_stored_robots.py`, which reports
-hits and never deletes anything.
 ```
 
-Known limits: battle-service's `BattleManager` happy path (running a
-battle in-process on the engine) is covered by a unit test that
-compiles two test robots, jars them, runs a short fixed-seed battle
-and checks the BattleFinished event plus a replayable recording —
-but a full 50-round battle is still covered only by the end-to-end
-smoke test. Two tests in `battle-service/src/test` need a real local
-HTTP server and fail on the dev VM, where Java TCP is blocked; they
-pass in CI.
+Known limits: battle-service's happy path (running a battle in-process
+on the engine) is covered by a unit test that compiles two test robots,
+jars them, runs a short fixed-seed battle, and checks the
+BattleFinished event plus a replayable recording — but a full 50-round
+battle is covered only by the end-to-end smoke test.
 
-General roadmap:
+## License
 
-- Ranking Service: general ranking independent of championship with general statistics about the robots
-- Possibly add a frontend
-- Users and auth?
+Apache License 2.0; see `LICENSE` and `THIRD-PARTY-NOTICES.md`.
+"Robocode" is used nominatively, to describe compatibility; this
+project is not affiliated with Robocode, and a future public ladder
+will run under its own name.
