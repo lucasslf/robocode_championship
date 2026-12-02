@@ -25,6 +25,9 @@ RUN python -m pip install --upgrade pip \
 COPY . ./
 
 # start app
-CMD ["gunicorn", "-b=0.0.0.0:8080", "--timeout=60", "--workers=1", "--preload", "robot_service.app:app"]
+# No --preload: app import starts Kafka consumer threads and DB pools;
+# loading in the master before fork can deadlock worker boot (threads do
+# not survive fork, inherited locks/connections do). Load in the worker.
+CMD ["gunicorn", "-b=0.0.0.0:8080", "--timeout=60", "--workers=1", "robot_service.app:app"]
 
 EXPOSE 8080
