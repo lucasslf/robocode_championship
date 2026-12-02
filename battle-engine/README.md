@@ -51,7 +51,10 @@ queued events (in time/priority order — `Event.compareTo`: time
 ascending, then priority descending), then resumes its blocking call.
 
 **Per-turn time limit (slice 1 sandboxing):** a robot that does not
-park within `maxTurnWaitMillis` (default 1000 ms) gets a skipped turn
+park within `maxTurnWaitMillis` (default 6 ms — the old engine's
+per-turn CPU slice measured ~5.4 ms on this machine, CpuProbe
+2026-12-02; the earlier 1000 ms default granted heavy bots ~185x
+the compute and distorted the mirror ladder) gets a skipped turn
 (`SkippedTurnEvent`) and the engine moves on. Full isolation
 (separate classloaders per robot are already in place via
 `RobotLoader`; CPU/memory limits, SecurityManager-style sandboxing)
@@ -76,11 +79,11 @@ bullet on the robot thread. They queue the shot; the engine creates
 all queued bullets at the start of the next turn, in host order.
 Creating bullets on the robot threads made the recording order depend
 on thread scheduling (two robots firing "at the same time" could
-land in either order). The bullet's first move happens on the same
-turn either way, since a robot only fires between turns — but the
-`Bullet` returned by `fire()` is a provisional snapshot, and gun heat
-is only applied when the engine creates the bullet. Slice 1
-deviation, noted here so it isn't mistaken for a bug.
+land in either order). Robot-visible semantics match the old engine
+(probe-proven 2026-12-02): power is clamped to [0.1, 3], NaN and
+firing while hot return null, energy drops and gun heat rises the
+moment the shot is queued, and the returned `Bullet` object is kept
+current (x/y/heading/victim/active) as the bullet flies.
 
 ## Configuration
 
@@ -300,12 +303,10 @@ The rule, in `BattleEngine.doRadarScans`:
   of a fixed radar, zero scans).
 - **`scan()` / `rescan()` forces the check with a frozen radar:**
   a scan fires whenever the radar's current heading lies inside
-  the target's angular span. Measured on the old engine, a frozen
-  radar with `scan()` every turn fires on about every other
-  in-beam turn (an internal flag-timing quirk — the `scan` flag
-  interacts with the robot/battle thread handshake); this engine
-  fires every in-beam turn instead, which is the documented
-  behaviour of the API. Deliberate, documented deviation.
+  the target's angular span. The scan call itself ticks a turn
+  (probe-proven 2026-12-02), so a frozen radar with
+  `scan(); execute();` fires on about every other in-beam turn,
+  matching the old engine.
 - **Droids have no radar and never scan** (the old engine's
   scan routine returns early for droids).
 
@@ -1378,23 +1379,19 @@ probe-proven on the old engine and FIXED here:
   validated — reverting makes exactly the 3 discriminating
   checks fail, including a reproduced round-2 NPE).
 
-- `setFire()` honors the bot's lead; blocking `fire()` keeps the
-  scan-time heading. Any fire issued while dispatching a
-  ScannedRobotEvent used to fly along the scan-time bearing to
-  the target's centre, discarding a lead aimed in the handler —
-  WaveSerpent/Maui/Dodger fired plenty but hit 1-3% (old engine:
-  bullet damage 2429/1974/1711 vs Wiggins). Probe-proven:
-  LeadProbe aims direct+30 degrees in onScannedRobot and calls
-  setFire — old engine bullet damage 0 (lead honored, bullets
-  miss), ours 500 before the fix (bullets flew direct). Now
-  setFire's heading resolves at bullet creation, after the next
-  turn's gun rotation; fire() from a scan handler still uses the
-  scan-time bearing (slice-6 evidence: aim error 0.02 degrees;
-  using the dispatch-time gun heading gives 5.27 degrees).
-  Pending-fire bullets are therefore created after the turn's
-  movement; a robot killed that turn drops its queued shot.
-  Pinned by 3 self-test checks (`testSetFireHonorsLead`, A/B
-  validated).
+- Bullet heading is the gun heading at call time, for both
+  `fire()` and `setFire()` (probe-proven 2026-12-02:
+  `setTurnGunRight(20)` then `setFireBullet(1)` produces a bullet
+  heading equal to the pre-turn gun heading). An earlier version
+  resolved setFire's heading after the next turn's gun rotation,
+  giving every shot up to 20 degrees of extra gun turn — the
+  largest single mirror-ladder divergence (BeepBoop vs
+  WaveSerpent 233–5602 before, 3924–2448 after, old 4757–919).
+  `fire()` also ticks a turn. Queued bullets are created at
+  command load, before the bullet update and movement, and move
+  in the turn they are created. Basic robots' scan-handler
+  `fire()` with gun and radar together still gets the aim assist
+  (scan-time bearing); advanced robots never do.
 - execute() from inside a handler does not starve the batch.
   Test0's pattern is run() returns, onStatus polls
   getAllEvents()/getGunHeat() and calls execute() every turn.
@@ -1426,6 +1423,16 @@ probe-proven on the old engine and FIXED here:
   and setEventPriority actually applies to queued events (it was
   stored but never used). Pinned by self-test checks
   (`testGetAllEventsContents`).
+- getAllEvents() is the *remaining* queue (probe-proven
+  2026-12-02): the event being dispatched and already-dispatched
+  events are no longer listed, and the StatusEvent never is.
+  Events older than the current clock minus 2 are dropped at
+  dispatch (except critical ones), custom conditions are tested
+  at most once per turn, `setInterruptible(true)` unwinds a
+  blocking handler with EventInterruptedException when an
+  equal/higher-priority event is pending, and
+  `getEventPriority("CustomEvent")` is 0 in the registry (a
+  CustomEvent's own priority comes from its Condition).
 - Robot-visible names carry the jar version: "name version"
   (NameProbe on the old engine: own getName() "probe.NameProbe
   1.0", scan/hit/bullet-owner names "lucasslf.Wiggins 0.6").
@@ -1551,6 +1558,38 @@ stdout, exactly as the old runner did.
   was first run with recordings to `/tmp`, which filled the 512 MB
   tmpfs at seed 16 — write large recordings under `~/workspace/`,
   never `/tmp`.
+
+## Mirror-ladder divergence fixes (2026-12-02)
+
+The full 66-pairing mirror ladder showed competitive parity did not
+hold (Spearman rho 0.538). Probe-proven causes fixed here:
+
+- Per-turn CPU budget: old slice ~5.4 ms; ours was 1000 ms.
+  Anastasia (about 14 ms/turn) was effectively unthrottled here and
+  skipped about 2 turns per execute there. Default wait is now
+  6 ms; Wiggins-Anastasia at 5 ms went 586-4523 to 6576-804
+  (old engine 6918-491).
+- Aim assist is basic-robots only: an AdvancedRobot aiming +30
+  degrees off bearing in its scan handler deals 0 damage on the old
+  engine (lead honored); ours forced the scan bearing for every
+  robot and dealt 5000.
+- Lifecycle events all dispatch, in old order RoundEnded -> Win ->
+  BattleEnded -> RobotDeath, and RoundEnded goes to dead robots
+  too. Ours threw after RoundEnded (Win/RobotDeath/BattleEnded
+  never ran) and queued RoundEnded only for survivors, so learning
+  bots that save in those handlers never saved.
+- Fire semantics above (clamp, null while hot, immediate
+  energy/heat, live Bullet object). Derp bullet damage vs Wiggins
+  went 35 to 1273 after this fix.
+- Data quota decreases by bytes in the data directory
+  (200000 minus used), as on the old engine.
+
+Still open: Test0 remains far below old-engine damage; BeepBoop
+still loses heavily to WaveSerpent/HariSeldon; event
+priority/interruptibility and the old 150-turn end timer are
+unprobed/unimplemented. Data directories remain per-battle under
+the system temp dir (old: robots/.data/<package>/<Robot>.data,
+wiped per battle in the ladder, persistent across rounds in both).
 
 ## What's deferred (later slices)
 
