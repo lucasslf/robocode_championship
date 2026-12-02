@@ -11,10 +11,12 @@ import lucasslf.battle_engine.recording.RecordingReader;
 import lucasslf.battle_engine.test.AccelRobot;
 import lucasslf.battle_engine.test.AimerRobot;
 import lucasslf.battle_engine.test.BackMoverRobot;
+import lucasslf.battle_engine.test.DiagWallRobot;
 import lucasslf.battle_engine.test.DrainerRobot;
 import lucasslf.battle_engine.test.DroidSweeperRobot;
 import lucasslf.battle_engine.test.DuelRobot;
 import lucasslf.battle_engine.test.GunRadarRobot;
+import lucasslf.battle_engine.test.GunTurnIdleRobot;
 import lucasslf.battle_engine.test.MoverRobot;
 import lucasslf.battle_engine.test.NoOpRobot;
 import lucasslf.battle_engine.test.RammerRobot;
@@ -55,7 +57,9 @@ public final class EngineSelfTest {
         testDecelerationProfile();
         testTurnRateVsVelocity();
         testWallStop();
+        testWallSlide();
         testGunRadarTurnRates();
+        testGunTurnIdleTurn();
         testScanRuleGeometry();
         testSlowSweepScans();
         testStationaryRadarNoScan();
@@ -498,6 +502,72 @@ public final class EngineSelfTest {
     }
 
     /**
+     * Hit-rate gap, part 2: the old engine does NOT clamp a wall hit
+     * to the arena — it shortens the step along the heading so the
+     * robot stops where its line of motion crosses the wall. A robot
+     * driving diagonally (45 deg) at full speed into the top wall
+     * stops at (unclampedX - overshoot, 582), not at the pure clamp
+     * (unclampedX, 582). Probe-measured on the old engine with the
+     * DiagWall robot (3 battles, overshoots 1.88 / 4.29 / 2.57 px,
+     * all matching the ray-wall intersection to <0.001 px). This
+     * check pins the rule and proves it discriminates: the slide
+     * position must differ from the pure clamp by more than 0.5 px,
+     * so the check would fail under the old clamp rule.
+     */
+    private static void testWallSlide() throws Exception {
+        UUID battleId = UUID.fromString("77777777-7777-7777-7777-777777777777");
+        BattleConfig config = BattleConfig.builder().seed(11).rounds(1).maxTurnsPerRound(300).build();
+        String recording = runSpecsToString(battleId, config,
+                RobotSpec.fromInstance("DiagA", new DiagWallRobot()),
+                RobotSpec.fromInstance("NoOpB", new NoOpRobot()));
+        long hitTurn = eventTurn(recording, "wall_hit", "DiagA");
+        check("wall slide: a wall_hit event is recorded", hitTurn >= 0);
+        if (hitTurn < 0) {
+            return;
+        }
+        TurnState before = turnState(recording, "DiagA", hitTurn - 1);
+        TurnState atHit = turnState(recording, "DiagA", hitTurn);
+        check("wall slide: pre-hit velocity is full speed 8",
+                Math.abs(before.velocity() - 8.0) < 1e-9);
+        double headingRad = Math.toRadians(before.heading());
+        double step = before.velocity();
+        double unclampedX = before.x() + Math.sin(headingRad) * step;
+        double unclampedY = before.y() + Math.cos(headingRad) * step;
+        double minX = 18, maxX = 800 - 18, minY = 18, maxY = 600 - 18;
+        // First violated edge, left/right/bottom/top order, shortened
+        // along the heading to that wall.
+        double slideX = unclampedX, slideY = unclampedY;
+        if (unclampedX < minX) {
+            double t = (minX - before.x()) / (unclampedX - before.x());
+            slideX = minX;
+            slideY = before.y() + t * (unclampedY - before.y());
+        } else if (unclampedX > maxX) {
+            double t = (maxX - before.x()) / (unclampedX - before.x());
+            slideX = maxX;
+            slideY = before.y() + t * (unclampedY - before.y());
+        } else if (unclampedY < minY) {
+            double t = (minY - before.y()) / (unclampedY - before.y());
+            slideY = minY;
+            slideX = before.x() + t * (unclampedX - before.x());
+        } else if (unclampedY > maxY) {
+            double t = (maxY - before.y()) / (unclampedY - before.y());
+            slideY = maxY;
+            slideX = before.x() + t * (unclampedX - before.x());
+        }
+        double clampX = Math.min(Math.max(unclampedX, minX), maxX);
+        double clampY = Math.min(Math.max(unclampedY, minY), maxY);
+        double slideVsClamp = Math.hypot(slideX - clampX, slideY - clampY);
+        check("wall slide: the hit discriminates slide from clamp (>0.5 px)",
+                slideVsClamp > 0.5);
+        // 1e-3, not 1e-6: the recording rounds positions to 4
+        // decimals, so recomputing the intersection from the
+        // recorded pre-hit state carries ~1e-4 of rounding.
+        check("wall slide: post-hit position is the ray-wall intersection",
+                Math.abs(atHit.x() - slideX) < 1e-3 && Math.abs(atHit.y() - slideY) < 1e-3);
+        check("wall slide: velocity is 0 on the hit turn", atHit.velocity() == 0);
+    }
+
+    /**
      * Slice 2: gun turns at 20 degrees/turn and radar at 45
      * degrees/turn, independent of velocity — 360 degrees of gun
      * takes 18 turns, 360 degrees of radar takes 8. The radar
@@ -524,8 +594,12 @@ public final class EngineSelfTest {
             }
         }
         check("gun/radar: gun turns 20 deg/turn for 17 inter-turn steps, radar follows it", gunOk);
+        // The radar turn follows the gun turn, so it starts one turn
+        // later than it used to: the gun-turn idle turn (hit-rate gap)
+        // sits between the two commands, and the radar sweeps on
+        // turns 19..26 instead of 18..25.
         boolean radarOk = true;
-        for (int k = 18; k <= 25; k++) {
+        for (int k = 19; k <= 26; k++) {
             double d = radarHeadingDelta(recording, "Gunner", k - 1, k);
             if (Math.abs(d - 45) > 1e-6) {
                 radarOk = false;
@@ -538,6 +612,38 @@ public final class EngineSelfTest {
             }
         }
         check("gun/radar: radar turns 45 deg/turn for 8 inter-turn steps, gun still", radarOk);
+    }
+
+    /**
+     * Hit-rate gap: probe-measured on the old engine (snapshot batch,
+     * clean half-cycles), the robot idles for exactly one turn after a
+     * gun turn completes before its next command takes effect — the
+     * half-cycle is 37 turns (18 move + 18 gun-turn + 1 idle), not 36.
+     * A robot that turns its gun 360 degrees (turns 0..17) must sit
+     * still on turn 18 (position and gun unchanged, velocity 0) and
+     * only start its ahead(100) on turn 19.
+     */
+    private static void testGunTurnIdleTurn() throws Exception {
+        UUID battleId = UUID.fromString("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
+        BattleConfig config = BattleConfig.builder().seed(11).rounds(1).maxTurnsPerRound(40).build();
+        String recording = runSpecsToString(battleId, config,
+                RobotSpec.fromInstance("Idle", new GunTurnIdleRobot()),
+                RobotSpec.fromInstance("NoOpB", new NoOpRobot()));
+        double lastGunStep = gunHeadingDelta(recording, "Idle", 16, 17);
+        check("gun idle: gun still turning 20 deg on the last gun turn (16->17)",
+                Math.abs(lastGunStep - 20) < 1e-6);
+        double idleGunStep = gunHeadingDelta(recording, "Idle", 17, 18);
+        check("gun idle: gun does not turn on the idle turn (17->18)",
+                Math.abs(idleGunStep) < 1e-6);
+        TurnState at17 = turnState(recording, "Idle", 17);
+        TurnState at18 = turnState(recording, "Idle", 18);
+        TurnState at19 = turnState(recording, "Idle", 19);
+        check("gun idle: robot does not move on the idle turn (turn 18 == turn 17)",
+                Math.abs(at18.x() - at17.x()) < 1e-9 && Math.abs(at18.y() - at17.y()) < 1e-9
+                        && Math.abs(at18.velocity()) < 1e-9);
+        check("gun idle: the move starts on the turn after the idle turn (turn 19)",
+                (Math.abs(at19.x() - at18.x()) > 1e-9 || Math.abs(at19.y() - at18.y()) > 1e-9)
+                        && Math.abs(at19.velocity() - 1) < 1e-9);
     }
 
     // --- slice 3: radar / scan rule -----------------------------------
@@ -891,7 +997,12 @@ public final class EngineSelfTest {
      */
     private static void testBulletBulletMovingCase() throws Exception {
         UUID battleId = UUID.fromString("e0e0e0e0-e0e0-e0e0-e0e0-e0e0e0e0e0e0");
-        BattleConfig config = BattleConfig.builder().seed(1).rounds(3).maxTurnsPerRound(1000).build();
+        // Seed 5: seeds 1-4 produce no bullet-bullet crossing in 3
+        // rounds under the corrected gun-turn timing (the sweep period
+        // is 19 turns, not 18, so the firing pattern shifts); seed 5
+        // does, which is what this check needs — the rule itself is
+        // pinned by testBulletBulletCollision.
+        BattleConfig config = BattleConfig.builder().seed(5).rounds(3).maxTurnsPerRound(1000).build();
         String recording = runSpecsToString(battleId, config,
                 RobotSpec.fromInstance("ScanA", new ScanFireRobot()),
                 RobotSpec.fromInstance("ScanB", new ScanFireRobot()));
@@ -915,7 +1026,7 @@ public final class EngineSelfTest {
      */
     private static void testGetRoundNumZeroBased() throws Exception {
         UUID battleId = UUID.fromString("e1e1e1e1-e1e1-e1e1-e1e1-e1e1e1e1e1e1");
-        BattleConfig config = BattleConfig.builder().seed(1).rounds(3).maxTurnsPerRound(1000).build();
+        BattleConfig config = BattleConfig.builder().seed(5).rounds(3).maxTurnsPerRound(1000).build();
         RoundNumRobot recorder = new RoundNumRobot();
         runSpecsToString(battleId, config,
                 RobotSpec.fromInstance("Recorder", recorder),

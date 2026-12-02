@@ -1039,25 +1039,185 @@ vs 552, as expected — the BBB rule did not change). Turn order
 was not the cause of the hit-rate gap. Scores are now 94.8%
 (A) / 92.6% (B) of baseline — A improved, B slipped, net zero.
 
-**What remains open.** The hit-rate gap is still unexplained
-(0.368/0.351 vs 0.418/0.424), and turn order is eliminated as
-the explanation. What is ruled out alongside it: aim (aim
-error mean 0.0 deg, unchanged from slice 7), firing rate
-(shots/turn 0.0262/0.0264 vs the old engine's 0.0253/0.0255),
-and bullet-bullet losses (ours are FEWER than the old engine's,
-so they cannot explain a lower hit rate). Untested candidates:
-the bullet-robot hit test details (e.g. whether the old engine
-also counts a bullet whose end position lands inside the box
-independently of the segment, or tests the segment against the
-box at a different point in the turn); the documented
-event-timing deviation (handlers here see getTime() = event
-time + 1, so the smoke robots' firing decisions lag a turn
-relative to the old engine); the rescan deviation (fires every
-in-beam turn here vs every other turn on the old engine), which
-changes how often the robots re-aim. Any of these changes robot
-behavior rather than bullet physics, which fits the evidence:
-the physics numbers (shots, aim, BBB rate, turns/round) all
-match the old engine closely while the hit rate does not.
+## Hit-rate gap, part 1: the gun-turn idle turn
+
+**Found by probe, not by reading source.** Decomposing clean
+half-cycles (ahead(100) + turnGunRight(360)) from the old-engine
+snapshot batch and the new engine's recordings, turn by turn:
+
+| | old engine | new engine (before fix) |
+|---|---|---|
+| move (ahead(100)) | 18 turns, last turn velocity ±1 | 18 turns, last turn velocity 0 |
+| gun turn (360 deg) | 18 turns at 20 deg/turn | 18 turns at 20 deg/turn |
+| idle turn after the gun turn | 1 (velocity 0, radar static) | 0 — next move starts at once |
+| half-cycle (move-start to move-start) | **37 turns** | **36 turns** |
+
+On the old engine the robot sits still for exactly one turn
+after a gun turn completes before its next command takes effect
+(verified on clean half-cycles in 3 snapshot battles and on
+wall-hit-truncated half-cycles, which also show the idle turn).
+The new engine started the next move immediately, so its
+stationary window was 18 turns instead of 19 and its cycle was
+one turn short per half-cycle. A stationary victim therefore
+stays put one turn longer on the old engine, and a bullet in
+flight has one more turn to arrive before the victim moves —
+which is a direct hit-rate effect, not a uniform time dilation
+(bullet flight time in turns is fixed by physics while the
+victim's stationary window lengthens).
+
+**Fix:** `RobotHost.turnGun()` waits one extra turn (an
+`execute()`) after a nonzero gun turn completes, before
+returning so the next command is submitted. During the idle
+turn the robot neither moves nor turns (so it does not scan),
+and the gun still cools. The self-test pins it
+(`testGunTurnIdleTurn`, 4 checks: gun still turning 20 deg on
+the last gun turn, gun static on the idle turn, no movement on
+the idle turn, move starts the turn after). A/B validation:
+with the fix temporarily reverted, exactly the two behavioral
+idle-turn checks fail and the other 145 pass. Two existing
+checks needed their expectations moved to the corrected timing
+(the gun/radar test's radar sweep now runs turns 19..26, and
+the bullet-bullet moving case needed seed 5 — seeds 1–4 produce
+no crossing in 3 rounds under the corrected sweep period).
+The self-test is 147 checks, all passing (was 143; now 152 after
+part 2 below).
+
+**20-battle batch (seeds 1-20, 50 rounds, 800x600, no cap),
+`reference-battles/gun-turn-idle-batch/`.**
+
+| | gun-turn idle | slice 8 | old-engine baseline |
+|---|---|---|---|
+| A score mean | 5945.7 | 5770.0 | 6087 |
+| B score mean | 6006.4 | 5485.8 | 5926 |
+| A bullet damage | 4003.2 | 3779.4 | 4117 |
+| B bullet damage | 4034.4 | 3619.4 | 3988 |
+| A survival | 1235.0 | 1280.0 | 1238 |
+| B survival | 1225.0 | 1175.0 | 1208 |
+| A wins by score | 10 | 15 | 12 |
+| bullet_hit_bullet (total) | 689 | 547 | ~1,320 (~66/battle) |
+| hit rate A / B | 0.384 / 0.386 | 0.368 / 0.351 | 0.418 / 0.424 |
+| damage/turn A / B | 0.0387 / 0.0390 | 0.0380 / 0.0364 | 0.0414 / 0.0423 |
+| shots/turn A / B | 0.0256 / 0.0257 | 0.0262 / 0.0264 | 0.0253 / 0.0255 |
+| turns/round | 2071.5 | 1,988 | 2,028 |
+| inactivity deaths | 274 | 277 | — |
+| drawn rounds (total) | 16 | 18 | — |
+
+**Verdict: a major contributor, not the whole gap.** The hit
+rate moved 0.368/0.351 to 0.384/0.386 — about half the gap to
+the old engine's 0.418/0.424 — and the scores moved to 97.7%
+(A) / 101.3% (B) of baseline, bullet damage to 97.2% /
+101.2%. The residual hit-rate gap is ~0.034/0.038. Open
+questions on this fix: whether body-turn and radar-turn
+commands also idle a turn on the old engine (unprobed — the
+smoke robots never turn body or radar alone, and the fix
+applies to gun turns only); whether the idle turn also applies
+when a gun turn is cut short by stop() (unprobed); and whether
+the non-blocking setTurnGunRight path needs it (unprobed —
+advanced robots drive their own execute loop).
+
+## Hit-rate gap, part 2: the wall slide
+
+**Found by targeted probe.** Wall hits are the only thing that
+desynchronises the two robots' cycles, and the old engine's wall
+rule was unprobed: the 615 clean wall hits in the old snapshot
+batch all had slide corrections under 0.5 px (decelerating hits
+into walls), so they could not distinguish clamp from slide. A
+DiagWall probe robot (turns to an absolute 45 deg heading, then
+drives ahead(10000) into a wall at full speed, never
+decelerating) on the old engine gave 3 discriminating hits
+(overshoots 1.88 / 4.29 / 2.57 px): the pure clamp errs by
+1.88 / 4.29 / 2.57 px, while the ray-wall intersection —
+shorten the step along the heading so the robot stops where its
+line of motion crosses the wall — matches the recorded position
+to <0.001 px on all three. (The first analysis script inferred
+the hit-turn velocity from the recorded displacement, which
+already contains the slide — circular, and it reported
+overshoot 0. The corrected version uses the snapshot velocity
+on the pre-hit turn.) The spec's section 11 describes the same
+rule ("position is slid along the wall, perpendicular correction
+extended along heading by tangent"); the probe confirms it and
+settles the direction — the robot ends up behind the clamp
+point along its path, not ahead of it.
+
+**Fix:** `BattleEngine` movement now shortens the step along
+the heading to the first violated edge (left/right/bottom/top
+order, spec section 11), then clamps (which only matters on a
+corner hit). The `HitWallEvent` bearing now comes from the hit
+edge instead of the clamp comparison (same result for every
+case the old code could produce); the old `wallBearing` helper
+is deleted. The self-test pins it (`testWallSlide`, 5 checks:
+wall_hit recorded, pre-hit velocity is full speed 8, the hit
+discriminates slide from clamp by >0.5 px, post-hit position is
+the ray-wall intersection within 1e-3 — the recording rounds
+positions to 4 decimals — and velocity 0 on the hit turn).
+A/B validation: with the fix reverted, exactly the
+ray-intersection check fails and the other 151 pass. The
+self-test is 152 checks, all passing (was 147).
+
+**20-battle batch (seeds 1-20, 50 rounds, 800x600, no cap),
+`reference-battles/wall-slide-batch/`** — same seeds as the
+part-1 batch, so the comparison is paired.
+
+| | wall slide | gun-turn idle | old-engine baseline |
+|---|---|---|---|
+| A score mean | 5990.4 | 5945.7 | 6087 |
+| B score mean | 6004.0 | 6006.4 | 5926 |
+| A bullet damage | 4040.2 | 4003.2 | 4117 |
+| B bullet damage | 4029.2 | 4034.4 | 3988 |
+| A survival | 1240.0 | 1235.0 | 1238 |
+| B survival | 1225.0 | 1225.0 | 1208 |
+| A wins by score | 11 | 10 | 12 |
+| bullet_hit_bullet (total) | 617 | 689 | ~1,320 (~66/battle) |
+| hit rate A / B | 0.393 / 0.390 | 0.384 / 0.386 | 0.418 / 0.424 |
+| damage/turn A / B | 0.0396 / 0.0395 | 0.0387 / 0.0390 | 0.0414 / 0.0423 |
+| shots/turn A / B | 0.0257 / 0.0258 | 0.0256 / 0.0257 | 0.0253 / 0.0255 |
+| turns/round | 2038.0 | 2071.5 | 2,028 |
+| inactivity deaths | 259 | 274 | — |
+| drawn rounds (total) | 14 | 16 | — |
+
+**Verdict: the rule is proven and the scores are now at
+baseline, but the slide's own hit-rate contribution is small.**
+The hit rate moved 0.384/0.386 to 0.393/0.390 — about a quarter
+of the remaining gap — and the paired per-seed differences
+swing ±0.10 (a 2 px position shift diverges whole battles
+chaotically), so the slide's +0.006 paired mean sits inside its
+own noise (±0.017). Scores are now 98.4% (A) / 101.3% (B) of
+baseline and bullet damage 98.1% / 101.0%. The residual
+hit-rate gap is ~0.025/0.034 on the seeds 1–20 comparison —
+roughly 2 standard errors of the 20-battle mean given the
+per-seed spread (0.26–0.50), so it is narrowed to near-noise
+but not proven closed. A 10-battle case decomposition on the
+slide engine (seeds 41–50,
+`reference-battles/hit-rate-gap/rec-slide/`) gives case A 0.376
+vs the old engine's 0.423, but on different seeds from the
+idle-only set (0.416 on seeds 31–40), so that comparison is
+seed noise, not a slide effect — do not quote it as one.
+
+**What remains open.** The hit-rate gap is narrowed to
+~0.025/0.034 (0.393/0.390 vs 0.418/0.424) with scores at
+98.4%/101.3% of baseline — close to seed noise, not proven
+closed. What is ruled out alongside turn order, aim, firing
+rate, bullet-bullet losses, the hit test, and the rescan
+deviation: the wall rule (the slide is proven and fixed — this
+engine previously clamped, the old engine shortens the step
+along the heading). The event-timing deviation is real
+(handlers here see getTime() = event time + 1; the spec
+confirms the old engine has no offset) but the smoke robots
+never read the clock, and scan-to-shot lag is 1 turn on both
+engines, so it does not explain this pair's gap. Still open
+from the spec: wall damage is advanced-robots only on the old
+engine (this engine charges basic robots up to 3 energy per
+wall hit — measured in the recordings — but the per-battle
+total is small, ~12 energy, so it is unlikely to move the hit
+rate); the inactivity counter is one shared counter on the old
+engine (this engine tracks it per robot — no effect on smoke
+battles, both robots fire regularly); and the bullet-bullet
+rate gap (~31/battle here vs ~66/battle old, spec says no extra
+check exists — ordering/segment-freshness effects). One
+recording-fidelity note: this engine's wall_hit events only
+fire when wall damage is > 0 (|velocity| > 2), so low-speed
+wall contacts are silent in our recordings — the old snapshot
+data shows ~502 of 615 wall contacts at |velocity| = 1.
 
 ## API surface
 

@@ -534,12 +534,29 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
         awaitCondition(() -> state.bodyTurnRemaining == 0);
     }
 
+    /**
+     * Blocking gun turn. Probe-measured on the old engine (snapshot
+     * batch, clean half-cycles): after a gun turn completes, the
+     * robot idles for exactly one turn before its next command takes
+     * effect — the old engine's half-cycle is 37 turns (18 move +
+     * 18 gun-turn + 1 idle), not 36. The idle turn is what makes a
+     * stationary victim stay put one turn longer, which is a major
+     * contributor to the hit-rate gap (slice 8 batch 0.368/0.351 vs
+     * old 0.418/0.424). The extra execute() below reproduces it: the
+     * robot observes the gun turn complete, waits one more turn doing
+     * nothing (gun still cools, no scan — it neither moves nor turns),
+     * and only then returns so the next command is submitted. A
+     * zero turn is a no-op and waits for nothing.
+     */
     @Override
     public void turnGun(double radians) {
         synchronized (engine.lock) {
             state.gunTurnRemaining += radians;
         }
         awaitCondition(() -> state.gunTurnRemaining == 0);
+        if (radians != 0) {
+            execute();
+        }
     }
 
     @Override
