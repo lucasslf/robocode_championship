@@ -1,0 +1,48 @@
+package lucasslf.battle_engine.test;
+
+import java.awt.Color;
+import java.awt.Graphics2D;
+import robocode.AdvancedRobot;
+
+/**
+ * Pins the no-op getGraphics() (real-bot-compat fix): the old engine
+ * always hands the bot a non-null Graphics2D, and real bots paint
+ * into it every turn — HariSeldon died 50 times on a null one. This
+ * robot calls the usual Graphics2D operations (setColor, fillRect,
+ * drawString, drawOval, getFontMetrics) and records whether it got
+ * through them; on the pre-fix engine the first call throws and the
+ * robot thread dies, so paintedOk() stays false.
+ */
+public class GraphicsProbeRobot extends AdvancedRobot {
+
+    private boolean sawNonNullGraphics;
+    private boolean paintedOk;
+
+    @Override
+    public void run() {
+        Graphics2D g = getGraphics();
+        sawNonNullGraphics = g != null;
+        if (g != null) {
+            g.setColor(Color.RED);
+            g.fillRect(0, 0, 10, 10);
+            g.drawString("probe", 1, 1);
+            g.drawOval(0, 0, 5, 5);
+            g.getFontMetrics();
+            g.dispose();
+            paintedOk = true;
+        }
+        while (true) {
+            execute();
+        }
+    }
+
+    /** True if getGraphics() returned a non-null Graphics2D. */
+    public boolean sawNonNullGraphics() {
+        return sawNonNullGraphics;
+    }
+
+    /** True if the Graphics2D calls above ran without throwing. */
+    public boolean paintedOk() {
+        return paintedOk;
+    }
+}
