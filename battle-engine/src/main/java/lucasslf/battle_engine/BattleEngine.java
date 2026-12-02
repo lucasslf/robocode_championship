@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Random;
 import java.util.UUID;
 import lucasslf.battle_engine.recording.RecordingWriter;
+import robocode.AdvancedRobot;
 import robocode.BattleEndedEvent;
 import robocode.Bullet;
 import robocode.BulletHitBulletEvent;
@@ -47,17 +48,23 @@ import robocode.Droid;
  *   <li>The turn is recorded.</li>
  * </ol>
  *
- * <h2>Inactivity and match kill (slice 5)</h2>
- * A robot is <em>active</em> on a turn if it fires a bullet or is
- * involved in a bullet hit (as shooter or victim). Movement, turning,
- * scanning and ramming do not count — measured on the old engine
- * with probe robots (see {@code reference-battles/probe/README.md}):
- * a robot moving at full speed the whole round still starts
- * draining on turn 452, while a robot firing every 14 turns never
- * drains, and a robot hit 7 times early drains at last-hit + 451.
- * Once a robot has been inactive for more than
- * {@code inactivityTime} (default 450) turns it loses 0.1 energy
- * per turn until it acts again or dies; the drain is the classic
+ * <h2>Inactivity and match kill (slice 5, shared counter since the
+ * remaining-divergences work)</h2>
+ * ONE shared inactivity counter for the whole battle (spec section
+ * 13): it advances by one every turn and resets to 0 whenever the
+ * cumulative energy loss anywhere in the battle reaches 10 — firing
+ * costs, bullet damage, ram damage and deaths (a death counts as
+ * 10) all count; energy gains, wall damage and the drain itself do
+ * not. Movement, turning and scanning do not count. Proven on the
+ * old engine with probe robots (see
+ * {@code reference-battles/probe/README.md}): a robot firing
+ * power-1 shots every ~10 turns (never hitting anything) keeps a
+ * quiet robot at 100 energy for 1768 turns, and repeated rams (~1
+ * per 14 turns) keep both robots drain-free for 2549 turns. Once
+ * the counter has exceeded {@code inactivityTime} (default 450)
+ * every living robot loses 0.1 energy per turn until something
+ * loses 10 energy somewhere (usually a death, which resets the
+ * counter) or every robot is dead; the drain is the classic
  * Robocode rule. On top of that, the battle is <em>killed</em>
  * (ended at once, whole battle, not just the round) when it cannot
  * conclude: (a) every robot still alive is draining — extended
@@ -133,6 +140,46 @@ public final class BattleEngine {
      * the threshold is the configurable part.
      */
     private static final double INACTIVITY_DRAIN = 0.1;
+
+    /**
+     * The shared inactivity counter (spec section 13): ONE counter
+     * for the whole battle, not one per robot. It advances by one
+     * every turn (step 7 of the turn loop) and resets to 0 whenever
+     * the cumulative energy loss anywhere in the battle reaches 10
+     * (see {@link #energyLossAccumulator}). Once it exceeds
+     * {@code inactivityTime} (default 450 — so the drain starts
+     * after 451 inactive turns), every living robot loses 0.1 energy
+     * per turn. Proven on the old engine: a robot firing power-1
+     * shots (never hitting anything) keeps a quiet robot at 100
+     * energy for 1768 turns — the quiet robot never drains while the
+     * shooter keeps firing — and the drain starts exactly 451 turns
+     * after the shooter's last shot.
+     */
+    private long inactiveTurns;
+
+    /**
+     * Cumulative energy loss anywhere in the battle since the last
+     * inactivity reset. Firing costs, bullet damage, ram damage and
+     * deaths (a death counts as 10) all add to it; energy gains do
+     * not count, and neither do wall damage or the drain itself.
+     * Every 10 accumulated resets {@link #inactiveTurns} to 0, with
+     * any excess carrying over.
+     */
+    private double energyLossAccumulator;
+
+    /**
+     * Records energy lost anywhere in the battle toward the
+     * inactivity reset. Called for firing costs, bullet and ram
+     * damage, and deaths (10) — never for wall damage or the drain
+     * itself, and never for energy gains.
+     */
+    private void addEnergyLoss(double amount) {
+        energyLossAccumulator += amount;
+        while (energyLossAccumulator >= 10) {
+            energyLossAccumulator -= 10;
+            inactiveTurns = 0;
+        }
+    }
 
     /**
      * Why the match was killed early, or null: {@code "inactive"}
@@ -215,6 +262,8 @@ public final class BattleEngine {
     private void runRound(int roundNum) throws IOException {
         round = roundNum;
         turn = 0;
+        inactiveTurns = 0;
+        energyLossAccumulator = 0;
         roundActive = true;
         bullets.clear();
         for (RobotHost host : hosts) {
@@ -250,7 +299,31 @@ public final class BattleEngine {
         }
     }
 
-    /** Seeded start position and heading; same seed = same setup. */
+    /**
+     * True while {@link #applyTurnLocked} is simulating a turn. Events
+     * queued during the simulation carry the clock the robot will
+     * observe when they are dispatched (see {@link #eventTime()}).
+     */
+    private boolean inTurnSimulation;
+
+    /**
+     * The clock value an event queued right now should carry. The
+     * original engine advances the clock first and then simulates the
+     * turn, so an event generated during a turn carries that turn's
+     * number — the clock the handler observes at dispatch. Our
+     * {@code turn} is the 0-based label of the turn being simulated
+     * and is incremented only after the simulation, so an event
+     * generated during the simulation carries {@code turn + 1} (the
+     * original's turn number), while an event queued between turns
+     * (round/battle end) carries the current clock {@code turn}, which
+     * already counts the turns simulated. Before this, every event
+     * carried {@code turn} and handlers saw getTime() = event time + 1
+     * (proven by probe: 127/127 scans and 25/25 hits on this engine,
+     * 0 mismatches on the old engine).
+     */
+    long eventTime() {
+        return inTurnSimulation ? turn + 1 : turn;
+    }
     private void resetRobot(RobotHost host) {
         double margin = config.robotSize();
         double x = margin + random.nextDouble() * (config.battlefieldWidth() - 2 * margin);
@@ -286,7 +359,11 @@ public final class BattleEngine {
                 // Per-turn time limit: skipped turn for the stragglers.
                 for (RobotHost host : hosts) {
                     if (host.state.alive && !host.done && !host.parkedForCurrentTurn()) {
-                        host.queueEvent(new SkippedTurnEvent(turn));
+                        // The turn being skipped is the one about to
+                        // be simulated (label turn, original number
+                        // turn + 1): stamp the event with that number
+                        // so it matches the clock at dispatch.
+                        host.queueEventAt(new SkippedTurnEvent(turn + 1), turn + 1);
                         recordSkippedTurn(host);
                     }
                 }
@@ -303,6 +380,7 @@ public final class BattleEngine {
 
     /** One turn of physics, events and recording. Caller holds the lock. */
     private void applyTurnLocked() {
+        inTurnSimulation = true;
         // 1. Pending fires (fire() and setFire()), in host order.
         // Queued by the robot threads, created here — never by the
         // robots themselves — so shot order is deterministic. Each
@@ -343,10 +421,14 @@ public final class BattleEngine {
                 host.state.gunHeat = Math.max(0, host.state.gunHeat - config.gunCoolingRate());
             }
         }
-        // 6b. Inactivity (slice 5): drain, and kill the match if
-        // every robot still alive is draining. Runs before the status
-        // events and the turn record, so both show the drained energy.
+        // 6b. Inactivity (spec section 13): drain, and kill the
+        // match if every robot still alive is draining. Runs before
+        // the status events and the turn record, so both show the
+        // drained energy. The shared counter advances after this
+        // step (step 7 of the turn loop), so the drain uses the
+        // count as of the previous turn.
         applyInactivityLocked();
+        inactiveTurns++;
         // 7. Junior robots sync their public fields.
         for (RobotHost host : hosts) {
             host.syncJuniorRobot();
@@ -359,6 +441,10 @@ public final class BattleEngine {
         }
         // 9. Record the turn.
         recordTurn();
+        // All of this turn's events are queued; clear the flag before
+        // the clock advances so round/battle-end events queued after
+        // it carry the current clock (see eventTime()).
+        inTurnSimulation = false;
         totalTurns++;
         turn++;
         // Wake the parked robots: they dispatch their events, run
@@ -369,39 +455,27 @@ public final class BattleEngine {
     }
 
     /**
-     * Inactivity rule (slice 5), run once per turn after gun cooling.
-     * A robot inactive for more than {@code inactivityTime} turns
-     * loses {@link #INACTIVITY_DRAIN} energy; the drain kills at
-     * energy &lt;= 0 through {@link #damageRobot} (cause
-     * {@code "inactivity"}, no killer, no kill bonus). The drain
-     * itself is not activity, so it keeps ticking until the robot
-     * fires or is involved in a bullet hit again. If every robot
-     * still alive is draining, the battle cannot conclude — kill
-     * the match (reason {@code "inactive"}). A single survivor ends
-     * the round normally, so this only fires with 2+ alive.
+     * Inactivity rule (spec section 13), run once per turn after gun
+     * cooling. ONE shared counter for the whole battle: once it
+     * exceeds {@code inactivityTime} every living robot loses
+     * {@link #INACTIVITY_DRAIN} energy, and if more than one robot
+     * is still alive the match is killed (see runBattle — a killed
+     * round scores nothing). The counter itself advances after this
+     * step (step 7 of the turn loop), so the drain uses the count as
+     * of the previous turn — the drain starts on turn
+     * {@code inactivityTime + 1}, after that many inactive turns.
+     * The drain does not feed the accumulator and does not reset the
+     * counter, so once it starts it continues until something loses
+     * 10 energy somewhere (usually a death, which resets it).
      */
     private void applyInactivityLocked() {
-        for (RobotHost host : hosts) {
-            RobotState s = host.state;
-            if (!s.alive) {
-                continue;
-            }
-            if (turn - s.lastActivityTurn > config.inactivityTime()) {
-                damageRobot(host, INACTIVITY_DRAIN, null, "inactivity");
-            }
-        }
-        if (aliveCount() > 1) {
-            boolean allDraining = true;
+        if (inactiveTurns > config.inactivityTime()) {
             for (RobotHost host : hosts) {
-                if (!host.state.alive) {
-                    continue;
-                }
-                if (turn - host.state.lastActivityTurn <= config.inactivityTime()) {
-                    allDraining = false;
-                    break;
+                if (host.state.alive) {
+                    damageRobot(host, INACTIVITY_DRAIN, null, "inactivity");
                 }
             }
-            if (allDraining) {
+            if (aliveCount() > 1) {
                 matchKilledReason = "inactive";
             }
         }
@@ -491,9 +565,9 @@ public final class BattleEngine {
         }
         s.energy -= power;
         s.gunHeat = Rules.getGunHeat(power);
-        // Firing is activity (slice 5): it resets the inactivity
-        // counter, so a robot that keeps shooting never drains.
-        s.lastActivityTurn = turn;
+        // Firing costs energy, and energy lost anywhere feeds the
+        // shared inactivity accumulator (spec section 13).
+        addEnergyLoss(power);
         // Slice 4: the bullet starts at the firing robot's centre,
         // not at the muzzle. Measured on the old engine: a
         // bullet-bullet collision's logged bullet position is exactly
@@ -646,10 +720,22 @@ public final class BattleEngine {
             s.y = clampedY;
             s.velocity = 0;
             s.moveRemaining = 0;
-            if (wallDamage > 0) {
-                host.queueEvent(new HitWallEvent(wallBearing));
-                recordWallHit(host, wallDamage);
-                damageRobot(host, wallDamage, null, "wall");
+            // The wall-hit notice fires on every wall contact,
+            // whatever the damage (spec section 7; proven on the old
+            // engine: an advanced robot crawling at |velocity| = 1
+            // gets the notice with zero damage and no energy lost).
+            // Wall damage is advanced-robots only (spec section 7;
+            // proven: a basic robot driving into a wall at
+            // |velocity| = 8 loses nothing, an advanced robot loses
+            // max(|v| / 2 - 1, 0) = 3.0). The recording carries the
+            // damage actually dealt, not the computed figure — a
+            // basic robot's wall_hit line reads damage 0.
+            host.queueEvent(new HitWallEvent(wallBearing));
+            double dealt = (wallDamage > 0 && host.robot instanceof AdvancedRobot)
+                    ? wallDamage : 0;
+            recordWallHit(host, dealt);
+            if (dealt > 0) {
+                damageRobot(host, dealt, null, "wall");
             }
             return;
         }
@@ -774,14 +860,6 @@ public final class BattleEngine {
                         owner.state.energy = owner.state.energy + Rules.getBulletHitBonus(bullet.power);
                     }
                     damageRobot(target, damage, owner, "bullet");
-                    // A bullet hit is activity for both sides
-                    // (slice 5): the shooter dealt it, the victim
-                    // took it — both counters reset, so the drain
-                    // restarts only after the last hit + inactivityTime.
-                    if (owner != null) {
-                        owner.state.lastActivityTurn = turn;
-                    }
-                    target.state.lastActivityTurn = turn;
                     // Events carry post-damage energy.
                     if (owner != null) {
                         owner.queueEvent(new BulletHitEvent(target.name, target.state.energy, bullet.toBullet(target.name)));
@@ -1167,6 +1245,12 @@ public final class BattleEngine {
             return;
         }
         victim.state.energy -= amount;
+        // Bullet and ram damage feed the shared inactivity
+        // accumulator (spec section 13); wall damage and the drain
+        // itself do not. A death counts as 10 more (see killRobot).
+        if ("bullet".equals(kind) || "ram".equals(kind)) {
+            addEnergyLoss(amount);
+        }
         if (damager != null) {
             victim.lastDamager = damager.name;
             victim.lastDamageKind = kind;
@@ -1182,6 +1266,10 @@ public final class BattleEngine {
         }
         victim.state.alive = false;
         victim.dead = true;
+        // A death counts as 10 energy lost toward the inactivity
+        // reset (spec section 13) — so a drain that kills a robot
+        // resets the counter and stops the drain for the survivors.
+        addEnergyLoss(10);
         int rank = aliveCount() + 1; // 2nd in a 2-robot battle
         if (rank == 2) {
             victim.score.scoreSecond();
