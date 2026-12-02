@@ -1286,6 +1286,181 @@ drawn-round rate is still unverified against the old engine.
 Wall hits are 117.8/battle (was 17.6) because every low-speed
 contact is now recorded (item 2).
 
+**Real-bot compatibility (mirror ladder).** The smoke robots use
+a thin slice of the API; real RoboRumble bots use far more, and
+the mirror ladder (BeepBoop vs DrussGT calibration: new engine
+0-0, old engine 3406-2197) exposed thirteen compat gaps, all
+probe-proven on the old engine and FIXED here:
+
+- set* turns REPLACE, they do not add. A second
+  `setTurnGunRight(x)` replaces the pending remainder; the old
+  probe leaves gun/radar/body [0, 0, 0] after set 90 then set 10
+  at velocity 0, and `setAhead` replaces the same way (dist 29
+  then 18). The old code added, so a bot re-issuing
+  `setTurnGunRight(bearingError)` every turn spun its gun at max
+  rate forever and never fired — that was DrussGT going inert
+  (it scanned but never fired; its `onScannedRobot` was
+  dispatched 16 times in 120 turns but `queueFire` was never
+  called). The blocking `turnBody`/`turnGun`/`turnRadar` and
+  `turnAndMove` replace too, matching the old engine's
+  interruption semantics. Pinned by 11 self-test checks
+  (`testSetTurnReplaces`, A/B validated — reverting makes exactly
+  the 3 "after 10s" checks fail).
+- `getGraphics()` returns a non-null no-op Graphics2D. The old
+  engine always hands the bot one; HariSeldon died 50 times on
+  ours returning null (`Graphics2D.setColor` NPE). The no-op is a
+  PLACEHOLDER pending the visualizer: it is a real Graphics2D
+  backed by a throwaway 1x1 image, so every Graphics2D call
+  works and nothing is displayed or recorded — the `getGraphics()`
+  API and the onPaint dispatch path are kept in place so the
+  visualizer can later back this with its surface and make onPaint
+  output visible instead of discarded. Do not build visualizer
+  work on top of this note. Pinned by 2 self-test checks
+  (`testGraphicsNonNull`, A/B validated).
+- `getTeammates()` is null for a lone robot (not an empty array),
+  and `isTeammate()` is true for the robot's own name (both
+  probe-measured on the old engine). SandboxDT null-checks
+  `getTeammates()` to detect "no team" and indexes [0] on a
+  non-null array — our old empty array made it throw
+  `ArrayIndexOutOfBoundsException` in round 1 of every battle
+  while fighting fine on the old engine (4371-2538 vs Wiggins,
+  no errors, even with a wiped data dir). Pinned by 3 self-test
+  checks (`testTeammatesNullForLoneRobot`, A/B validated — the
+  two discriminating checks fail on revert).
+- No match kill for inactivity. The old engine has no match
+  kill, no draw detection and no maximum round length (spec
+  section 13): a round with no activity ends only because the
+  drain eventually kills the robots. Our engine killed the whole
+  match the first turn the drain started when more than one
+  robot was alive, which truncated real battles mid-way
+  (DrussGT vs Wiggins died at round 13 turn 1272 although both
+  robots were still moving, scanning and firing — 177 shots in
+  that round — with cumulative energy loss under 10 over 451
+  turns). The drain now runs until the robots die and the round
+  ends normally (drawn, or with a winner if the low-energy robot
+  dies first). FLAG: this contradicts an earlier decision
+  recorded in the BattleEngine doc, which said killing the match
+  "is what the user asked for" and is what makes a no-cap battle
+  terminate — that premise is wrong (the drain kills every robot
+  within 1000 turns of starting, and the battle is capped at
+  `config.rounds()`), so the kill was removed; the decision needs
+  re-confirming at review. The `maxConsecutiveDraws` backstop
+  (default 10, config-gated) is kept. Pinned by 9 rewritten
+  self-test checks (`testNoOpBattleDrawsAllRounds`,
+  `testInactivityDrain`, A/B validated).
+- Events keep dispatching after run() returns. Derp and Test0
+  went completely inert (0 shots in 50 rounds) although they
+  scanned: their run() returns immediately (Derp after only
+  `setTurnRadarRight(Infinity)`, 5 ms; Test0 after nothing,
+  0 ms) and their handlers do the fighting. Probe-proven: a
+  ReturnProbe whose run() only sets the radar spinning and
+  returns scores 3712 (bullet damage 2917, firsts 9) on the old
+  engine, 0 shots here before the fix. The robot thread now
+  parks on the turn gate after run() returns and dispatches
+  events until the round ends. Pinned by 3 self-test checks
+  (`testRunReturnStillDispatchesEvents`, A/B validated —
+  reverting makes exactly the 2 firing checks fail).
+- A FRESH robot instance every round. The old engine
+  re-instantiates the robot per round from the same class:
+  LifecycleProbe on the old engine shows a different identity
+  and an instance runCount of 1 every round, while a static
+  counter runs 1,2,3... Our engine reused one instance for the
+  whole battle. That was BeepBoop's 49x NPE: its enemy state
+  starts non-null, its own onRoundEnded nulls it, and round 2's
+  first doTurn dereferences it before the first scan repopulates
+  it — `GameState.updateWithoutScan` reading `enemyState.gameTime`
+  at round 2 turn 0 (not in onHitByBullet, as first assumed).
+  Jar and class robots are now re-instantiated per round (same
+  classloader, so statics persist, matching the old engine);
+  already-instantiated test robots are the exception and keep
+  one instance per battle so tests can read their state. Pinned
+  by 5 self-test checks (`testFreshInstancePerRound`, A/B
+  validated — reverting makes exactly the 3 discriminating
+  checks fail, including a reproduced round-2 NPE).
+
+- `setFire()` honors the bot's lead; blocking `fire()` keeps the
+  scan-time heading. Any fire issued while dispatching a
+  ScannedRobotEvent used to fly along the scan-time bearing to
+  the target's centre, discarding a lead aimed in the handler —
+  WaveSerpent/Maui/Dodger fired plenty but hit 1-3% (old engine:
+  bullet damage 2429/1974/1711 vs Wiggins). Probe-proven:
+  LeadProbe aims direct+30 degrees in onScannedRobot and calls
+  setFire — old engine bullet damage 0 (lead honored, bullets
+  miss), ours 500 before the fix (bullets flew direct). Now
+  setFire's heading resolves at bullet creation, after the next
+  turn's gun rotation; fire() from a scan handler still uses the
+  scan-time bearing (slice-6 evidence: aim error 0.02 degrees;
+  using the dispatch-time gun heading gives 5.27 degrees).
+  Pending-fire bullets are therefore created after the turn's
+  movement; a robot killed that turn drops its queued shot.
+  Pinned by 3 self-test checks (`testSetFireHonorsLead`, A/B
+  validated).
+- execute() from inside a handler does not starve the batch.
+  Test0's pattern is run() returns, onStatus polls
+  getAllEvents()/getGunHeat() and calls execute() every turn.
+  The nested execute() used to drain and dispatch the NEXT batch
+  before the current batch finished, so the same-turn
+  ScannedRobotEvent sat under an ever-growing recursion and never
+  dispatched (0 shots in 50 rounds; StackOverflowError in long
+  drawn rounds). A re-entrant wait now parks without draining —
+  the current batch finishes first (scan dispatches one turn
+  late, as on the old engine: ExecProbe) — and already-queued
+  events dispatch before parking again, so statuses stay on time
+  instead of lagging one more turn per batch. Pinned by
+  self-test checks (`testExecuteInStatusDispatchesScan`).
+- RobotStatus.getTime() equals the event time and the handler
+  clock (StatusTimeProbe on the old engine: all three equal every
+  turn). Ours carried the 0-based simulation label, one less, so
+  freshness checks against the status clock saw every scan as
+  stale. Pinned by self-test checks
+  (`testStatusTimeEqualsEventTime`).
+- getAllEvents() lists the current turn's events including
+  custom events, never the StatusEvent, in priority order
+  (AllEventsProbe: polled from onStatus, [ScannedRobotEvent,
+  CustomEvent] with scan priority raised to 90; a gunCool custom
+  event appears from the turn the gun cools). Ours listed the
+  status and never custom events — Test0 polls getAllEvents for
+  its scan + gunCool trigger, so it never fired. Custom
+  conditions are now tested at dispatch start and satisfied ones
+  join the batch (onCustomEvent dispatches in priority order),
+  and setEventPriority actually applies to queued events (it was
+  stored but never used). Pinned by self-test checks
+  (`testGetAllEventsContents`).
+- Robot-visible names carry the jar version: "name version"
+  (NameProbe on the old engine: own getName() "probe.NameProbe
+  1.0", scan/hit/bullet-owner names "lucasslf.Wiggins 0.6").
+  Real bots parse the string — Derp threw
+  StringIndexOutOfBoundsException (index 16, length 16) on our
+  version-less name. The loader now reads robot.version and every
+  observable name (getName, scan/hit/death events, bullet owner)
+  uses it; results, recording and score keys keep the short
+  name, matching the old runner's BattleResult. Pinned by
+  self-test checks (`testVersionedRobotNames`).
+
+- Built-in condition names are fully qualified
+  ("robocode.RadarTurnCompleteCondition") and a plain Condition's
+  default name is its class name (CondNameProbe). This was
+  Test0's final gate: it identifies its radar-complete custom
+  event by that name, and with our unqualified name it never
+  fired (0 shots in 50 rounds; 76 shots in 5 rounds with the
+  qualified name, A/B measured on the real bot). Pinned by
+  self-test checks (`testConditionNames`, A/B validated).
+- Round-start status notice at clock 0, delivered before run()
+  is invoked (probe: first onStatus clock=evTime=statusTime=0,
+  ahead of the run() body; spec section 14). Ours delivered the
+  first status at clock 1 after an idle simulated turn, so
+  setup done in a first onStatus (Test0 registers its custom
+  events there) applied a turn late. Pinned by self-test checks
+  (`testStatusTimeEqualsEventTime`, A/B validated).
+
+Scope probe (all 11 sample bots vs Wiggins, 50 rounds, seed 1)
+after these fixes: see the session report; per-robot shot counts
+must be taken from the recordings — the probe's `shots=` is the
+battle total for both robots. Known residuals: Derp still throws
+one StringIndexOutOfBoundsException (index 16, length 16) in
+round 1 and scores well below its old-engine mark, and Test0
+fires but hits rarely; both are noted in the session report.
+
 ## API surface
 
 The compat layer covers the classes real jars link against:
@@ -1308,7 +1483,7 @@ the internet from here), so the local build is plain `javac`/`java`
 — no downloads, no test framework. CI runs the same script.
 
 ```sh
-sh battle-engine/build.sh        # compile + EngineSelfTest (173 checks)
+sh battle-engine/build.sh        # compile + EngineSelfTest (219 checks)
 sh battle-engine/build.sh demo   # full battle, SmokeBotA vs SmokeBotB
 ```
 
@@ -1324,8 +1499,12 @@ stdout, exactly as the old runner did.
   in slice 5, 90 in slice 4, 70 in slice 3, 49 in slice 2, 21 in
   slice 1): a no-op pair is killed for inactivity
   in round 1 (452 turn events, scores 0, `endReason` inactive —
-  the test that OOM'd when the cap was removed), determinism,
-  non-default config (DuelRobot vs NoOp, 10 rounds), shooting,
+  the test that OOM'd when the cap was removed). Historical note:
+  the inactivity match-kill described here has since been removed
+  (real-bot compat work, 2026-12-02 — the old engine has no match
+  kill; the drain ends the round instead), so a no-op pair now
+  draws all rounds; see the real-bot compatibility section above.
+  Determinism, non-default config (DuelRobot vs NoOp, 10 rounds), shooting,
   movement. New slice-5 checks: the drain starts on turn 451
   (−0.1, energy 99.9) and movement does not reset it; a robot
   that keeps firing is never flagged (real fight completes,
