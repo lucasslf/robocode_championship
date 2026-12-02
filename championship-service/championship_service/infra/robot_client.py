@@ -25,9 +25,10 @@ def _base_url():
         'ROBOT_SERVICE_URL', 'http://robot-service:8080').rstrip('/')
 
 
-def _get_json(path):
+def _get_json(path, headers=None):
     request = urllib.request.Request(
-        f'{_base_url()}{path}', headers={'Accept': 'application/json'})
+        f'{_base_url()}{path}',
+        headers={'Accept': 'application/json', **(headers or {})})
     try:
         with urllib.request.urlopen(request, timeout=10) as response:
             return json.loads(response.read().decode('utf-8'))
@@ -35,7 +36,8 @@ def _get_json(path):
         if error.code == 404:
             return None
         raise RobotServiceError(
-            f'robot-service returned {error.code}') from error
+            f'robot-service returned {error.code}',
+            status=error.code) from error
     except (urllib.error.URLError, TimeoutError, ValueError) as error:
         raise RobotServiceError('robot-service is unavailable') from error
 
@@ -60,3 +62,17 @@ def list_robots():
 def get_versions(robot_id):
     data = _get_json(f'/robots/{robot_id}/versions')
     return data if isinstance(data, list) else []
+
+
+def get_current_user(token):
+    """Account behind a JWT, re-checked against robot-service's DB
+    (slice 8): deactivation or a role change there takes effect here
+    immediately instead of at token expiry. Raises RobotServiceError
+    with status 401 for a deactivated/unknown user, 502 when
+    robot-service is unreachable."""
+    data = _get_json(
+        '/auth/me', headers={'Authorization': f'Bearer {token}'})
+    user = data.get('user') if isinstance(data, dict) else None
+    if not user:
+        raise RobotServiceError('robot-service returned no user')
+    return user
