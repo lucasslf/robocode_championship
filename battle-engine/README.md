@@ -50,15 +50,24 @@ boundaries: when a robot wakes after a turn, it first dispatches its
 queued events (in time/priority order — `Event.compareTo`: time
 ascending, then priority descending), then resumes its blocking call.
 
-**Per-turn time limit (slice 1 sandboxing):** a robot that does not
-park within `maxTurnWaitMillis` (default 6 ms — the old engine's
-per-turn CPU slice measured ~5.4 ms on this machine, CpuProbe
-2026-12-02; the earlier 1000 ms default granted heavy bots ~185x
-the compute and distorted the mirror ladder) gets a skipped turn
-(`SkippedTurnEvent`) and the engine moves on. Full isolation
-(separate classloaders per robot are already in place via
-`RobotLoader`; CPU/memory limits, SecurityManager-style sandboxing)
-is a later slice.
+**Per-robot CPU budget:** each robot is charged its own thread CPU
+time against `maxTurnWaitMillis` per turn (default 6 ms — the old
+engine's per-turn CPU slice measured ~5.4 ms on this machine,
+CpuProbe 2026-12-02; ten times that on the first turn; the earlier
+1000 ms default granted heavy bots ~185x the compute and distorted
+the mirror ladder). A robot that overruns gets skipped turns
+(`SkippedTurnEvent`, queued events cleared) while its thread keeps
+working, paced at one budget of wall time per skipped turn; a light
+robot is never skipped because its opponent is heavy, which the
+earlier shared wall-clock deadline did. Sleeping/waiting robots are
+skipped at the same pace (sleep counts against the old slice too;
+a robot merely blocked on the engine lock is starved, not sleeping,
+and is not skipped for it),
+and `maxTurnWallMillis` (default 100 ms) bounds how long a
+runnable-but-starved robot can hold a turn, so a hung robot cannot
+stall a battle. Full isolation (separate classloaders per robot are
+already in place via `RobotLoader`; memory limits,
+SecurityManager-style sandboxing) is a later slice.
 
 ## Engine/robot boundary
 
@@ -112,9 +121,10 @@ both inherent, not bugs:
   `Utils.getRandom()`) are outside the engine's control, exactly as
   in Robocode. The old engine was non-deterministic for the same
   reason (plus unseeded start positions).
-- The per-turn time limit is wall-clock: a robot that misses it gets
-  a skipped turn, which is timing-dependent. Well-behaved robots
-  never trigger it.
+- The per-robot CPU budget is machine-dependent, as is the old
+  engine's calibrated slice: a robot that overruns it gets skipped
+  turns, which is timing-dependent. Tests that need determinism pin
+  the budget to 1000 ms (effectively unlimited).
 
 ## Recording
 
@@ -1584,12 +1594,30 @@ hold (Spearman rho 0.538). Probe-proven causes fixed here:
 - Data quota decreases by bytes in the data directory
   (200000 minus used), as on the old engine.
 
-Still open: Test0 remains far below old-engine damage; BeepBoop
-still loses heavily to WaveSerpent/HariSeldon; event
-priority/interruptibility and the old 150-turn end timer are
-unprobed/unimplemented. Data directories remain per-battle under
-the system temp dir (old: robots/.data/<package>/<Robot>.data,
-wiped per battle in the ladder, persistent across rounds in both).
+Second pass (same day) fixed setFire heading resolution (gun
+heading at call time, not after the next rotation), bullet creation
+timing (created before movement, moves on the creation turn), event
+queue semantics (getAllEvents is the remaining queue, custom
+conditions are not duplicate-tested, stale events drop,
+setInterruptible unwinds, CustomEvent priority 0), and scan()/fire()
+ticking a turn. BeepBoop-WaveSerpent went 406-5348 to 3924-2448
+(old 4757-919); Test0 scans recovered 3812 to 13592.
+
+Third pass (same day) replaced the shared wall-clock deadline with
+per-robot CPU accounting (above), implemented the scan flag
+(moved/turned this turn, explicit scan, or satisfied wait
+condition — a frozen radar scans while the gun turns), and made
+waitFor match the old engine: it always ticks at least one turn,
+tests the condition at entry, at dispatch start, and after each
+tick, and a condition true before a tick sets the scan flag for
+that tick. Queued non-critical events clear on a skipped turn.
+
+Still open: Test0 remains below its old-engine mark and BeepBoop
+below old at the 6 ms budget; the old 150-turn end timer and
+shuffled processing order are unimplemented. Data directories
+remain per-battle under the system temp dir (old:
+robots/.data/<package>/<Robot>.data, wiped per battle in the
+ladder, persistent across rounds in both).
 
 ## What's deferred (later slices)
 
