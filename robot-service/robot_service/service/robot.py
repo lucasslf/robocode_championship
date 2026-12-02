@@ -1,33 +1,224 @@
-import uuid
+"""Robot ownership and versions (app slice 2)."""
 
+from datetime import datetime, timezone
+from uuid import UUID
 
-from robot_service.domain.robot import RobotDomain
+from robot_service.domain.account import ROLE_ADMIN
 from robot_service.domain.repository import Repository
+from robot_service.domain.robot import Robot, RobotVersion
+from robot_service.infra.db import db
+from robot_service.infra.scanner import extract_robot_metadata
+from robot_service.infra.upload import save_robot_file
 
 
-def add_robot(data, file):
+class RobotError(Exception):
+    def __init__(self, message, status=400):
+        super().__init__(message)
+        self.message = message
+        self.status = status
 
-    robot = RobotDomain(
-        robot_id=uuid.uuid4(),
-        name=data['name'],
+
+def _utcnow():
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def parse_bool(value, field):
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        lowered = value.strip().lower()
+        if lowered in ('true', '1', 'yes'):
+            return True
+        if lowered in ('false', '0', 'no'):
+            return False
+    raise RobotError(f'{field} must be true or false')
+
+
+def _validate_name(name):
+    if not isinstance(name, str) or not name.strip():
+        raise RobotError('robot name is required')
+    name = name.strip()
+    if len(name) > 64:
+        raise RobotError('robot name must be at most 64 characters')
+    return name
+
+
+def _check_name_available(owner_id, name, exclude_robot_id=None):
+    # Names are unique per owner among live robots, not globally.
+    query = db.select(Robot).where(
+        Robot.owner_id == owner_id,
+        Robot.name == name,
+        Robot.deleted_at.is_(None),
     )
-    robot.add_file(file)
+    if exclude_robot_id is not None:
+        query = query.where(Robot.id != exclude_robot_id)
+    if db.session.execute(query).scalar_one_or_none() is not None:
+        raise RobotError(
+            'you already have a robot with that name', status=409)
+
+
+def add_robot(owner, data, file):
+    """Create a robot from an uploaded jar. The jar is required and
+    has already passed the malicious-code scan in the API layer.
+    Name is inferred from the jar unless explicitly provided;
+    ai_built must be declared explicitly."""
+    if 'ai_built' not in data:
+        raise RobotError(
+            'ai_built declaration is required (true or false)')
+    ai_built = parse_bool(data.get('ai_built'), 'ai_built')
+    metadata = extract_robot_metadata(file)
+    name = _validate_name(data.get('name') or metadata['name'])
+    _check_name_available(owner.id, name)
+
+    file_name = save_robot_file(file)
+    robot = Robot(
+        name=name,
+        file_name=file_name,
+        owner_id=owner.id,
+        ai_built=ai_built,
+        ladder_participation=(
+            parse_bool(data['ladder_participation'],
+                       'ladder_participation')
+            if 'ladder_participation' in data else True),
+        private_ladder_allowed=(
+            parse_bool(data['private_ladder_allowed'],
+                       'private_ladder_allowed')
+            if 'private_ladder_allowed' in data else True),
+    )
+    version = RobotVersion(
+        robot=robot,
+        version_label=metadata['version_label'],
+        classname=metadata['classname'],
+        file_name=file_name,
+        is_active=True,
+    )
+    db.session.add(version)
     Repository.save(robot)
     return robot
 
 
-def get_robots():
+def get_robots(owner_id=None, ai_built=None):
     robots = Repository.get()
+    if owner_id is not None:
+        robots = [r for r in robots if str(r.owner_id) == str(owner_id)]
+    if ai_built is not None:
+        robots = [r for r in robots if bool(r.ai_built) == ai_built]
     return robots
+
+
+def get_robot(robot_id):
+    try:
+        robot_id = UUID(str(robot_id))
+    except (ValueError, AttributeError):
+        raise RobotError('robot not found', status=404)
+    robot = Repository.get(robot_id)
+    if robot is None:
+        raise RobotError('robot not found', status=404)
+    return robot
 
 
 def get_robots_by_id(robot_id):
-    robots = Repository.get(robot_id)
-    return robots
+    if isinstance(robot_id, list):
+        ids = []
+        for value in robot_id:
+            try:
+                ids.append(UUID(str(value)))
+            except ValueError:
+                continue
+        return Repository.get(ids)
+    return get_robot(robot_id)
 
 
-def delete_robot(robot_id):
-    Repository.delete(robot_id)
+def _require_owner_or_admin(user, robot):
+    if user.role == ROLE_ADMIN:
+        return
+    if robot.owner_id is None or robot.owner_id != user.id:
+        raise RobotError(
+            'only the robot owner or an admin can do that', status=403)
+
+
+def update_robot(user, robot_id, data):
+    robot = get_robot(robot_id)
+    _require_owner_or_admin(user, robot)
+    if not isinstance(data, dict) or not data:
+        raise RobotError('JSON body with fields to update is required')
+    if 'name' in data:
+        name = _validate_name(data['name'])
+        _check_name_available(robot.owner_id, name,
+                              exclude_robot_id=robot.id)
+        robot.name = name
+    if 'ladder_participation' in data:
+        robot.ladder_participation = parse_bool(
+            data['ladder_participation'], 'ladder_participation')
+    if 'private_ladder_allowed' in data:
+        robot.private_ladder_allowed = parse_bool(
+            data['private_ladder_allowed'], 'private_ladder_allowed')
+    if 'ai_built' in data:
+        # Declared at registration; only an admin may correct it, so a
+        # robot cannot quietly switch human/AI pipelines.
+        if user.role != ROLE_ADMIN:
+            raise RobotError(
+                'ai_built is declared at registration and can only be '
+                'corrected by an admin', status=403)
+        robot.ai_built = parse_bool(data['ai_built'], 'ai_built')
+    Repository.commit()
+    return robot
+
+
+def add_version(user, robot_id, file, activate=True):
+    robot = get_robot(robot_id)
+    _require_owner_or_admin(user, robot)
+    metadata = extract_robot_metadata(file)
+    file_name = save_robot_file(file)
+    version = RobotVersion(
+        robot=robot,
+        version_label=metadata['version_label'],
+        classname=metadata['classname'],
+        file_name=file_name,
+        is_active=False,
+    )
+    db.session.add(version)
+    if activate:
+        _activate(robot, version)
+        Repository.save(robot)  # re-emits RobotCreated with new jar
+    else:
+        Repository.commit()
+    return version
+
+
+def activate_version(user, robot_id, version_id):
+    robot = get_robot(robot_id)
+    _require_owner_or_admin(user, robot)
+    try:
+        version_id = UUID(str(version_id))
+    except ValueError:
+        raise RobotError('version not found', status=404)
+    version = db.session.get(RobotVersion, version_id)
+    if version is None or version.robot_id != robot.id:
+        raise RobotError('version not found', status=404)
+    _activate(robot, version)
+    Repository.save(robot)
+    return version
+
+
+def _activate(robot, version):
+    for other in robot.versions:
+        other.is_active = other.id == version.id
+    version.is_active = True
+    robot.file_name = version.file_name
+
+
+def list_versions(robot_id):
+    robot = get_robot(robot_id)
+    return list(robot.versions)
+
+
+def delete_robot(user, robot_id):
+    robot = get_robot(robot_id)
+    _require_owner_or_admin(user, robot)
+    # Soft delete: history/standings stay intact, reads hide it.
+    robot.deleted_at = _utcnow()
+    Repository.commit()
 
 
 def check_robots_existence(robot_ids):

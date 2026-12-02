@@ -16,6 +16,7 @@ CHAMP_URL="${CHAMP_URL:-http://localhost:8081}"
 
 json_field() { python3 -c "import sys,json; print(json.load(sys.stdin)$1)"; }
 
+
 echo "== waiting for robot-service =="
 for _ in $(seq 1 60); do
   if $CURL "$ROBOT_URL/robots/" >/dev/null 2>&1; then break; fi
@@ -24,9 +25,16 @@ done
 $CURL "$ROBOT_URL/robots/" >/dev/null || { echo "robot-service never became ready"; exit 1; }
 echo "robot-service is up"
 
+# Robot uploads require auth: log in as the seeded smoke admin
+# (ADMIN_USERNAME/ADMIN_PASSWORD in .env; defaults match CI).
+TOKEN=$($CURL -X POST -H 'Content-Type: application/json' \
+  -d "{\"username\":\"${ADMIN_USERNAME:-smoke-admin}\",\"password\":\"${ADMIN_PASSWORD:-smoke-admin-password}\"}" \
+  "$ROBOT_URL/auth/login" | json_field "['token']")
+AUTH=(-H "Authorization: Bearer $TOKEN")
+
 echo "== uploading smoke robots =="
-ROBOT_A_ID=$($CURL -F "name=SmokeBotA" -F "file=@smoke-test/smoke.SmokeBotA_1.0.jar" "$ROBOT_URL/robots/" | json_field "['id']")
-ROBOT_B_ID=$($CURL -F "name=SmokeBotB" -F "file=@smoke-test/smoke.SmokeBotB_1.0.jar" "$ROBOT_URL/robots/" | json_field "['id']")
+ROBOT_A_ID=$($CURL "${AUTH[@]}" -F "name=SmokeBotA" -F "ai_built=false" -F "file=@smoke-test/smoke.SmokeBotA_1.0.jar" "$ROBOT_URL/robots/" | json_field "['id']")
+ROBOT_B_ID=$($CURL "${AUTH[@]}" -F "name=SmokeBotB" -F "ai_built=false" -F "file=@smoke-test/smoke.SmokeBotB_1.0.jar" "$ROBOT_URL/robots/" | json_field "['id']")
 echo "robot A: $ROBOT_A_ID"
 echo "robot B: $ROBOT_B_ID"
 

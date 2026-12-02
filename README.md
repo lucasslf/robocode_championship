@@ -12,9 +12,9 @@ this system. Existing Java robot jars keep working unchanged.
 ## Current status
 
 Backend only. There is no frontend yet. Accounts and auth exist in
-robot-service (invite-only registration, JWT login, API keys), but the
-existing robot/championship APIs do not enforce auth yet — that lands
-with robot ownership. Championships are still driven through the APIs
+robot-service (invite-only registration, JWT login, API keys) and robot
+write endpoints enforce ownership; championship APIs do not enforce auth
+yet. Championships are still driven through the APIs
 (see the smoke tests for the full flow).
 
 What works today:
@@ -32,7 +32,7 @@ What works today:
   and residual differences remain. Competitive parity is a goal, not a
   claim yet. See `battle-engine/README.md` for the fidelity log.
 
-Not yet: frontend/app, robot ownership, public or private
+Not yet: frontend/app, public or private
 ladders, a recording visualizer, and runtime sandboxing (see
 "Security posture" below).
 
@@ -156,6 +156,22 @@ Configuration via environment (compose passes these through from
   invite codes for everyone else. Remove `ADMIN_PASSWORD` from the
   environment after seeding.
 - `AUTH_TOKEN_TTL_HOURS` — optional token lifetime (default 24).
+
+### Robots and ownership
+
+Creating a robot requires uploading its jar plus an explicit `ai_built`
+declaration (`true`/`false`); the name is inferred from the jar's
+`robot.classname` unless provided, and names are unique per owner.
+Reads (`GET /robots/`, `GET /robots/<id>`, versions) are guest-readable;
+writes require auth and are owner-only (admin override). Endpoints:
+`POST /robots/`, `PATCH /robots/<id>` (rename, `ladder_participation`,
+`private_ladder_allowed`; `ai_built` correction is admin-only),
+`DELETE /robots/<id>` (soft delete), `POST /robots/<id>/versions`
+(new jar; activates by default, `activate=false` to stage it),
+`POST /robots/<id>/versions/<version_id>/activate`. Exactly one version
+is active per robot; activating re-emits `RobotCreated` with the new jar
+URL (additive `owner_id`/`ai_built`/`version_*` fields). Private-ladder
+permission defaults to allowed (opt-out).
 
 ## Testing and CI
 
