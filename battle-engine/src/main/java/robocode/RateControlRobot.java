@@ -77,9 +77,14 @@ public class RateControlRobot extends TeamRobot {
     @Override
     public void execute() {
         // Apply the rates as one-turn set commands, then execute.
+        // A zero velocity rate brakes to a stop (probe-measured
+        // pass 4: velocity 5 -> 3 -> 1 -> 0); it must cancel the
+        // previous unbounded move, not leave it running.
         if (velocityRate != 0) {
             setAhead(velocityRate > 0 ? Double.MAX_VALUE : -Double.MAX_VALUE);
             setMaxVelocity(Math.abs(velocityRate));
+        } else {
+            setAhead(0);
         }
         if (turnRate != 0) {
             setTurnRight(turnRate);
