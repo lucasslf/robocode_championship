@@ -26,6 +26,7 @@ public final class BattleConfig {
     private final int sentryBorderSize;
     private final boolean hideEnemyNames;
     private final int maxTurnWaitMillis;
+    private final int maxTurnWallMillis;
     private final double initialEnergy;
     private final double robotSize;
     private final double initialGunHeat;
@@ -44,6 +45,7 @@ public final class BattleConfig {
         this.sentryBorderSize = b.sentryBorderSize;
         this.hideEnemyNames = b.hideEnemyNames;
         this.maxTurnWaitMillis = b.maxTurnWaitMillis;
+        this.maxTurnWallMillis = b.maxTurnWallMillis;
         this.initialEnergy = b.initialEnergy;
         this.robotSize = b.robotSize;
         this.initialGunHeat = b.initialGunHeat;
@@ -136,14 +138,34 @@ public final class BattleConfig {
     }
 
     /**
-     * Per-turn time limit: how long the engine waits for every robot
-     * to park (finish its turn's work) before advancing the turn
-     * anyway. A robot that misses the deadline gets a skipped turn.
-     * This is the slice 1 sandboxing limit; full isolation is a later
-     * slice.
+     * Per-robot CPU budget per turn, in milliseconds of robot-thread
+     * CPU time (pass 3, probe-proven 2026-12-02: the old engine's
+     * slice is about 5.4 ms on this machine, ten times larger on the
+     * first turn; a robot that overruns it gets skipped turns while
+     * its thread keeps working). The name is kept from the earlier
+     * shared wall-clock deadline for compatibility: pinning it to
+     * 1000 still means an effectively unlimited budget. A robot
+     * that parks within its budget is never skipped because an
+     * opponent is heavy — the budget is accounted per host from
+     * thread CPU time, not from a shared deadline.
      */
     public int maxTurnWaitMillis() {
         return maxTurnWaitMillis;
+    }
+
+    /**
+     * Wall-clock safety bound per turn phase, in milliseconds: a
+     * robot that neither parks nor consumes CPU (sleeping, blocked
+     * on its own locks or I/O, or starved by the scheduler) is
+     * skipped once this bound passes, so a hung robot cannot stall
+     * a battle forever. Sleeping counts against the old engine's
+     * slice too (probe: sleep(30) skips about 5 turns), so a
+     * sleeping/blocked robot is skipped at the CPU-budget pace;
+     * this bound only caps how long a runnable-but-starved robot
+     * can hold the turn.
+     */
+    public int maxTurnWallMillis() {
+        return maxTurnWallMillis;
     }
 
     public double initialEnergy() {
@@ -224,8 +246,10 @@ public final class BattleConfig {
         // Old engine per-turn CPU slice measured ~5.4 ms on this
         // machine (CpuProbe, 2026-12-02); 1000 ms granted heavy
         // bots ~185x the compute and distorted the mirror ladder
-        // (Anastasia). Wall-clock deadline shared by both robots.
+        // (Anastasia). Per-robot CPU budget (pass 3); the first
+        // turn gets ten times this, as on the old engine.
         private int maxTurnWaitMillis = 6;
+        private int maxTurnWallMillis = 100;
         private double initialEnergy = 100.0;
         private double robotSize = 36.0;
         private double initialGunHeat = 3.0;
@@ -287,6 +311,11 @@ public final class BattleConfig {
             return this;
         }
 
+        public Builder maxTurnWallMillis(int m) {
+            this.maxTurnWallMillis = m;
+            return this;
+        }
+
         public Builder initialEnergy(double e) {
             this.initialEnergy = e;
             return this;
@@ -327,6 +356,12 @@ public final class BattleConfig {
             }
             if (maxConsecutiveDraws < 0) {
                 throw new IllegalArgumentException("maxConsecutiveDraws must be >= 0");
+            }
+            if (maxTurnWaitMillis < 1) {
+                throw new IllegalArgumentException("maxTurnWaitMillis must be >= 1");
+            }
+            if (maxTurnWallMillis < 1) {
+                throw new IllegalArgumentException("maxTurnWallMillis must be >= 1");
             }
             if (initialEnergy <= 0) {
                 throw new IllegalArgumentException("initialEnergy must be > 0");
