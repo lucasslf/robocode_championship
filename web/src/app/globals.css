@@ -122,6 +122,7 @@ form.stack label {
 
 input[type="text"],
 input[type="password"],
+input[type="number"],
 input[type="file"] {
   width: 100%;
   border: 1px solid var(--border);

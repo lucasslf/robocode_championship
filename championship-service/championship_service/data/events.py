@@ -1,5 +1,5 @@
 from datetime import datetime, timezone
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from logging import getLogger
 from typing import Optional
 from uuid import UUID, uuid4
@@ -16,9 +16,19 @@ class BattleEvent:
     battle_result_robot_2: Optional[dict]
     created_at: datetime
     event: str
+    # Additive (slice 5): when a battle entry is a specific robot
+    # version, robot_1/robot_2 carry the entry (version) id and these
+    # fields tell battle-service which jar to run. Absent for legacy
+    # battles, where battle-service looks the robot up as before.
+    robot_1_url: Optional[str] = field(default=None)
+    robot_2_url: Optional[str] = field(default=None)
+    robot_1_name: Optional[str] = field(default=None)
+    robot_2_name: Optional[str] = field(default=None)
 
     @classmethod
-    def battle_created(cls, championship_id: UUID, robot_1: UUID, robot_2: UUID):
+    def battle_created(cls, championship_id: UUID, robot_1: UUID, robot_2: UUID,
+                       robot_1_url=None, robot_2_url=None,
+                       robot_1_name=None, robot_2_name=None):
 
         return cls(
             id=uuid4(),
@@ -30,6 +40,10 @@ class BattleEvent:
             battle_result_robot_2=None,
             created_at=datetime.now(timezone.utc),
             event='BattleCreated',
+            robot_1_url=robot_1_url,
+            robot_2_url=robot_2_url,
+            robot_1_name=robot_1_name,
+            robot_2_name=robot_2_name,
         )
 
     @classmethod
@@ -46,6 +60,10 @@ class BattleEvent:
                 'battle_result_robot_2'] if 'battle_result_robot_2' in message else None,
             created_at=datetime.fromisoformat(message['created_at']),
             event=message['event'],
+            robot_1_url=message.get('robot_1_url'),
+            robot_2_url=message.get('robot_2_url'),
+            robot_1_name=message.get('robot_1_name'),
+            robot_2_name=message.get('robot_2_name'),
         )
 
 
@@ -57,9 +75,20 @@ class ChampionshipEvent:
     robots: Optional[list]
     created_at: datetime
     event: str
+    # Additive (slice 5, private ladders): entries snapshot the chosen
+    # robot versions; visibility/owner travel with the event so a
+    # replayed ChampionshipCreated can never resurrect a private
+    # ladder as public. All absent on pre-slice-5 events.
+    entries: Optional[list] = field(default=None)
+    battles_per_pairing: Optional[int] = field(default=None)
+    visibility: Optional[str] = field(default=None)
+    owner_id: Optional[str] = field(default=None)
 
     @classmethod
-    def championship_created(cls, championship_id: UUID, championship_name: str, robots: list):
+    def championship_created(cls, championship_id: UUID, championship_name: str,
+                             robots: list, entries=None,
+                             battles_per_pairing=None, visibility=None,
+                             owner_id=None):
 
         return cls(
             id=uuid4(),
@@ -68,10 +97,15 @@ class ChampionshipEvent:
             robots=robots,
             created_at=datetime.now(timezone.utc),
             event='ChampionshipCreated',
+            entries=entries,
+            battles_per_pairing=battles_per_pairing,
+            visibility=visibility,
+            owner_id=str(owner_id) if owner_id else None,
         )
 
     @classmethod
-    def championship_started(cls, championship_id: UUID, robots: list):
+    def championship_started(cls, championship_id: UUID, robots: list,
+                             entries=None, battles_per_pairing=None):
 
         return cls(
             id=uuid4(),
@@ -80,6 +114,8 @@ class ChampionshipEvent:
             robots=robots,
             created_at=datetime.now(timezone.utc),
             event='ChampionshipStarted',
+            entries=entries,
+            battles_per_pairing=battles_per_pairing,
         )
 
     @classmethod
@@ -120,6 +156,10 @@ class ChampionshipEvent:
             ),
             created_at=datetime.fromisoformat(message['created_at']),
             event=message['event'],
+            entries=message.get('entries'),
+            battles_per_pairing=message.get('battles_per_pairing'),
+            visibility=message.get('visibility'),
+            owner_id=message.get('owner_id'),
         )
 
 

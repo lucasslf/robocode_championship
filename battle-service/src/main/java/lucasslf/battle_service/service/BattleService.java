@@ -13,7 +13,8 @@ public class BattleService {
     BattleManager battleManager;
 
     public void handle(BattleCreatedEvent event){
-        Battle battle = new Battle(event.getBattleId(),event.getChampionshipId(), event.getRobot1(), event.getRobot2());
+        Battle battle = new Battle(event.getBattleId(), event.getChampionshipId(), event.getRobot1(), event.getRobot2(),
+                event.getRobot1Url(), event.getRobot2Url(), event.getRobot1Name(), event.getRobot2Name());
         battleManager.runBattle(battle);
     }
 }

@@ -98,3 +98,25 @@ class TestHandleChampionshipCreated:
         mocked_check.assert_called_once()
         mocked_sender.send.assert_called_once()
         assert mocked_sender.send.call_args[0][0].event == 'ChampionshipInvalidated'
+
+
+    def test_two_versions_of_one_robot_validates(self, monkeypatch):
+        mocked_sender = MagicMock()
+        monkeypatch.setattr(
+            championship_messaging, 'championship_message_sender', mocked_sender
+        )
+        mocked_check = MagicMock(return_value=True)
+        monkeypatch.setattr(
+            championship_messaging.robot, 'check_robots_existence', mocked_check
+        )
+        championship_id, robot_id = uuid4(), uuid4()
+        event = _event(championship_id, [robot_id])
+        event['entries'] = [
+            {'entry_id': str(uuid4()), 'robot_id': str(robot_id)},
+            {'entry_id': str(uuid4()), 'robot_id': str(robot_id)},
+        ]
+
+        _consumer()._handle_championship_created(event)
+
+        mocked_check.assert_called_once_with([robot_id])
+        assert mocked_sender.send.call_args[0][0].event == 'ChampionshipValidated'

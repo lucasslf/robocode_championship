@@ -14,6 +14,11 @@ class CurrentState:
     name: Optional[str]
     status: Optional[str]
     robots: Optional[list]
+    # Slice 5 (private ladders); defaults keep legacy states valid.
+    entries: Optional[list] = None
+    battles_per_pairing: int = 1
+    visibility: str = 'public'
+    owner_id: Optional[str] = None
 
 
 class Championship:
@@ -30,10 +35,15 @@ class Championship:
         self.current_state = CurrentState(championship_id, None, 'transient', [])
 
     @classmethod
-    def create(cls, championship_id, championship_name, robots):
+    def create(cls, championship_id, championship_name, robots, entries=None,
+               battles_per_pairing=1, visibility='public', owner_id=None):
         championship = cls(championship_id)
         championship.add_event(
-            ChampionshipEvent.championship_created(championship_id, championship_name, robots)
+            ChampionshipEvent.championship_created(
+                championship_id, championship_name, robots,
+                entries=entries, battles_per_pairing=battles_per_pairing,
+                visibility=visibility, owner_id=owner_id,
+            )
         )
         return championship
 
@@ -43,7 +53,9 @@ class Championship:
         self.add_event(
             ChampionshipEvent.championship_started(
                 self.current_state.id,
-                self.current_state.robots
+                self.current_state.robots,
+                entries=self.current_state.entries,
+                battles_per_pairing=self.current_state.battles_per_pairing,
             )
         )
 
@@ -63,6 +75,12 @@ class Championship:
         if championship_event.event == 'ChampionshipCreated':
             self.current_state.name = championship_event.championship_name
             self.current_state.robots = championship_event.robots
+            self.current_state.entries = championship_event.entries
+            self.current_state.battles_per_pairing = (
+                championship_event.battles_per_pairing or 1)
+            self.current_state.visibility = (
+                championship_event.visibility or 'public')
+            self.current_state.owner_id = championship_event.owner_id
             self.current_state.status = 'pending'
         elif championship_event.event == 'ChampionshipStarted':
             self.current_state.status = 'started'

@@ -60,6 +60,33 @@ class KafkaConsumerTest {
     }
 
     @Test
+    void battleCreatedWithEntryUrlsDispatchesUrls() throws Exception {
+        // Slice 5: private-ladder entries are specific versions; the
+        // jar URLs travel with BattleCreated.
+        String json = "{\"id\":\"" + UUID.randomUUID() + "\""
+                + ",\"battle_id\":\"" + UUID.randomUUID() + "\""
+                + ",\"championship_id\":\"" + UUID.randomUUID() + "\""
+                + ",\"robot_1\":\"" + UUID.randomUUID() + "\""
+                + ",\"robot_2\":\"" + UUID.randomUUID() + "\""
+                + ",\"robot_1_url\":\"http://robot-service:8080/_uploads/robots/A_0.9.jar\""
+                + ",\"robot_2_url\":\"http://robot-service:8080/_uploads/robots/B_2.0.jar\""
+                + ",\"robot_1_name\":\"A\""
+                + ",\"robot_2_name\":\"B\""
+                + ",\"event\":\"BattleCreated\"}";
+
+        consumer().listenToChampionshipEvents(json);
+
+        ArgumentCaptor<BattleCreatedEvent> captor =
+                ArgumentCaptor.forClass(BattleCreatedEvent.class);
+        verify(battleService).handle(captor.capture());
+        assertEquals("http://robot-service:8080/_uploads/robots/A_0.9.jar",
+                captor.getValue().getRobot1Url());
+        assertEquals("http://robot-service:8080/_uploads/robots/B_2.0.jar",
+                captor.getValue().getRobot2Url());
+        assertEquals("A", captor.getValue().getRobot1Name());
+    }
+
+    @Test
     void robotCreatedDispatchesToRobotService() throws Exception {
         UUID id = UUID.randomUUID();
         UUID robotId = UUID.randomUUID();

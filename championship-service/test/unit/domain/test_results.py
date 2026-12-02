@@ -232,7 +232,7 @@ class TestResultsApi:
         assert projection['visibility'] == 'public'
         assert projection['owner_id'] is not None
 
-    def test_private_visibility_rejected_until_slice_5(
+    def test_invalid_visibility_rejected(
             self, app, client, monkeypatch):
         from championship_service.api import championship_api
 
@@ -244,7 +244,7 @@ class TestResultsApi:
             json={
                 'name': 'Secret',
                 'robots': [str(uuid4()), str(uuid4())],
-                'visibility': 'private',
+                'visibility': 'secret',
             },
             headers={'Authorization': f'Bearer {_token()}'},
         )

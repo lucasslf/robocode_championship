@@ -5,7 +5,9 @@
 #   1. failure path — a championship naming a robot that does not exist
 #      must end up "invalid", not stuck or started;
 #   2. multi-robot — a 3-robot championship must run all 3 round-robin
-#      battles (one per pair) and finish each of them.
+#      battles (one per pair) and finish each of them;
+#   3. private ladder — finite, participant-only: guests get 404,
+#      the creator sees results, and its battle runs to finished.
 set -euo pipefail
 
 CURL="curl -fsS --max-time 10"
@@ -81,8 +83,7 @@ for _ in $(seq 1 300); do
   COUNT=$(docker compose logs battle-service 2>/dev/null | grep -c "Sending Battle Finished event" || true)
   echo "finished battles: $COUNT (need $((BASELINE + 3)))"
   if [ "$COUNT" -ge $((BASELINE + 3)) ]; then
-    echo "EXTENDED SMOKE TEST PASSED"
-    exit 0
+    break
   fi
   if docker compose logs battle-service 2>/dev/null | grep -q "FAILED!"; then
     echo "a battle failed"
@@ -92,6 +93,41 @@ for _ in $(seq 1 300); do
   sleep 2
 done
 
-echo "only $((COUNT - BASELINE)) of 3 battles finished within timeout"
-docker compose logs battle-service 2>/dev/null | tail -n 100 || true
-exit 1
+if [ "$COUNT" -lt $((BASELINE + 3)) ]; then
+  echo "only $((COUNT - BASELINE)) of 3 battles finished within timeout"
+  docker compose logs battle-service 2>/dev/null | tail -n 100 || true
+  exit 1
+fi
+echo "multi-robot passed: all 3 battles finished"
+
+echo "== private ladder: create, visibility, run =="
+LADDER_ID=$($CURL "${AUTH[@]}" -X POST -H 'Content-Type: application/json' \
+  -d "{\"name\":\"smoke-private\",\"visibility\":\"private\",\"battles_per_pairing\":1,\"entries\":[{\"robot_id\":\"$ROBOT_A_ID\"},{\"robot_id\":\"$ROBOT_B_ID\"}]}" \
+  "$CHAMP_URL/championship/" | json_field "['id']")
+echo "private ladder: $LADDER_ID"
+# Guests and the public list must not see it; the creator must.
+GUEST_STATUS=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "$CHAMP_URL/championship/$LADDER_ID/results")
+[ "$GUEST_STATUS" = "404" ] || { echo "guest could see private ladder (HTTP $GUEST_STATUS)"; exit 1; }
+if $CURL "$CHAMP_URL/championship/" | grep -q "$LADDER_ID"; then
+  echo "private ladder leaked into public list"; exit 1
+fi
+$CURL "${AUTH[@]}" "$CHAMP_URL/championship/mine" | grep -q "$LADDER_ID" || { echo "private ladder missing from creator's list"; exit 1; }
+echo "private ladder visibility passed"
+STATUS=""
+for _ in $(seq 1 60); do
+  STATUS=$($CURL "${AUTH[@]}" "$CHAMP_URL/championship/$LADDER_ID" | json_field "['status']")
+  echo "status: $STATUS"
+  [ "$STATUS" = "ready" ] && break
+  [ "$STATUS" = "invalid" ] && { echo "private ladder was invalidated"; exit 1; }
+  sleep 2
+done
+[ "$STATUS" = "ready" ] || { echo "private ladder never became ready (last status: $STATUS)"; exit 1; }
+$CURL "${AUTH[@]}" -X POST "$CHAMP_URL/championship/$LADDER_ID/start" >/dev/null
+FINISHED=""
+for _ in $(seq 1 300); do
+  FINISHED=$($CURL "${AUTH[@]}" "$CHAMP_URL/championship/$LADDER_ID/results" | json_field "['battles'][0]['status']" 2>/dev/null || true)
+  [ "$FINISHED" = "finished" ] && break
+  sleep 2
+done
+[ "$FINISHED" = "finished" ] || { echo "private ladder battle never finished"; exit 1; }
+echo "EXTENDED SMOKE TEST PASSED"

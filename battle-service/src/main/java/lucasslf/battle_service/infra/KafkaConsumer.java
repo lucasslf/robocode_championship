@@ -40,7 +40,11 @@ public class KafkaConsumer {
                     UUID.fromString((String)map.get("battle_id")),
                     UUID.fromString((String)map.get("championship_id")),
                     UUID.fromString((String)map.get("robot_1")),
-                    UUID.fromString((String)map.get("robot_2"))
+                    UUID.fromString((String)map.get("robot_2")),
+                    (String) map.get("robot_1_url"),
+                    (String) map.get("robot_2_url"),
+                    (String) map.get("robot_1_name"),
+                    (String) map.get("robot_2_name")
             );
             battleService.handle(battleCreatedEvent);
         }
