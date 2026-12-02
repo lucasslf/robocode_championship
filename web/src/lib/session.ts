@@ -1,0 +1,84 @@
+import { cookies } from "next/headers";
+import { redirect } from "next/navigation";
+
+import { ApiError, currentUser, type User } from "./api";
+
+const COOKIE_NAME = "robocode_session";
+const DEFAULT_MAX_AGE_SECONDS = 24 * 60 * 60;
+
+function tokenMaxAge(token: string): number {
+  try {
+    const payload = token.split(".")[1];
+    if (!payload) return DEFAULT_MAX_AGE_SECONDS;
+    const decoded = JSON.parse(
+      Buffer.from(payload, "base64url").toString("utf8"),
+    ) as { exp?: unknown };
+    if (typeof decoded.exp === "number") {
+      const remaining = decoded.exp - Math.floor(Date.now() / 1000);
+      if (remaining > 0) return remaining;
+    }
+  } catch {
+    // Fall through to the backend's default token lifetime.
+  }
+  return DEFAULT_MAX_AGE_SECONDS;
+}
+
+function cookieSecure(): boolean {
+  const override = process.env.SESSION_COOKIE_SECURE;
+  if (override !== undefined) {
+    return override.toLowerCase() === "true";
+  }
+  return process.env.NODE_ENV === "production";
+}
+
+export async function sessionToken(): Promise<string | null> {
+  const store = await cookies();
+  return store.get(COOKIE_NAME)?.value ?? null;
+}
+
+export async function setSession(token: string): Promise<void> {
+  const store = await cookies();
+  store.set(COOKIE_NAME, token, {
+    httpOnly: true,
+    sameSite: "lax",
+    secure: cookieSecure(),
+    path: "/",
+    maxAge: tokenMaxAge(token),
+  });
+}
+
+export async function clearSession(): Promise<void> {
+  const store = await cookies();
+  store.delete(COOKIE_NAME);
+}
+
+export async function getCurrentUser(): Promise<User | null> {
+  const token = await sessionToken();
+  if (!token) return null;
+  try {
+    return await currentUser(token);
+  } catch (error) {
+    if (error instanceof ApiError && (error.status === 401 || error.status === 403)) {
+      return null;
+    }
+    throw error;
+  }
+}
+
+export async function requireUser(): Promise<{ user: User; token: string }> {
+  const token = await sessionToken();
+  const user = token ? await getCurrentUser() : null;
+  if (!token || !user) {
+    redirect("/login");
+  }
+  return { user, token };
+}
+
+export function errorMessage(error: unknown): string {
+  if (error instanceof Error && error.message) return error.message;
+  return "Something went wrong. Try again.";
+}
+
+export function withError(path: string, error: unknown): string {
+  return `${path}?error=${encodeURIComponent(errorMessage(error))}`;
+}

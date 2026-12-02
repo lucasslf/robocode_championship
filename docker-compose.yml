@@ -93,6 +93,22 @@ services:
             - kafka
 
 
+    web:
+        image: lucasslf/web:latest
+        build:
+            context: ./web/
+            dockerfile: Dockerfile
+        container_name: web
+        restart: on-failure
+        environment:
+            # Server-side only: the browser never calls robot-service.
+            - ROBOT_SERVICE_URL=http://robot-service:8080
+        ports:
+            - "3000:3000"
+        depends_on:
+            - robot-service
+
+
     battle-service:
         image: lucasslf/battle-service:latest
 

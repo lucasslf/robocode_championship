@@ -1,6 +1,6 @@
 name: Smoke test
 
-# CI for the Robocode Championship stack. Four jobs, each failing on its
+# CI for the Robocode Championship stack. Five jobs, each failing on its
 # own thing; all run on every PR and on pushes to master. Public repos get
 # standard GitHub-hosted runners free, so this costs nothing.
 #
@@ -60,6 +60,32 @@ jobs:
           path: |
             robot-service/coverage-robot.xml
             championship-service/coverage-championship.xml
+
+  web-build:
+    name: Web build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install web dependencies
+        working-directory: web
+        run: npm ci
+
+      - name: Typecheck web
+        working-directory: web
+        run: npm run typecheck
+
+      - name: Build web
+        working-directory: web
+        run: npm run build
 
   engine-self-test:
     name: Battle-engine self-test
