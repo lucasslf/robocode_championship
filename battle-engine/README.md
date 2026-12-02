@@ -107,7 +107,7 @@ sentry border, per-turn wait limit) is a builder option.
 
 `maxTurnsPerRound` (default no cap) is an opt-in safety valve: it ends
 a round when neither robot can kill the other, both survivors getting
-survival points and no firsts. Classic Robocode has no such cap — it
+survival points and sharing first. Classic Robocode has no such cap — it
 ends such rounds with its inactivity rule instead (slice 5).
 
 ## Determinism
@@ -164,12 +164,17 @@ for power > 1, bullet hit bonus 3·power, gun heat 1 + power/5, turn
 rate 10 − 0.75·|velocity|, wall damage max(0.5·|velocity| − 1, 0),
 ram 0.6 damage / 1.2 score.
 
-Scoring follows `RobotStatistics` (bytecode): survival +50/round,
+Scoring: survival +50/round alive at round end,
 last-survivor bonus +10·(robots−1)/round won, bullet damage +1 per
-point, bullet kill bonus 20% of the damage dealt to that victim
-*this round*, ram +1.2/hit, ram kill bonus 30% of the damage dealt
-to that victim this round. Totals are doubles, truncated to ints in
-`BattleResult`, as Robocode does.
+point capped at the victim's remaining energy (overkill does not
+count; the 3·power hit bonus is still paid in full on a killing
+blow — probe-proven 2026-12-02), bullet kill bonus 20% of the
+capped damage dealt to that victim *this round*, ram +1.2/hit
+(capped the same way on a killing ram), ram kill bonus 30% of the
+damage dealt to that victim this round. Simultaneous deaths share
+placement: two robots dying on the same turn both get a first and
+neither gets survival or the last-survivor bonus. Totals are
+doubles, truncated to ints in `BattleResult`.
 
 **Slice 1 approximations (slice 2 fixed the first; the rest are
 slice 3/4/5 work):**
@@ -188,8 +193,9 @@ slice 3/4/5 work):**
   in slice 5** — see "Slice 5: inactivity and match kill" below.
 - `setInterruptible` is stored but events never interrupt a blocking
   call (they dispatch at turn boundaries).
-- Data-file quota (200,000) is reported but not enforced; robot data
-  files are not confined to their data directory yet.
+- ~~Data-file quota (200,000) is reported but not enforced.~~
+  **Fixed in pass 5** — see below. Plain `FileOutputStream` bypass
+  remains possible until runtime sandboxing.
 
 Observable effect today: the smoke bots (see below) score ~3,863 /
 ~4,107 per 50-round battle here vs ~6,000 on the old engine, with
@@ -1612,9 +1618,36 @@ tests the condition at entry, at dispatch start, and after each
 tick, and a condition true before a tick sets the scan flag for
 that tick. Queued non-critical events clear on a skipped turn.
 
-Still open: Test0 remains below its old-engine mark and BeepBoop
-below old at the 6 ms budget; the old 150-turn end timer and
-shuffled processing order are unimplemented. Data directories
+Fourth pass (same day) fixed adjust-flag turn math (headings are
+always dragged by parents; adjust flags subtract the parent turn
+from the gun/radar remaining amount before the motor clamp, so a
+30/50/70 body/gun/radar command with all flags on rotates
+10/30/70 on the first turn), the optimal-velocity movement
+profile (goal speed for the remaining distance; braking through
+zero blends deceleration/acceleration, so velocity 1 reversing
+becomes -0.5; remaining distance is consumed by signed velocity
+even while reversing, with over-drive finishing the move at
+velocity 0), and RateControlRobot zero velocity rate braking to
+a stop instead of leaving the previous move running.
+
+Fifth pass (same day) fixed the remaining pass-4 gaps, each
+probe-proven: skipped-turn remaining freeze (on a skipped turn
+position/velocity/headings advance but distance/body/gun/radar
+remaining do not decrement, so the last command set overshoots
+its totals until the robot executes again); data-quota
+enforcement (200000 bytes total across the data directory, a
+write that would exceed it is rejected whole with an
+IOException, `getDataFile` creates the empty file and rejects
+subpaths, appends count existing length, truncating frees
+bytes); and bullet/ram overkill caps plus simultaneous-death
+placement above. A stronger Test0 replica (orbit ~350 px, poll
+fire trigger) showed no old/new gap (261 old vs 313 new).
+
+Still open: Test0 remains below its old-engine mark (though
+repeated old-engine runs score 858-1098, below the ladder's
+1523) and BeepBoop below old at the 6 ms budget; the old
+150-turn end timer and shuffled processing order are
+unimplemented. Data directories
 remain per-battle under the system temp dir (old:
 robots/.data/<package>/<Robot>.data, wiped per battle in the
 ladder, persistent across rounds in both).
@@ -1637,8 +1670,9 @@ ladder, persistent across rounds in both).
   bullet-bullet rate (~66/battle) is still above ours
   (27.4/battle); whether the difference is the shuffled-order
   segment choice is not pinned down (see the slice-7 section).
-- Sandboxing: data-directory confinement, quota enforcement,
-  CPU/memory limits.
+- Sandboxing: plain-FileOutputStream / arbitrary-path
+  confinement, CPU/memory limits (quota enforcement via
+  RobocodeFileOutputStream is done, pass 5).
 - Event interrupt/resume semantics (`setInterruptible`).
 - A viewer for the recordings (separate deliverable).
 
