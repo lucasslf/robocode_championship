@@ -1,0 +1,283 @@
+import base64
+import hashlib
+import hmac
+import json
+import time
+from datetime import timedelta
+from uuid import uuid4
+
+import pytest
+from flask import Flask
+
+from championship_service.api import public_ladders_api
+from championship_service.data.events import BattleEvent
+from championship_service.domain import public_ladders, results
+from championship_service.domain.public_ladders import LadderConfig
+from championship_service.infra.db import db, init_db
+from championship_service.infra.web import init_web
+
+SECRET = 'test-secret-key-at-least-32-characters-long'
+
+
+@pytest.fixture()
+def app(monkeypatch):
+    monkeypatch.setenv('CHAMPIONSHIP_DATABASE_URL', 'sqlite://')
+    monkeypatch.setenv('AUTH_SECRET_KEY', SECRET)
+    flask_app = Flask(__name__)
+    init_db(flask_app)
+    init_web(flask_app)
+    with flask_app.app_context():
+        yield flask_app
+
+
+@pytest.fixture()
+def client(app):
+    return app.test_client()
+
+
+def _token(role='player'):
+    def encode(data):
+        raw = json.dumps(data, separators=(',', ':')).encode()
+        return base64.urlsafe_b64encode(raw).rstrip(b'=').decode()
+
+    header = encode({'alg': 'HS256', 'typ': 'JWT'})
+    payload = encode({'sub': str(uuid4()), 'username': 'tester',
+                      'role': role, 'exp': int(time.time()) + 3600})
+    signature = base64.urlsafe_b64encode(
+        hmac.new(SECRET.encode(), f'{header}.{payload}'.encode(),
+                 hashlib.sha256).digest()).rstrip(b'=').decode()
+    return f'{header}.{payload}.{signature}'
+
+
+def _robot(name, ai=False, participation=True, version_id=None):
+    version_id = version_id or str(uuid4())
+    return {
+        'id': str(uuid4()), 'name': name, 'owner_id': str(uuid4()),
+        'owner_username': 'owner-' + name, 'ai_built': ai,
+        'ladder_participation': participation,
+        'active_version_id': version_id,
+        'active_version': {
+            'id': version_id, 'version_label': '1.0',
+            'url': f'http://robot-service:8080/_uploads/robots/{name}.jar',
+            'is_active': True,
+        },
+    }
+
+
+def _finish(battle, score_1=600, score_2=400):
+    event = BattleEvent(
+        id=uuid4(), battle_id=battle['battle_id'] if isinstance(
+            battle, dict) else battle.battle_id,
+        championship_id=uuid4(),
+        robot_1=battle['robot_1'] if isinstance(battle, dict)
+        else battle.robot_1,
+        robot_2=battle['robot_2'] if isinstance(battle, dict)
+        else battle.robot_2,
+        battle_result_robot_1={'robot_name': 'A', 'score': str(score_1)},
+        battle_result_robot_2={'robot_name': 'B', 'score': str(score_2)},
+        created_at=public_ladders._utcnow().replace(
+            tzinfo=public_ladders.timezone.utc),
+        event='BattleFinished')
+    # battle_id/robot ids may be strings in the summary dict.
+    from uuid import UUID
+    event.battle_id = UUID(str(event.battle_id))
+    event.robot_1 = UUID(str(event.robot_1))
+    event.robot_2 = UUID(str(event.robot_2))
+    results.record_battle_event(event)
+
+
+class FakeProducer:
+    def __init__(self):
+        self.events = []
+
+    def send(self, event):
+        self.events.append(event)
+
+
+class TestMembershipSync:
+    def test_enters_specific_and_mega_access(self, app):
+        human, ai, opted_out = _robot('H'), _robot('AI', ai=True), \
+            _robot('Out', participation=False)
+        summary = public_ladders.sync_memberships([human, ai, opted_out])
+        assert summary['active_robots'] == 2
+        standings = public_ladders.all_standings()
+        by_ladder = {l['ladder']: l for l in standings['ladders']}
+        assert [r['robot_name'] for r in
+                by_ladder['human']['divisions']['access']] == ['H']
+        assert [r['robot_name'] for r in
+                by_ladder['ai']['divisions']['access']] == ['AI']
+        assert len(by_ladder['mega']['divisions']['access']) == 2
+        assert by_ladder['human']['divisions']['main'] == []
+        row = by_ladder['human']['divisions']['access'][0]
+        assert row['aps'] is None and row['provisional'] is True
+        assert row['owner_username'] == 'owner-H'
+
+    def test_new_version_vacates_main_and_resets_record(self, app):
+        robot_a, robot_b = _robot('A'), _robot('B')
+        public_ladders.sync_memberships([robot_a, robot_b])
+        producer = FakeProducer()
+        config = LadderConfig(battles_per_pairing=1)
+        scheduled = public_ladders.schedule_battles(
+            producer, config=config, sync=False)
+        assert scheduled['scheduled'] == 1  # human battle fills mega too
+        battle = scheduled['battles'][0]
+        # Pairing order is UUID-sorted; make A the winner either way.
+        if battle['robot_1'] == robot_a['id']:
+            _finish(battle, 600, 400)
+        else:
+            _finish(battle, 400, 600)
+        # Promote A (winner) into main in human + mega.
+        public_ladders.run_promotion(
+            config=LadderConfig(main_cap=1, promotion_count=1),
+            force=True, sync=False)
+        entry = db.session.get(
+            public_ladders.PublicLadderEntry, ('human', robot_a['id']))
+        assert entry.division == 'main'
+
+        robot_a['active_version'] = {
+            'id': str(uuid4()), 'version_label': '2.0',
+            'url': 'http://x/A2.jar', 'is_active': True}
+        robot_a['active_version_id'] = robot_a['active_version']['id']
+        summary = public_ladders.sync_memberships([robot_a, robot_b])
+        assert summary['requalified'] == 2  # human + mega
+        db.session.refresh(entry)
+        assert entry.division == 'access'
+        rows = public_ladders.ladder_standings('human')['divisions']['access']
+        row_a = next(r for r in rows if r['robot_id'] == robot_a['id'])
+        assert row_a['aps'] is None and row_a['battles'] == 0
+
+    def test_opt_out_deactivates(self, app):
+        robot = _robot('A')
+        public_ladders.sync_memberships([robot])
+        robot['ladder_participation'] = False
+        public_ladders.sync_memberships([robot])
+        standings = public_ladders.ladder_standings('mega')
+        assert standings['divisions']['access'] == []
+
+
+class TestScheduler:
+    def test_dual_counting_and_rounds(self, app):
+        robots = [_robot('H1'), _robot('H2'), _robot('AI1', ai=True)]
+        public_ladders.sync_memberships(robots)
+        producer = FakeProducer()
+        config = LadderConfig(battles_per_pairing=1, access_rounds=10)
+        summary = public_ladders.schedule_battles(
+            producer, config=config, sync=False)
+        # H1-H2 (human+mega), H1-AI1, H2-AI1 (mega): 3 battles, not 4.
+        assert summary['scheduled'] == 3
+        contexts = sorted(tuple(b['contexts']) for b in summary['battles'])
+        assert contexts == [('human', 'mega'), ('mega',), ('mega',)]
+        assert all(b['rounds'] == 10 for b in summary['battles'])
+        assert all(e.rounds == 10 for e in producer.events)
+        # Nothing left to schedule at target 1 (pending counts).
+        again = public_ladders.schedule_battles(
+            producer, config=config, sync=False)
+        assert again['scheduled'] == 0
+        # No sentinel championship leaked into the public list.
+        assert results.list_championships() == []
+
+    def test_missing_pairings_first_and_limit(self, app):
+        robots = [_robot(f'H{i}') for i in range(4)]
+        public_ladders.sync_memberships(robots)
+        producer = FakeProducer()
+        config = LadderConfig(battles_per_pairing=3)
+        first = public_ladders.schedule_battles(
+            producer, config=config, limit=6, sync=False)
+        assert first['scheduled'] == 6  # every pairing once
+        second = public_ladders.schedule_battles(
+            producer, config=config, limit=6, sync=False)
+        assert second['scheduled'] == 6  # second battle per pairing
+        pairings = [tuple(sorted((b['robot_1'], b['robot_2'])))
+                    for b in first['battles'] + second['battles']]
+        assert len(set(pairings)) == 6
+
+    def test_standings_aps_pairings_provisional(self, app):
+        robots = [_robot('A'), _robot('B'), _robot('C')]
+        public_ladders.sync_memberships(robots)
+        producer = FakeProducer()
+        config = LadderConfig(battles_per_pairing=1)
+        summary = public_ladders.schedule_battles(
+            producer, config=config, limit=1, sync=False)
+        _finish(summary['battles'][0], 750, 250)
+        rows = public_ladders.ladder_standings('human')['divisions']['access']
+        assert rows[0]['aps'] == 75.0
+        assert rows[0]['pairings'] == 1 and rows[0]['battles'] == 1
+        assert rows[0]['provisional'] is True  # has not faced everyone
+        assert rows[-1]['aps'] is None
+
+
+class TestPromotion:
+    def _field(self, count=4):
+        robots = [_robot(f'H{i}') for i in range(count)]
+        public_ladders.sync_memberships(robots)
+        producer = FakeProducer()
+        summary = public_ladders.schedule_battles(
+            producer, config=LadderConfig(battles_per_pairing=1),
+            sync=False)
+        for battle in summary['battles']:
+            _finish(battle, 900, 100)
+        return robots
+
+    def test_vacancies_filled_then_swap(self, app):
+        self._field()
+        config = LadderConfig(main_cap=2, promotion_count=1)
+        result = public_ladders.run_promotion(
+            config=config, force=True, sync=False)
+        assert result['ran'] is True
+        main = public_ladders.ladder_standings('human')['divisions']['main']
+        assert len(main) == 1  # promotion_count per cycle
+        public_ladders.run_promotion(config=config, force=True, sync=False)
+        main = public_ladders.ladder_standings('human')['divisions']['main']
+        assert len(main) == 2
+        # Full main: next cycle swaps one up, one down.
+        result = public_ladders.run_promotion(
+            config=config, force=True, sync=False)
+        human_changes = [c for c in result['changes']
+                         if c['ladder'] == 'human']
+        assert {c['to'] for c in human_changes} == {'main', 'access'}
+        main = public_ladders.ladder_standings('human')['divisions']['main']
+        assert len(main) == 2
+
+    def test_interval_gate(self, app):
+        self._field(2)
+        config = LadderConfig(main_cap=1, promotion_count=1,
+                              promotion_interval_days=7)
+        first = public_ladders.run_promotion(config=config, sync=False)
+        assert first['ran'] is False  # clock starts, no instant promote
+        later = public_ladders._utcnow() + timedelta(days=8)
+        second = public_ladders.run_promotion(
+            config=config, now=later, sync=False)
+        assert second['ran'] is True
+
+
+class TestApi:
+    def test_guest_standings_and_admin_triggers(self, app, client,
+                                                 monkeypatch):
+        robots = [_robot('A'), _robot('B')]
+        monkeypatch.setattr(
+            public_ladders.robot_client, 'list_robots', lambda: robots)
+        producer = FakeProducer()
+        monkeypatch.setattr(
+            public_ladders_api, 'championship_message_sender', producer)
+
+        response = client.get('/public-ladders/')
+        assert response.status_code == 200
+        ladders = {l['ladder']: l for l in response.get_json()['ladders']}
+        assert len(ladders['human']['divisions']['access']) == 2
+        assert client.get('/public-ladders/nope/standings').status_code == 404
+
+        player = {'Authorization': f"Bearer {_token('player')}"}
+        admin = {'Authorization': f"Bearer {_token('admin')}"}
+        assert client.post('/public-ladders/schedule',
+                           json={}).status_code == 401
+        assert client.post('/public-ladders/schedule', json={},
+                           headers=player).status_code == 403
+        response = client.post('/public-ladders/schedule',
+                               json={'limit': 1}, headers=admin)
+        assert response.status_code == 200
+        assert response.get_json()['scheduled'] == 1
+        assert len(producer.events) == 1
+        response = client.post('/public-ladders/promote',
+                               json={'force': True}, headers=admin)
+        assert response.status_code == 200
+        assert response.get_json()['ran'] is True

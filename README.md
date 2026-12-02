@@ -181,6 +181,32 @@ is active per robot; activating re-emits `RobotCreated` with the new jar
 URL (additive `owner_id`/`ai_built`/`version_*` fields). Private-ladder
 permission defaults to allowed (opt-out).
 
+### Public ladders
+
+Human, AI, and mega ladders run from the `ai_built` declaration.
+Robots with `ladder_participation` on and an active version enter the
+access division of their specific ladder plus mega; the main division
+is capped (default 50) and promotion/relegation runs weekly (top/bottom
+5 swap; vacancies fill without relegation). Activating a new version
+vacates any main spot and requalifies from access with a clean record.
+The scheduler tops up missing pairings first, then low-count pairings
+(default target 3 battles per pairing); human-vs-human battles count
+for human + mega and AI-vs-AI for AI + mega, so no pairing runs twice.
+Access battles run 10 rounds, main battles 35. Standings show APS,
+pairings, battles, and a provisional flag until a robot has faced its
+whole division.
+
+Endpoints: `GET /public-ladders/` and
+`GET /public-ladders/<human|ai|mega>/standings` (guest-readable);
+`POST /public-ladders/sync|schedule|promote` (admin triggers; schedule
+takes an optional `limit`, promote an optional `force`). Compose sets
+`PUBLIC_LADDER_SCHEDULER_INTERVAL_SECONDS=3600` so the stack schedules
+hourly and promotes when due. Other knobs:
+`PUBLIC_LADDER_MAIN_CAP`, `PUBLIC_LADDER_PROMOTION_COUNT`,
+`PUBLIC_LADDER_PROMOTION_INTERVAL_DAYS`, `PUBLIC_LADDER_ACCESS_ROUNDS`,
+`PUBLIC_LADDER_MAIN_ROUNDS`, `PUBLIC_LADDER_BATTLES_PER_PAIRING`,
+`PUBLIC_LADDER_SCHEDULER_BATCH_LIMIT`.
+
 ## Testing and CI
 
 Every PR runs `.github/workflows/smoke-test.yml` (workflow "Smoke

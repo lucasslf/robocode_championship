@@ -51,6 +51,12 @@ def get_robots(robot_ids):
     return data if isinstance(data, list) else [data]
 
 
+def list_robots():
+    """All live robots (public-ladder membership sync, slice 6)."""
+    data = _get_json('/robots/')
+    return data if isinstance(data, list) else []
+
+
 def get_versions(robot_id):
     data = _get_json(f'/robots/{robot_id}/versions')
     return data if isinstance(data, list) else []

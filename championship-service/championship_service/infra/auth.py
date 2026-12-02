@@ -58,3 +58,15 @@ def optional_claims():
         return verify_token(header[len('Bearer '):].strip(), secret)
     except TokenError:
         return None
+
+
+def require_admin(view):
+    """require_auth plus the admin role (public-ladder triggers)."""
+    @functools.wraps(view)
+    @require_auth
+    def wrapper(*args, **kwargs):
+        if g.current_role != 'admin':
+            return jsonify(error='admin role required'), 403
+        return view(*args, **kwargs)
+
+    return wrapper

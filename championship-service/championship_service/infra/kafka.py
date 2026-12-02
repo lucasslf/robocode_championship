@@ -64,3 +64,8 @@ def init_championship_event_listening(app):
         group_id='championship-service'
     ), championship_message_sender, app, recorder=record_event)
     championship_event_consumer.start()
+    # Public-ladder scheduler loop (slice 6); no-op unless
+    # PUBLIC_LADDER_SCHEDULER_INTERVAL_SECONDS is set.
+    from championship_service.domain.public_ladders import (
+        init_scheduler_loop)
+    init_scheduler_loop(app, championship_message_sender)

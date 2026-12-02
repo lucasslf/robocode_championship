@@ -180,7 +180,10 @@ public class BattleManager {
                 : new BufferingRecordingWriter(battle.getId(), recordingStore);
         List<lucasslf.battle_engine.BattleResult> results;
         try {
-            BattleEngine engine = new BattleEngine(battle.getId(), battleConfig, recording);
+            BattleConfig config = battle.getRounds() != null && battle.getRounds() > 0
+                    ? battleConfig.withRounds(battle.getRounds())
+                    : battleConfig;
+            BattleEngine engine = new BattleEngine(battle.getId(), config, recording);
             results = engine.runBattle(specs);
         } catch (IOException e) {
             // A jar that cannot be loaded, a robot that cannot be

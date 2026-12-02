@@ -13,15 +13,25 @@ public class BattleCreatedEvent {
     private final String robot2Url;
     private final String robot1Name;
     private final String robot2Name;
+    // Slice 6: per-battle rounds (public-ladder access divisions run
+    // fewer). Null on older events: BattleManager default applies.
+    private final Integer rounds;
     private final String event = "BattleCreated";
 
     public BattleCreatedEvent(UUID id, UUID battleId, UUID championshipId, UUID robot1, UUID robot2) {
-        this(id, battleId, championshipId, robot1, robot2, null, null, null, null);
+        this(id, battleId, championshipId, robot1, robot2, null, null, null, null, null);
     }
 
     public BattleCreatedEvent(UUID id, UUID battleId, UUID championshipId, UUID robot1, UUID robot2,
                               String robot1Url, String robot2Url,
                               String robot1Name, String robot2Name) {
+        this(id, battleId, championshipId, robot1, robot2,
+                robot1Url, robot2Url, robot1Name, robot2Name, null);
+    }
+
+    public BattleCreatedEvent(UUID id, UUID battleId, UUID championshipId, UUID robot1, UUID robot2,
+                              String robot1Url, String robot2Url,
+                              String robot1Name, String robot2Name, Integer rounds) {
         this.id = id;
         this.battleId = battleId;
         this.championshipId = championshipId;
@@ -31,6 +41,7 @@ public class BattleCreatedEvent {
         this.robot2Url = robot2Url;
         this.robot1Name = robot1Name;
         this.robot2Name = robot2Name;
+        this.rounds = rounds;
     }
 
 
@@ -68,6 +79,10 @@ public class BattleCreatedEvent {
 
     public String getRobot2Name() {
         return robot2Name;
+    }
+
+    public Integer getRounds() {
+        return rounds;
     }
 
     public String getEvent() {

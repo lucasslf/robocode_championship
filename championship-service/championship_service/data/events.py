@@ -24,11 +24,20 @@ class BattleEvent:
     robot_2_url: Optional[str] = field(default=None)
     robot_1_name: Optional[str] = field(default=None)
     robot_2_name: Optional[str] = field(default=None)
+    # Additive (slice 6, public ladders): per-battle rounds (access
+    # divisions run fewer), the ladders this battle counts for, and
+    # the exact robot versions fighting. Absent on older events.
+    rounds: Optional[int] = field(default=None)
+    ladder_contexts: Optional[list] = field(default=None)
+    robot_1_version_id: Optional[str] = field(default=None)
+    robot_2_version_id: Optional[str] = field(default=None)
 
     @classmethod
     def battle_created(cls, championship_id: UUID, robot_1: UUID, robot_2: UUID,
                        robot_1_url=None, robot_2_url=None,
-                       robot_1_name=None, robot_2_name=None):
+                       robot_1_name=None, robot_2_name=None,
+                       rounds=None, ladder_contexts=None,
+                       robot_1_version_id=None, robot_2_version_id=None):
 
         return cls(
             id=uuid4(),
@@ -44,6 +53,10 @@ class BattleEvent:
             robot_2_url=robot_2_url,
             robot_1_name=robot_1_name,
             robot_2_name=robot_2_name,
+            rounds=rounds,
+            ladder_contexts=ladder_contexts,
+            robot_1_version_id=robot_1_version_id,
+            robot_2_version_id=robot_2_version_id,
         )
 
     @classmethod
@@ -64,6 +77,10 @@ class BattleEvent:
             robot_2_url=message.get('robot_2_url'),
             robot_1_name=message.get('robot_1_name'),
             robot_2_name=message.get('robot_2_name'),
+            rounds=message.get('rounds'),
+            ladder_contexts=message.get('ladder_contexts'),
+            robot_1_version_id=message.get('robot_1_version_id'),
+            robot_2_version_id=message.get('robot_2_version_id'),
         )
 
 

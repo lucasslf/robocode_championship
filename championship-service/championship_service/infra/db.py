@@ -26,7 +26,7 @@ def init_db(app):
     _ensure_sqlite_directory(url)
     db.init_app(app)
     # Import models so create_all sees them.
-    from championship_service.domain import results  # noqa: F401
+    from championship_service.domain import public_ladders, results  # noqa: F401
 
     with app.app_context():
         db.create_all()
@@ -62,6 +62,13 @@ _NEW_COLUMNS = {
         'entries': 'JSON',
         'participant_owner_ids': 'JSON',
         'battles_per_pairing': 'INTEGER NOT NULL DEFAULT 1',
+    },
+    # Slice 6: public-ladder tags on battle results.
+    'battle_result': {
+        'ladder_contexts': 'JSON',
+        'robot_1_version_id': 'VARCHAR(36)',
+        'robot_2_version_id': 'VARCHAR(36)',
+        'rounds': 'INTEGER',
     },
 }
 

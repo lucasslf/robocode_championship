@@ -100,6 +100,13 @@ class BattleResultRecord(db.Model):
     result_2 = db.Column(db.JSON, nullable=True)
     created_at = db.Column(db.DateTime, nullable=True)
     finished_at = db.Column(db.DateTime, nullable=True)
+    # Slice 6 (public ladders): ladders this battle counts for, the
+    # exact versions that fought, and its round count. Null for
+    # championship/private-ladder battles.
+    ladder_contexts = db.Column(db.JSON, nullable=True)
+    robot_1_version_id = db.Column(db.String(36), nullable=True)
+    robot_2_version_id = db.Column(db.String(36), nullable=True)
+    rounds = db.Column(db.Integer, nullable=True)
 
     def to_dict(self):
         return {
@@ -116,6 +123,10 @@ class BattleResultRecord(db.Model):
             'result_2': self.result_2,
             'created_at': _iso(self.created_at),
             'finished_at': _iso(self.finished_at),
+            'ladder_contexts': self.ladder_contexts,
+            'robot_1_version_id': self.robot_1_version_id,
+            'robot_2_version_id': self.robot_2_version_id,
+            'rounds': self.rounds,
         }
 
 
@@ -194,13 +205,21 @@ def record_battle_event(event: BattleEvent):
     Idempotent on battle_id: a redelivered BattleFinished updates the
     same row instead of double-counting in the standings.
     """
-    # Make sure the championship exists in the projection even if its
-    # creation event predates this store.
-    championship = _get_or_create_championship(event.championship_id)
-    if championship.status == 'pending' and event.event == 'BattleFinished':
-        championship.status = 'started'
-
     record = db.session.get(BattleResultRecord, str(event.battle_id))
+    # Public-ladder battles carry ladder contexts (on the event, or on
+    # the pending record the scheduler wrote before emitting). They
+    # have no championship; do not project a sentinel championship.
+    contexts = getattr(event, 'ladder_contexts', None) or \
+        (record.ladder_contexts if record else None)
+    championship = None
+    if not contexts:
+        # Make sure the championship exists in the projection even if
+        # its creation event predates this store.
+        championship = _get_or_create_championship(event.championship_id)
+        if championship.status == 'pending' and \
+                event.event == 'BattleFinished':
+            championship.status = 'started'
+
     if record is None:
         record = BattleResultRecord(
             battle_id=str(event.battle_id),
@@ -210,6 +229,18 @@ def record_battle_event(event: BattleEvent):
             created_at=_naive_utc(event.created_at),
         )
         db.session.add(record)
+
+    if contexts and not record.ladder_contexts:
+        record.ladder_contexts = contexts
+    for field in ('robot_1_version_id', 'robot_2_version_id', 'rounds'):
+        value = getattr(event, field, None)
+        if value is not None and getattr(record, field) is None:
+            setattr(record, field, value)
+    if event.event == 'BattleCreated':
+        if getattr(event, 'robot_1_name', None):
+            record.robot_1_name = event.robot_1_name
+        if getattr(event, 'robot_2_name', None):
+            record.robot_2_name = event.robot_2_name
 
     if event.event == 'BattleFinished':
         result_1 = event.battle_result_robot_1 or {}
@@ -223,9 +254,11 @@ def record_battle_event(event: BattleEvent):
         record.result_2 = result_2
         record.finished_at = _naive_utc(event.created_at) or _utcnow()
         db.session.flush()
-        _maybe_finish_championship(championship)
+        if championship is not None:
+            _maybe_finish_championship(championship)
 
-    championship.updated_at = _utcnow()
+    if championship is not None:
+        championship.updated_at = _utcnow()
     db.session.commit()
     return record
 
