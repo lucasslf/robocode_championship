@@ -23,6 +23,7 @@ export type Robot = {
   file_name: string;
   url: string;
   owner_id: string | null;
+  owner_username?: string | null;
   ai_built: boolean;
   ladder_participation: boolean;
   private_ladder_allowed: boolean;
@@ -387,4 +388,100 @@ export function getPublicLadders() {
   return request<PublicLadders>("/public-ladders/", {
     service: "championship",
   });
+}
+
+// --- Admin janitor (slice 8) -------------------------------------------
+
+export type AdminUser = User & {
+  is_active: boolean;
+  created_at: string | null;
+  robot_count: number;
+  active_api_key_count: number;
+};
+
+export type AdminInvite = {
+  id: string;
+  status: "pending" | "used" | "expired";
+  created_by: string | null;
+  used_by: string | null;
+  created_at: string | null;
+  expires_at: string | null;
+  used_at: string | null;
+};
+
+export async function listAdminUsers(token: string): Promise<AdminUser[]> {
+  const data = await request<{ users: AdminUser[] }>("/admin/users", {
+    token,
+  });
+  return data.users;
+}
+
+export function deactivateUser(token: string, userId: string) {
+  return request<{ user: AdminUser }>(
+    `/admin/users/${encodeURIComponent(userId)}`,
+    { method: "DELETE", token },
+  );
+}
+
+export function reactivateUser(token: string, userId: string) {
+  return request<{ user: AdminUser }>(
+    `/admin/users/${encodeURIComponent(userId)}/reactivate`,
+    { method: "POST", token },
+  );
+}
+
+export async function listAdminRobots(token: string): Promise<Robot[]> {
+  const data = await request<{ robots: Robot[] }>(
+    "/admin/robots?include_deleted=true",
+    { token },
+  );
+  return data.robots;
+}
+
+export function deleteAdminRobot(token: string, robotId: string) {
+  return request<{ robot: Robot }>(
+    `/admin/robots/${encodeURIComponent(robotId)}`,
+    { method: "DELETE", token },
+  );
+}
+
+export async function listAdminInvites(
+  token: string,
+): Promise<AdminInvite[]> {
+  const data = await request<{ invites: AdminInvite[] }>("/admin/invites", {
+    token,
+  });
+  return data.invites;
+}
+
+export function createInvite(token: string, expiresInDays?: number) {
+  return request<{ invite_code: string; expires_at: string | null }>(
+    "/auth/invites",
+    {
+      method: "POST",
+      token,
+      json: expiresInDays ? { expires_in_days: expiresInDays } : {},
+    },
+  );
+}
+
+export function revokeInvite(token: string, inviteId: string) {
+  return request<void>(`/admin/invites/${encodeURIComponent(inviteId)}`, {
+    method: "DELETE",
+    token,
+  });
+}
+
+export function listAdminChampionships(token: string) {
+  return request<Championship[]>("/championship/admin", {
+    service: "championship",
+    token,
+  });
+}
+
+export function deleteChampionship(token: string, championshipId: string) {
+  return request<void>(
+    `/championship/${encodeURIComponent(championshipId)}`,
+    { method: "DELETE", service: "championship", token },
+  );
 }

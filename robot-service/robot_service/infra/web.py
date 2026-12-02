@@ -2,9 +2,10 @@ from flask import send_from_directory
 
 
 def init_web(app):
-    from robot_service.api import auth, robot
+    from robot_service.api import admin, auth, robot
     app.register_blueprint(robot.bp)
     app.register_blueprint(auth.bp)
+    app.register_blueprint(admin.bp)
 
     # Serve uploaded robot jars back over HTTP. battle-service downloads
     # them from the URL in the RobotCreated event; the old Flask-Uploads

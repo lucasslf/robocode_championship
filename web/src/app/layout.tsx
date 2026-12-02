@@ -30,6 +30,9 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
               <>
                 <Link href="/robots">My robots</Link>
                 <Link href="/ladders">My ladders</Link>
+                {user.role === "admin" ? (
+                  <Link href="/admin">Admin</Link>
+                ) : null}
                 <span className="muted">
                   {user.username} ({user.role})
                 </span>

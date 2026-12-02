@@ -8,7 +8,8 @@ from championship_service.data.events import ChampionshipEvent
 from championship_service.domain import results
 from championship_service.domain.championship import Championship, ChampionshipEventRepository
 from championship_service.infra import robot_client
-from championship_service.infra.auth import optional_claims, require_auth
+from championship_service.infra.auth import (
+    optional_claims, require_admin, require_auth)
 from championship_service.infra.kafka import (
     championship_event_one_time_consumer_factory,
     championship_message_sender,
@@ -67,6 +68,18 @@ def list_championships():
     ?kind=tournament lists public tournaments (slice 7)."""
     return jsonify(results.list_championships(
         kind=_kind_filter()))
+
+
+@bp.route('/admin', methods=['GET'])
+@require_admin
+def admin_championships():
+    """Janitor list (slice 8): championships, private ladders, and
+    tournaments of every visibility. ?kind= filters;
+    ?include_deleted=true also shows deleted rows."""
+    include_deleted = request.args.get('include_deleted', '').lower() \
+        in ('true', '1', 'yes')
+    return jsonify(results.list_all_championships(
+        kind=_kind_filter(), include_deleted=include_deleted))
 
 
 @bp.route('/mine', methods=['GET'])
@@ -322,11 +335,16 @@ def delete_championship(championship_id):
         deleted_id = UUID(str(championship_id))
     except ValueError:
         return jsonify(error='championship not found'), 404
-    _, error = _can_manage(championship_id)
+    projection, error = _can_manage(championship_id)
     if error:
         return error
+    if projection is not None and projection.get('status') == 'deleted':
+        return '', 204  # already deleted; janitor delete is idempotent
     repo = _repo()
     championship = repo.get(championship_id)
+    if projection is None and \
+            championship.current_state.status == 'transient':
+        return jsonify(error='championship not found'), 404
     championship.delete()
     repo.save(championship)
     results.record_event(

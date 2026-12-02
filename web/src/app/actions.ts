@@ -5,18 +5,26 @@ import { redirect } from "next/navigation";
 
 import {
   activateVersion,
+  createInvite,
   createPrivateLadder,
   createRobot,
   createTournament,
   createVersion,
+  deactivateUser,
+  deleteAdminRobot,
+  deleteChampionship,
   deleteRobot,
   login,
+  reactivateUser,
   register,
+  revokeInvite,
   startChampionship,
   updateRobot,
 } from "@/lib/api";
 import {
   clearSession,
+  errorMessage,
+  requireAdmin,
   requireUser,
   setSession,
   withError,
@@ -249,4 +257,114 @@ export async function startTournamentAction(
   revalidatePath("/tournaments");
   revalidatePath(`/tournaments/${tournamentId}`);
   redirect(`/tournaments/${tournamentId}?started=1`);
+}
+
+// --- Admin janitor (slice 8) -------------------------------------------
+// Destructive actions require the confirm checkbox from the admin
+// page's <details> step; the backend re-checks the admin role.
+
+function requireConfirmed(formData: FormData): void {
+  if (!formData.get("confirm")) {
+    throw new Error("Tick the confirmation box to proceed.");
+  }
+}
+
+export async function deactivateUserAction(
+  userId: string,
+  formData: FormData,
+): Promise<void> {
+  const { token } = await requireAdmin();
+  try {
+    requireConfirmed(formData);
+    await deactivateUser(token, userId);
+  } catch (error) {
+    redirect(withError("/admin", error));
+  }
+  revalidatePath("/admin");
+  redirect("/admin?saved=1");
+}
+
+export async function reactivateUserAction(userId: string): Promise<void> {
+  const { token } = await requireAdmin();
+  try {
+    await reactivateUser(token, userId);
+  } catch (error) {
+    redirect(withError("/admin", error));
+  }
+  revalidatePath("/admin");
+  redirect("/admin?saved=1");
+}
+
+export async function deleteAdminRobotAction(
+  robotId: string,
+  formData: FormData,
+): Promise<void> {
+  const { token } = await requireAdmin();
+  try {
+    requireConfirmed(formData);
+    await deleteAdminRobot(token, robotId);
+  } catch (error) {
+    redirect(withError("/admin", error));
+  }
+  revalidatePath("/admin");
+  redirect("/admin?saved=1");
+}
+
+export async function deleteChampionshipAction(
+  championshipId: string,
+  formData: FormData,
+): Promise<void> {
+  const { token } = await requireAdmin();
+  try {
+    requireConfirmed(formData);
+    await deleteChampionship(token, championshipId);
+  } catch (error) {
+    redirect(withError("/admin", error));
+  }
+  revalidatePath("/admin");
+  redirect("/admin?saved=1");
+}
+
+export async function revokeInviteAction(
+  inviteId: string,
+  formData: FormData,
+): Promise<void> {
+  const { token } = await requireAdmin();
+  try {
+    requireConfirmed(formData);
+    await revokeInvite(token, inviteId);
+  } catch (error) {
+    redirect(withError("/admin", error));
+  }
+  revalidatePath("/admin");
+  redirect("/admin?saved=1");
+}
+
+export type InviteFormState = {
+  inviteCode?: string;
+  error?: string;
+};
+
+export async function createInviteAction(
+  _previous: InviteFormState,
+  formData: FormData,
+): Promise<InviteFormState> {
+  const { token } = await requireAdmin();
+  const rawDays = field(formData, "expires_in_days");
+  const expiresInDays = rawDays ? Number(rawDays) : undefined;
+  if (
+    expiresInDays !== undefined &&
+    (!Number.isInteger(expiresInDays) || expiresInDays <= 0)
+  ) {
+    return { error: "Expiry must be a positive number of days." };
+  }
+  try {
+    const { invite_code } = await createInvite(token, expiresInDays);
+    revalidatePath("/admin");
+    // Returned to the form state only — never put in a URL, since the
+    // plaintext code is shown exactly once.
+    return { inviteCode: invite_code };
+  } catch (error) {
+    return { error: errorMessage(error) };
+  }
 }

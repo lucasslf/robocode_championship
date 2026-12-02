@@ -74,6 +74,17 @@ export async function requireUser(): Promise<{ user: User; token: string }> {
   return { user, token };
 }
 
+export async function requireAdmin(): Promise<{
+  user: User;
+  token: string;
+}> {
+  const session = await requireUser();
+  if (session.user.role !== "admin") {
+    redirect("/");
+  }
+  return session;
+}
+
 export function errorMessage(error: unknown): string {
   if (error instanceof Error && error.message) return error.message;
   return "Something went wrong. Try again.";

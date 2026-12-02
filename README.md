@@ -185,6 +185,23 @@ is active per robot; activating re-emits `RobotCreated` with the new jar
 URL (additive `owner_id`/`ai_built`/`version_*` fields). Private-ladder
 permission defaults to allowed (opt-out).
 
+### Admin janitor
+
+Admins get a web `/admin` page (nav link and page are admin-only) and
+admin-JWT APIs: `GET /admin/users`, `DELETE /admin/users/<id>`,
+`POST /admin/users/<id>/reactivate`, `GET /admin/robots`
+(`?include_deleted=true`), `DELETE /admin/robots/<id>`,
+`GET /admin/invites`, `DELETE /admin/invites/<id>` on robot-service,
+plus `GET /championship/admin` (every visibility/kind) and the existing
+creator-or-admin `DELETE /championship/<id>` on championship-service.
+Removing a user deactivates rather than hard-deletes: the account and
+battle history stay, login stops immediately, API keys are revoked, and
+the user's robots are soft-deleted with ladder participation off.
+Reactivating restores login only. Championship-service re-checks the
+account against robot-service on authenticated requests, so
+deactivation and role changes take effect there immediately instead of
+at JWT expiry (writes fail closed with 503 if robot-service is down).
+
 ### Public ladders
 
 Human, AI, and mega ladders run from the `ai_built` declaration.

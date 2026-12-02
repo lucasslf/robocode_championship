@@ -356,6 +356,18 @@ def list_championships(visibility=VISIBILITY_PUBLIC, kind=None):
     return [projection.to_dict() for projection in query.all()]
 
 
+def list_all_championships(kind=None, include_deleted=False):
+    """Admin janitor list (slice 8): every visibility and kind,
+    newest activity first. Deleted rows only on request."""
+    query = ChampionshipProjection.query
+    if not include_deleted:
+        query = query.filter(ChampionshipProjection.status != 'deleted')
+    if kind:
+        query = query.filter(ChampionshipProjection.kind == kind)
+    query = query.order_by(ChampionshipProjection.updated_at.desc())
+    return [projection.to_dict() for projection in query.all()]
+
+
 def list_championships_for_user(user_id, kind=None):
     """Championships the user created or participates in (their
     private ladders plus any public ones they entered), newest first."""
