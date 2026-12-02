@@ -35,7 +35,7 @@ echo "robots: $ROBOT_A_ID $ROBOT_B_ID $ROBOT_C_ID"
 
 echo "== failure path: championship with a bogus robot =="
 BOGUS_ID="00000000-0000-0000-0000-000000000000"
-BAD_CHAMP_ID=$($CURL -X POST -H 'Content-Type: application/json' \
+BAD_CHAMP_ID=$($CURL "${AUTH[@]}" -X POST -H 'Content-Type: application/json' \
   -d "{\"name\":\"smoke-invalid\",\"robots\":[\"$ROBOT_A_ID\",\"$BOGUS_ID\"]}" \
   "$CHAMP_URL/championship/" | json_field "['id']")
 echo "championship: $BAD_CHAMP_ID"
@@ -51,7 +51,7 @@ done
 echo "failure path passed: bogus robot invalidates the championship"
 
 echo "== multi-robot: 3-robot championship =="
-CHAMP_ID=$($CURL -X POST -H 'Content-Type: application/json' \
+CHAMP_ID=$($CURL "${AUTH[@]}" -X POST -H 'Content-Type: application/json' \
   -d "{\"name\":\"smoke-multi\",\"robots\":[\"$ROBOT_A_ID\",\"$ROBOT_B_ID\",\"$ROBOT_C_ID\"]}" \
   "$CHAMP_URL/championship/" | json_field "['id']")
 echo "championship: $CHAMP_ID"
@@ -66,7 +66,7 @@ done
 [ "$STATUS" = "ready" ] || { echo "championship never became ready (last status: $STATUS)"; exit 1; }
 
 echo "== starting 3-robot championship =="
-$CURL -X POST "$CHAMP_URL/championship/$CHAMP_ID/start" >/dev/null
+$CURL "${AUTH[@]}" -X POST "$CHAMP_URL/championship/$CHAMP_ID/start" >/dev/null
 STATUS=$($CURL "$CHAMP_URL/championship/$CHAMP_ID" | json_field "['status']")
 echo "status after start: $STATUS"
 [ "$STATUS" = "started" ] || { echo "championship did not start (status: $STATUS)"; exit 1; }

@@ -9,11 +9,14 @@ logger = logging.getLogger(__name__)
 class ChampionshipKafkaListener(threading.Thread):
     daemon = True
 
-    def __init__(self, kafka_consumer, kafka_producer, app):
+    def __init__(self, kafka_consumer, kafka_producer, app, recorder=None):
         self._app = app
         logger.info('Starting consumer')
         self._consumer = kafka_consumer
         self._producer = kafka_producer
+        # Results projection writer (slice 4); injected so unit tests
+        # can run the handler without a database.
+        self._recorder = recorder
         super(ChampionshipKafkaListener, self).__init__()
 
     def run(self):
@@ -27,6 +30,10 @@ class ChampionshipKafkaListener(threading.Thread):
     
     def _handle_event(self, event: ChampionshipEvent):
         logger.info(f'Handling {event}')
+        if self._recorder is not None:
+            # Persist to the results read model (BattleFinished was
+            # only logged before slice 4). record_event never raises.
+            self._recorder(event)
         if 'ChampionshipStarted' == event.event:
             pairs = _get_pairings(event.robots)
             for pair in pairs:

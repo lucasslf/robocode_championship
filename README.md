@@ -11,18 +11,21 @@ this system. Existing Java robot jars keep working unchanged.
 
 ## Current status
 
-A Next.js web shell (`web/`) covers invite-only registration/login and
-robot management (upload, versions, settings). It talks to robot-service
-server-side only. Accounts and auth exist in robot-service (JWT login,
-API keys) and robot write endpoints enforce ownership; championship APIs
-do not enforce auth yet. Championships are still driven through the APIs
-(see the smoke tests for the full flow).
+A Next.js web shell (`web/`) covers invite-only registration/login,
+robot management (upload, versions, settings), and championship
+results/standings pages. It talks to backend services server-side only.
+Accounts and auth exist in robot-service (JWT login, API keys); robot
+and championship write endpoints enforce auth, while public results and
+standings are guest-readable. Championships are still created through
+the APIs (see the smoke tests for the full flow).
 
 What works today:
 
 - Robot catalog with jar upload, including a malicious-code static scan
   at submission time.
 - Championship setup with round-robin pairings, event-sourced on Kafka.
+- Battle results persisted in championship-service (SQLite read model)
+  with APS standings and battle/championship result queries.
 - Battles run in-process on the new engine; every battle produces a
   turn-by-turn recording stored in MongoDB.
 - The engine is deterministic (same config and seed, same recording) and
@@ -33,16 +36,16 @@ What works today:
   and residual differences remain. Competitive parity is a goal, not a
   claim yet. See `battle-engine/README.md` for the fidelity log.
 
-Not yet: public or private ladders, results pages, a recording
-visualizer, and runtime sandboxing (see "Security posture" below).
+Not yet: public or private ladders, a recording visualizer, and runtime
+sandboxing (see "Security posture" below).
 
 ## Architecture
 
 | Component | Stack | Responsibility |
 | --- | --- | --- |
-| `web` | Next.js, TypeScript | Browser UI. Only public-facing component; calls robot-service server-side, session JWT in an httpOnly cookie. |
+| `web` | Next.js, TypeScript | Browser UI. Only public-facing component; calls backend services server-side, session JWT in an httpOnly cookie. |
 | `robot-service` | Python, Flask, MySQL, Kafka | Robot catalog and jar upload. Scans uploads, stores robots, emits robot state events. |
-| `championship-service` | Python, Flask, Kafka | Championships, event-sourced. Validates robots, generates round-robin pairings, emits battle-created events. |
+| `championship-service` | Python, Flask, Kafka, SQLite | Championships, event-sourced. Generates round-robin pairings, emits battle-created events, persists battle results and computes APS standings. |
 | `battle-service` | Java 21, Spring Boot, MongoDB, Kafka | Runs battles on the in-process engine, downloads robot jars, stores recordings, emits battle results. |
 | `battle-engine` | Pure Java 21, zero dependencies | The lean battle core. Provides the `robocode.*` API robot jars were compiled against and records every battle turn by turn. |
 

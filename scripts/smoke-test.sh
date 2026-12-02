@@ -49,7 +49,7 @@ curl -s --max-time 5 -o /dev/null "$CHAMP_URL/championship/00000000-0000-0000-00
 echo "championship-service is up"
 
 echo "== creating championship =="
-CHAMP_ID=$($CURL -X POST -H 'Content-Type: application/json' \
+CHAMP_ID=$($CURL "${AUTH[@]}" -X POST -H 'Content-Type: application/json' \
   -d "{\"name\":\"smoke\",\"robots\":[\"$ROBOT_A_ID\",\"$ROBOT_B_ID\"]}" \
   "$CHAMP_URL/championship/" | json_field "['id']")
 echo "championship: $CHAMP_ID"
@@ -66,7 +66,7 @@ done
 [ "$STATUS" = "ready" ] || { echo "championship never became ready (last status: $STATUS)"; exit 1; }
 
 echo "== starting championship =="
-$CURL -X POST "$CHAMP_URL/championship/$CHAMP_ID/start" >/dev/null
+$CURL "${AUTH[@]}" -X POST "$CHAMP_URL/championship/$CHAMP_ID/start" >/dev/null
 STATUS=$($CURL "$CHAMP_URL/championship/$CHAMP_ID" | json_field "['status']")
 echo "status after start: $STATUS"
 [ "$STATUS" = "started" ] || { echo "championship did not start (status: $STATUS)"; exit 1; }
@@ -79,6 +79,17 @@ for _ in $(seq 1 300); do
   if docker compose logs battle-service 2>/dev/null | grep -q "Sending Battle Finished event"; then
     echo "battle finished:"
     docker compose logs battle-service 2>/dev/null | grep "Sending Battle Finished event" | tail -2
+    # Results slice: BattleFinished must be persisted and queryable,
+    # with standings computed (issues #2/#10).
+    echo "== checking persisted results =="
+    for _ in $(seq 1 30); do
+      FINISHED=$($CURL "$CHAMP_URL/championship/$CHAMP_ID/results" | json_field "['battles'][0]['status']" 2>/dev/null || true)
+      [ "$FINISHED" = "finished" ] && break
+      sleep 2
+    done
+    [ "$FINISHED" = "finished" ] || { echo "battle result not persisted"; exit 1; }
+    APS=$($CURL "$CHAMP_URL/championship/$CHAMP_ID/standings" | json_field "[0]['aps']")
+    echo "standings leader APS: $APS"
     echo "SMOKE TEST PASSED"
     exit 0
   fi

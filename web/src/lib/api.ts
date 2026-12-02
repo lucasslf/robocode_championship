@@ -1,5 +1,5 @@
 // Server-side only: imported exclusively by Server Components and
-// Server Actions. The browser never calls robot-service directly.
+// Server Actions. The browser never calls backend services directly.
 export type User = {
   id: string;
   username: string;
@@ -54,11 +54,18 @@ function robotServiceUrl(): string {
   );
 }
 
+function championshipServiceUrl(): string {
+  return (
+    process.env.CHAMPIONSHIP_SERVICE_URL ?? "http://localhost:8081"
+  ).replace(/\/$/, "");
+}
+
 type RequestOptions = {
   method?: string;
   token?: string;
   json?: unknown;
   formData?: FormData;
+  service?: "robot" | "championship";
 };
 
 async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
@@ -76,15 +83,24 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
   }
 
   let response: Response;
+  const baseUrl =
+    options.service === "championship"
+      ? championshipServiceUrl()
+      : robotServiceUrl();
   try {
-    response = await fetch(`${robotServiceUrl()}${path}`, {
+    response = await fetch(`${baseUrl}${path}`, {
       method: options.method ?? "GET",
       headers,
       body,
       cache: "no-store",
     });
   } catch {
-    throw new ApiError("Robot service is unavailable. Try again shortly.", 503);
+    throw new ApiError(
+      options.service === "championship"
+        ? "Championship service is unavailable. Try again shortly."
+        : "Robot service is unavailable. Try again shortly.",
+      503,
+    );
   }
 
   if (response.status === 204) {
@@ -192,5 +208,58 @@ export function activateVersion(
   return request<RobotVersion>(
     `/robots/${encodeURIComponent(robotId)}/versions/${encodeURIComponent(versionId)}/activate`,
     { method: "POST", token },
+  );
+}
+
+export type Championship = {
+  id: string;
+  name: string | null;
+  status: string;
+  robots: string[];
+  owner_id: string | null;
+  visibility: string;
+  created_at: string | null;
+  updated_at: string | null;
+};
+
+export type BattleResult = {
+  battle_id: string;
+  championship_id: string;
+  robot_1: string;
+  robot_2: string;
+  status: string;
+  robot_1_name: string | null;
+  robot_2_name: string | null;
+  score_1: number | null;
+  score_2: number | null;
+  finished_at: string | null;
+};
+
+export type Standing = {
+  rank: number;
+  robot_id: string;
+  robot_name: string | null;
+  aps: number | null;
+  pairings: number;
+  battles: number;
+  total_score: number;
+};
+
+export type ChampionshipResults = {
+  championship: Championship;
+  battles: BattleResult[];
+  standings: Standing[];
+};
+
+export function listChampionships() {
+  return request<Championship[]>("/championship/", {
+    service: "championship",
+  });
+}
+
+export function getChampionshipResults(championshipId: string) {
+  return request<ChampionshipResults>(
+    `/championship/${encodeURIComponent(championshipId)}/results`,
+    { service: "championship" },
   );
 }
