@@ -27,6 +27,14 @@ final class RobotState {
     // --- command state (set by the robot thread, applied by the engine) ---
     /** Signed distance left to move; 0 = no move in progress. */
     double moveRemaining;
+    /**
+     * Over-driving: stopping distance exceeds the remaining
+     * distance, so the robot will overshoot; once velocity reaches
+     * 0 the remaining distance is zeroed and the move is finished
+     * (probe-measured pass 4: setAhead(0) at velocity -8 leaves
+     * remaining +12, zeroed on the turn velocity reaches 0).
+     */
+    boolean overDrive;
     /** Signed radians left to turn the body. */
     double bodyTurnRemaining;
     /** Signed radians left to turn the gun. */
@@ -113,6 +121,7 @@ final class RobotState {
         this.gunHeat = initialGunHeat;
         this.alive = true;
         this.moveRemaining = 0;
+        this.overDrive = false;
         this.bodyTurnRemaining = 0;
         this.gunTurnRemaining = 0;
         this.radarTurnRemaining = 0;

@@ -12,6 +12,7 @@ import java.util.UUID;
 import lucasslf.battle_engine.recording.JsonLinesRecordingWriter;
 import lucasslf.battle_engine.recording.RecordingReader;
 import lucasslf.battle_engine.test.AccelRobot;
+import lucasslf.battle_engine.test.AdjustTurnRobot;
 import lucasslf.battle_engine.test.AimerRobot;
 import lucasslf.battle_engine.test.BackMoverRobot;
 import lucasslf.battle_engine.test.ClockCheckRobot;
@@ -38,6 +39,9 @@ import lucasslf.battle_engine.test.LeadProbeRobot;
 import lucasslf.battle_engine.test.LifecycleEventsRobot;
 import lucasslf.battle_engine.test.CpuBudgetRobot;
 import lucasslf.battle_engine.test.WaitScanRobot;
+import lucasslf.battle_engine.test.SkipFreezeRobot;
+import lucasslf.battle_engine.test.QuotaRobot;
+import lucasslf.battle_engine.test.OverkillRobot;
 import lucasslf.battle_engine.test.LifecycleProbeRobot;
 import lucasslf.battle_engine.test.MatesProbeRobot;
 import lucasslf.battle_engine.test.ReturnProbeRobot;
@@ -78,6 +82,7 @@ public final class EngineSelfTest {
         testInconclusiveBattleKill();
         testMovementPhysicsUnits();
         testDecelerationProfile();
+        testAdjustTurnMath();
         testTurnRateVsVelocity();
         testWallStop();
         testWallDamageAdvancedOnly();
@@ -116,6 +121,9 @@ public final class EngineSelfTest {
         testLifecycleEventsAndFireSemantics();
         testWaitForTicksAndScanFlag();
         testPerRobotCpuBudget();
+        testSkippedTurnRemainingFreeze();
+        testDataQuotaEnforcement();
+        testBulletOverkillCap();
         if (failures == 0) {
             System.out.println("EngineSelfTest: ALL CHECKS PASSED");
         } else {
@@ -139,9 +147,8 @@ public final class EngineSelfTest {
      * of turn 451; that killed real-bot matches mid-battle (mirror
      * ladder: 6 of 11 pairings killed, e.g. DrussGT vs Wiggins in
      * round 13 of 50) and is removed. Scores stay 0 throughout
-     * (drawn rounds score no survival and no firsts); the ranking
-     * tie-break puts NoOpA second in every drawn round, so it
-     * accrues 3 seconds while NoOpB accrues none.
+     * (drawn rounds score no survival; simultaneous deaths both
+     * get a first, probe-proven pass 5).
      */
     private static void testNoOpBattleDrawsAllRounds() throws Exception {
         UUID battleId = UUID.fromString("11111111-1111-1111-1111-111111111111");
@@ -157,15 +164,13 @@ public final class EngineSelfTest {
             }
             check("no-op: two results", results.size() == 2);
             for (BattleResult r : results) {
-                // Three drawn rounds: no survival, no firsts, score 0.
+                // Three drawn rounds: no survival, score 0, but
+                // simultaneous deaths both get a first.
                 check("no-op: " + r.robotName() + " score == 0", r.score() == 0);
                 check("no-op: " + r.robotName() + " survival == 0", r.survival() == 0);
-                check("no-op: " + r.robotName() + " firsts == 0", r.firsts() == 0);
+                check("no-op: " + r.robotName() + " firsts == 3", r.firsts() == 3);
+                check("no-op: " + r.robotName() + " seconds == 0", r.seconds() == 0);
             }
-            check("no-op: NoOpA seconds == 3 (second in every drawn round)",
-                    results.get(0).seconds() == 3);
-            check("no-op: NoOpB seconds == 0",
-                    results.get(1).seconds() == 0);
             long rounds = countLines(recordingFile, "\"type\":\"round_started\"");
             long turns = countLines(recordingFile, "\"type\":\"turn\"");
             check("no-op: 3 round_started events (all rounds played)", rounds == 3);
@@ -477,7 +482,8 @@ public final class EngineSelfTest {
      * draw). With maxConsecutiveDraws(3) the match is killed after
      * round 3 of 5: only 3 rounds run, the reason is
      * "inconclusive", and the scores are as they stand (survival
-     * for the 3 completed rounds, no firsts).
+     * for the 3 completed rounds; both alive at the cap, so both
+     * share first each round).
      */
     private static void testInconclusiveBattleKill() throws Exception {
         UUID battleId = UUID.fromString("14141414-1414-1414-1414-141414141414");
@@ -499,9 +505,10 @@ public final class EngineSelfTest {
         check("inconclusive: battle_ended reason is inconclusive",
                 countOccurrences(recording, "\"endReason\":\"inconclusive\"") == 1);
         for (BattleResult r : results) {
-            // 3 completed drawn rounds: +50 survival each, no firsts.
+            // 3 completed capped rounds: +50 survival each, both
+            // alive so both share first.
             check("inconclusive: " + r.robotName() + " survival == 150", r.survival() == 150);
-            check("inconclusive: " + r.robotName() + " firsts == 0", r.firsts() == 0);
+            check("inconclusive: " + r.robotName() + " firsts == 3", r.firsts() == 3);
         }
     }
 
@@ -536,13 +543,25 @@ public final class EngineSelfTest {
                 MovementPhysics.nextVelocity(0, -100, 8) == -1);
         check("physics: nextVelocity(0, 100, 2.5) == 1",
                 MovementPhysics.nextVelocity(0, 100, 2.5) == 1);
+        // Reversal blending (pass 4 MoveProbe/Move2Probe): braking
+        // through zero blends deceleration and acceleration.
+        check("physics: nextVelocity(3, -60, 8) == 1",
+                MovementPhysics.nextVelocity(3, -60, 8) == 1);
+        check("physics: nextVelocity(1, -60, 8) == -0.5",
+                MovementPhysics.nextVelocity(1, -60, 8) == -0.5);
+        check("physics: nextVelocity(1.5, -1000, 1.5) == -0.25",
+                MovementPhysics.nextVelocity(1.5, -1000, 1.5) == -0.25);
+        check("physics: nextVelocity(0.5, -1000, 0.5) == -0.5",
+                MovementPhysics.nextVelocity(0.5, -1000, 0.5) == -0.5);
+        check("physics: maxVelocityForDistance(5, 8) == 3.5",
+                MovementPhysics.maxVelocityForDistance(5, 8) == 3.5);
     }
 
     /**
      * Slice 2: {@code ahead(100)} from rest follows the old engine's
      * smooth deceleration profile — velocities 1,2,3,4,5,6,7,8, then
-     * 8s, then 7,5,3, and 0 on the final turn — and covers exactly
-     * 100 px (probe trace: reference-battles/probe/README.md).
+     * 8s, then 7,5,3,1, and 0 on the next turn — and covers exactly
+     * 100 px (probe trace: pass 4 Move2Probe).
      */
     private static void testDecelerationProfile() throws Exception {
         UUID battleId = UUID.fromString("66666666-6666-6666-6666-666666666666");
@@ -550,7 +569,7 @@ public final class EngineSelfTest {
         String recording = runSpecsToString(battleId, config,
                 RobotSpec.fromInstance("AccelA", new AccelRobot()),
                 RobotSpec.fromInstance("NoOpB", new NoOpRobot()));
-        double[] expected = {1, 2, 3, 4, 5, 6, 7, 8, 8, 8, 8, 8, 8, 8, 7, 5, 3, 0};
+        double[] expected = {1, 2, 3, 4, 5, 6, 7, 8, 8, 8, 8, 8, 8, 8, 7, 5, 3, 1, 0};
         boolean profileOk = true;
         for (int t = 0; t < expected.length; t++) {
             double v = turnState(recording, "AccelA", t).velocity();
@@ -559,15 +578,38 @@ public final class EngineSelfTest {
                 System.out.println("  profile mismatch at turn " + t + ": got " + v + ", want " + expected[t]);
             }
         }
-        check("deceleration: velocity profile 1..8, cruise, 7,5,3,0", profileOk);
+        check("deceleration: velocity profile 1..8, cruise, 7,5,3,1,0", profileOk);
         TurnState start = turnState(recording, "AccelA", 0);
-        TurnState end = turnState(recording, "AccelA", 17);
+        TurnState end = turnState(recording, "AccelA", 18);
         double moved = Math.hypot(end.x() - start.x(), end.y() - start.y());
         // Tolerance 1e-3: the recording rounds positions to 4 decimals.
-        check("deceleration: 99 px covered between turn 0 and turn 17 (100 total)",
+        check("deceleration: 99 px covered between turn 0 and turn 18 (100 total)",
                 Math.abs(moved - 99) < 1e-3);
         check("deceleration: no wall hit during the move",
                 countOccurrences(recording, "\"type\":\"wall_hit\"") == 0);
+    }
+
+    /**
+     * Pass 4: adjust-flag turn math. With all adjust flags on, a
+     * 30/50/70 body/gun/radar command rotates headings by 10/30/70
+     * on the first turn — parent rotation counts toward the
+     * gun/radar remaining amounts (old-engine Adjust2Probe matrix).
+     */
+    private static void testAdjustTurnMath() throws Exception {
+        UUID battleId = UUID.fromString("66666666-6666-6666-6666-666666666667");
+        BattleConfig config = BattleConfig.builder().seed(11).rounds(1)
+                .maxTurnsPerRound(10).maxTurnWaitMillis(1000).build();
+        String recording = runSpecsToString(battleId, config,
+                RobotSpec.fromInstance("AdjustA", new AdjustTurnRobot()),
+                RobotSpec.fromInstance("NoOpB", new NoOpRobot()));
+        TurnState t0 = turnState(recording, "AdjustA", 0);
+        TurnState t1 = turnState(recording, "AdjustA", 1);
+        check("adjust: gun-body offset 20 after first turn (gun +30, body +10)",
+                Math.abs(angleDelta(t0.heading(), t0.gunHeading()) - 20) < 1e-6);
+        check("adjust: radar-gun offset 40 after first turn (radar +70, gun +30)",
+                Math.abs(angleDelta(t0.gunHeading(), t0.radarHeading()) - 40) < 1e-6);
+        check("adjust: gun-body offset 30 after second turn (gun done at +50)",
+                Math.abs(angleDelta(t1.heading(), t1.gunHeading()) - 30) < 1e-6);
     }
 
     /**
@@ -2216,6 +2258,69 @@ public final class EngineSelfTest {
                 recording.lines()
                         .filter(l -> l.contains("\"skipped_turn\""))
                         .noneMatch(l -> l.contains("\"Light\"")));
+    }
+
+    /**
+     * Pass 5 (SkipRemainingProbe): on skipped turns remaining
+     * values freeze while position/headings advance, so the
+     * robot overshoots its commanded turn/move totals.
+     */
+    private static void testSkippedTurnRemainingFreeze() throws Exception {
+        UUID battleId = UUID.fromString("dddddddd-dddd-dddd-dddd-ddddddddddd1");
+        BattleConfig config = BattleConfig.builder().seed(5).rounds(1)
+                .maxTurnsPerRound(120).build();
+        runSpecsToString(battleId, config,
+                RobotSpec.fromInstance("SkipFreeze", new SkipFreezeRobot()),
+                RobotSpec.fromInstance("Target", new NoOpRobot()));
+        double displacement = Math.hypot(SkipFreezeRobot.endX - SkipFreezeRobot.startX,
+                SkipFreezeRobot.endY - SkipFreezeRobot.startY);
+        double remainingDrop = 1000 - SkipFreezeRobot.distRemainingAfter;
+        check("skip-freeze: turns were skipped", SkipFreezeRobot.skipped > 0);
+        check("skip-freeze: displacement exceeds remaining drop (freeze)",
+                displacement > remainingDrop + 10);
+        check("skip-freeze: gun overshoots commanded 180 deg",
+                SkipFreezeRobot.gunTurned > 190);
+    }
+
+    /** Pass 5 (QuotaS0-S11 probes): 200000-byte total quota. */
+    private static void testDataQuotaEnforcement() throws Exception {
+        UUID battleId = UUID.fromString("dddddddd-dddd-dddd-dddd-ddddddddddd2");
+        BattleConfig config = BattleConfig.builder().seed(5).rounds(1)
+                .maxTurnsPerRound(30).maxTurnWaitMillis(1000).build();
+        QuotaRobot.fileLength = -1;
+        QuotaRobot.exception = "";
+        runSpecsToString(battleId, config,
+                RobotSpec.fromInstance("Quota", new QuotaRobot()),
+                RobotSpec.fromInstance("Target", new NoOpRobot()));
+        check("quota: getDataFile creates the file", QuotaRobot.dataFileCreated);
+        check("quota: subpath denied", QuotaRobot.subpathDenied);
+        check("quota: write rejected at 200000 in 1000-byte chunks (got " + QuotaRobot.fileLength + ")",
+                QuotaRobot.fileLength == 200000);
+        check("quota: IOException message", QuotaRobot.exception != null
+                && QuotaRobot.exception.contains("filesystem quota of: 200000"));
+        check("quota: available after == 0 (got " + QuotaRobot.quotaAfter + ")", QuotaRobot.quotaAfter == 0);
+    }
+
+    /** Pass 5 (OverkillProbe): bullet credit caps at victim energy. */
+    private static void testBulletOverkillCap() throws Exception {
+        UUID battleId = UUID.fromString("dddddddd-dddd-dddd-dddd-ddddddddddd3");
+        BattleConfig config = BattleConfig.builder().seed(5).rounds(1)
+                .maxTurnWaitMillis(1000).build();
+        StringWriter out = new StringWriter();
+        List<BattleResult> results;
+        try (JsonLinesRecordingWriter writer = new JsonLinesRecordingWriter(out)) {
+            BattleEngine engine = new BattleEngine(battleId, config, writer);
+            results = engine.runBattle(List.of(
+                    RobotSpec.fromInstance("Overkill", new OverkillRobot()),
+                    RobotSpec.fromInstance("Target", new NoOpRobot())));
+        }
+        BattleResult shooter = results.get(0);
+        check("overkill: bulletDamage caps at 100 (not 112)",
+                shooter.bulletDamage() == 100);
+        check("overkill: score 180 (50+10+100+20 kill bonus)",
+                shooter.score() == 180);
+        check("overkill: shooter firsts == 1", shooter.firsts() == 1);
+        check("overkill: target seconds == 1", results.get(1).seconds() == 1);
     }
 
     private static void check(String name, boolean ok) {
