@@ -60,7 +60,7 @@ final class RobotState {
      * degrees). See RobotHost.queueFire and
      * BattleEngine.applyTurnLocked step 3.
      */
-    record PendingFire(double power, Double heading) {
+    record PendingFire(double power, Double heading, robocode.Bullet bullet) {
     }
     /** stop()/setStop() latched until resume()/setResume(). */
     boolean stopped;

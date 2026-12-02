@@ -418,46 +418,17 @@ public final class BattleEngine {
     /** One turn of physics, events and recording. Caller holds the lock. */
     private void applyTurnLocked() {
         inTurnSimulation = true;
-        // 1. Bullets — before robots move (turn-order slice): the
-        // old engine updates bullets first, so the robot hit test
-        // uses the robots' pre-move positions, a robot killed by a
-        // bullet this turn never moves this turn, and a robot that
-        // moves into a bullet's path this turn is not hit until the
-        // bullet moves again next turn. moveBullets() itself is
-        // unchanged (slice 7: shuffled per-bullet processing, wall
-        // -> robot -> bullet checks, segment crossing).
-        moveBullets();
-        // 2. Movement.
-        for (RobotHost host : hosts) {
-            if (host.state.alive) {
-                updateMovement(host);
-            }
-        }
-        // 3. Pending fires (fire() and setFire()), in host order.
+        // 1. Pending fires (fire() and setFire()), in host order.
         // Queued by the robot threads, created here — never by the
         // robots themselves — so shot order is deterministic. The
-        // bullet's heading depends on which call queued it (see
-        // RobotState.PendingFire): fire() flies along the gun
-        // heading at call time (stored on the pending fire);
-        // setFire() flies along the gun heading AFTER this turn's
-        // rotation (null heading — resolved here from the gun
-        // state), because the old engine creates the bullet after
-        // the turn's movement, so a bot that aims with a lead in
-        // its scan handler and fires in the same handler gets the
-        // gun one turn toward the lead when the bullet is created
-        // (probe-proven by LeadProbe: direct+30 degrees misses a
-        // stationary target on the old engine, 0 damage over 50
-        // rounds). Capturing the heading at fire() time for
-        // setFire() — and, for handler fires, forcing the scan-time
-        // bearing — discarded the lead and made lead-aiming bots
-        // (WaveSerpent, Maui, Dodger) miss systematically (hit
-        // rates ~1-3% vs 6-13% for the bots that fire from run()
-        // once aimed). A robot killed by a bullet this turn has its
-        // queued shot dropped here (it died before firing),
-        // matching "dead robots don't act". A bullet created here
-        // does not move until next turn (moveBullets skips
-        // createdTurn == turn), so creating after movement does
-        // not change bullet timing.
+        // old engine loads queued commands and creates bullets
+        // before bullets update and robots move (spec section 2;
+        // probe: the bullet has moved one step by the time the
+        // firing robot's execute() returns). The bullet's heading
+        // is the gun heading at call time, stored on the pending
+        // fire (probe-proven 2026-12-02: a gun turn queued before
+        // setFireBullet does not change the bullet's heading), and
+        // its origin is the robot's pre-move centre.
         for (RobotHost host : hosts) {
             if (!host.state.alive) {
                 host.state.pendingFires.clear();
@@ -466,9 +437,24 @@ public final class BattleEngine {
             for (RobotState.PendingFire pending : host.state.pendingFires) {
                 double heading = pending.heading() != null
                         ? pending.heading() : host.state.gunHeading;
-                fireBullet(host, pending.power(), heading);
+                fireBullet(host, pending.power(), heading, pending.bullet());
             }
             host.state.pendingFires.clear();
+        }
+        // 2. Bullets — before robots move (turn-order slice): the
+        // old engine updates bullets first, so the robot hit test
+        // uses the robots' pre-move positions, a robot killed by a
+        // bullet this turn never moves this turn, and a robot that
+        // moves into a bullet's path this turn is not hit until the
+        // bullet moves again next turn. moveBullets() itself is
+        // unchanged (slice 7: shuffled per-bullet processing, wall
+        // -> robot -> bullet checks, segment crossing).
+        moveBullets();
+        // 3. Movement.
+        for (RobotHost host : hosts) {
+            if (host.state.alive) {
+                updateMovement(host);
+            }
         }
         // 4. Robot-robot collisions.
         checkRobotCollisions();
@@ -578,9 +564,27 @@ public final class BattleEngine {
                 matchKilledReason = "inconclusive";
             }
         }
+        // Round-ended goes to every robot, dead or alive: learning
+        // bots save state there, and a robot that died this round
+        // still gets the call on the old engine (probe-proven
+        // 2026-12-02; ours previously queued it only for survivors,
+        // so a dying bot never saved).
         for (RobotHost host : hosts) {
-            if (host.state.alive) {
-                host.queueEvent(new RoundEndedEvent(round, (int) turn, totalTurns));
+            host.queueEvent(new RoundEndedEvent(round, (int) turn, totalTurns));
+        }
+        if (round >= config.rounds() || matchKilledReason != null) {
+            // Battle-ended must reach robot threads in the final
+            // round's batch (old order: RoundEnded, Win,
+            // BattleEnded, RobotDeath — probe-proven 2026-12-02).
+            // Queueing it in finishBattle was too late: threads
+            // had already joined, so onBattleEnded never ran and
+            // learning bots never saved at battle end.
+            List<RobotHost> ranked = new ArrayList<>(hosts);
+            ranked.sort(Comparator.comparingDouble((RobotHost h) -> h.score.totalScore()).reversed());
+            for (int i = 0; i < ranked.size(); i++) {
+                RobotHost host = ranked.get(i);
+                host.queueEvent(new BattleEndedEvent(matchKilledReason != null,
+                        host.score.toBattleResults(host.name, i + 1)));
             }
         }
         recordRoundEnded(winner == null ? null : winner.name);
@@ -596,8 +600,6 @@ public final class BattleEngine {
         List<BattleResult> results = new ArrayList<>();
         for (int i = 0; i < ranked.size(); i++) {
             RobotHost host = ranked.get(i);
-            robocode.BattleResults battleResults = host.score.toBattleResults(host.name, i + 1);
-            host.queueEvent(new BattleEndedEvent(false, battleResults));
             results.add(host.score.toBattleResult(battleId, host.name));
         }
         // Keep result order in spec order for the caller.
@@ -623,15 +625,15 @@ public final class BattleEngine {
      * robot can afford it. Returns the bullet snapshot, or null.
      * Called only from {@link #applyTurnLocked} (host order).
      */
-    Bullet fireBullet(RobotHost host, double power, double heading) {
+    Bullet fireBullet(RobotHost host, double power, double heading, Bullet robotBullet) {
         RobotState s = host.state;
         if (!s.alive) {
             return null;
         }
-        if (power < Rules.MIN_BULLET_POWER || power > Rules.MAX_BULLET_POWER) {
-            return null;
-        }
         if (s.gunHeat > 0 || s.energy < power) {
+            if (robotBullet != null) {
+                robotBullet.update(s.x, s.y, heading, null, false);
+            }
             return null;
         }
         s.energy -= power;
@@ -640,20 +642,20 @@ public final class BattleEngine {
         // shared inactivity accumulator (spec section 13).
         addEnergyLoss(power);
         // Slice 4: the bullet starts at the firing robot's centre,
-        // not at the muzzle. Measured on the old engine: a
-        // bullet-bullet collision's logged bullet position is exactly
-        // N * speed px from the firing robot's centre (8 * 17 px in
-        // the probe), i.e. the bullet starts at (x, y) and first
-        // moves on the turn after it is created (see moveBullets).
-        // The heading is the one passed in: the gun heading at
-        // call time for fire(), the gun heading at creation time
-        // (after this turn's rotation) for setFire() — see
-        // applyTurnLocked step 3.
+        // not at the muzzle. It is created at command load, before
+        // this turn's bullet update, so it moves in the same turn
+        // it is created (createdTurn is stamped one turn back so
+        // moveBullets does not skip it). The heading is the gun
+        // heading at call time (see applyTurnLocked step 1).
         BulletState bullet = new BulletState(nextBulletId++, host.name, host.displayName, power,
-                Rules.getBulletSpeed(power), s.x, s.y, heading, turn);
+                Rules.getBulletSpeed(power), s.x, s.y, heading, turn - 1);
+        bullet.robotBullet = robotBullet;
+        if (robotBullet != null) {
+            robotBullet.update(s.x, s.y, heading, null, true);
+        }
         bullets.add(bullet);
         recordShot(host, bullet);
-        return bullet.toBullet(null);
+        return robotBullet != null ? robotBullet : bullet.toBullet(null);
     }
 
     // ------------------------------------------------------------------
@@ -898,6 +900,7 @@ public final class BattleEngine {
             bullet.x += Math.sin(bullet.heading) * bullet.speed;
             bullet.y += Math.cos(bullet.heading) * bullet.speed;
             bullet.hasSegment = true;
+            bullet.syncRobotBullet(null);
             // (b) Wall check: within the margin of any edge.
             if (bullet.x <= wallMargin || bullet.x >= width - wallMargin
                     || bullet.y <= wallMargin || bullet.y >= height - wallMargin) {
@@ -920,6 +923,7 @@ public final class BattleEngine {
                 if (segmentHitsBox(bullet.prevX, bullet.prevY, bullet.x, bullet.y,
                         target.state.x, target.state.y, half)) {
                     destroyBullet(bullet);
+                    bullet.syncRobotBullet(target.displayName);
                     double damage = Rules.getBulletDamage(bullet.power);
                     RobotHost owner = hostByName(bullet.owner);
                     // Score first: the kill bonus is computed from the
@@ -968,6 +972,8 @@ public final class BattleEngine {
                     bullet.y = ay;
                     other.x = bx;
                     other.y = by;
+                    bullet.syncRobotBullet(other.ownerDisplayName);
+                    other.syncRobotBullet(bullet.ownerDisplayName);
                     RobotHost ownerA = hostByName(bullet.owner);
                     RobotHost ownerB = hostByName(other.owner);
                     if (ownerA != null) {
@@ -999,6 +1005,7 @@ public final class BattleEngine {
     private void destroyBullet(BulletState bullet) {
         bullet.active = false;
         bullet.explosionTurnsLeft = config.bulletExplosionTurns();
+        bullet.syncRobotBullet(null);
     }
 
     /**
@@ -1192,14 +1199,12 @@ public final class BattleEngine {
      *       A zero-width sweep (radar did not turn) never fires on its
      *       own: a stationary radar produces no scans, however close the
      *       target's bearing is to the radar heading.</li>
-     *   <li>{@code scan()} / {@code rescan()} forces the check to run
-     *       even with the radar frozen: then a scan fires whenever the
-     *       radar's current heading lies inside the target's angular
-     *       span. Measured on the old engine, a frozen radar with
-     *       {@code scan()} every turn fires on about every other
-     *       in-beam turn (an internal flag-timing quirk); this engine
-     *       fires every in-beam turn instead, which is the documented
-     *       behaviour of the API.</li>
+     *   <li>{@code scan()} forces the check to run even with the
+     *       radar frozen: then a scan fires whenever the radar's
+     *       current heading lies inside the target's angular span.
+     *       The scan call itself ticks a turn (probe-proven
+     *       2026-12-02), so a scan()+execute() loop with a frozen
+     *       radar fires on about every other in-beam turn.</li>
      *   <li>Droids have no radar and never scan.</li>
      * </ul>
      *
@@ -1361,7 +1366,7 @@ public final class BattleEngine {
         }
         victim.queueEvent(new DeathEvent());
         for (RobotHost other : hosts) {
-            if (other != victim && other.state.alive) {
+            if (other != victim) {
                 other.queueEvent(new RobotDeathEvent(victim.displayName));
             }
         }

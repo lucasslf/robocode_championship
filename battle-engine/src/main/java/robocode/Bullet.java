@@ -11,13 +11,13 @@ public class Bullet implements Serializable {
 
     private static final long serialVersionUID = 1L;
 
-    private final double x;
-    private final double y;
-    private final double heading; // radians
+    private double x;
+    private double y;
+    private double heading; // radians
     private final double power;
     private final String ownerName;
-    private final String victimName;
-    private final boolean active;
+    private String victimName;
+    private boolean active;
     private final int bulletId;
 
     public Bullet(double x, double y, double heading, double power,
@@ -83,5 +83,16 @@ public class Bullet implements Serializable {
 
     int getBulletId() {
         return bulletId;
+    }
+
+    /** Engine-only: keep the robot-visible bullet current as it flies
+     * (old engine updates the object returned by fireBullet/
+     * setFireBullet every turn — probe-proven 2026-12-02). */
+    public void update(double x, double y, double heading, String victim, boolean active) {
+        this.x = x;
+        this.y = y;
+        this.heading = heading;
+        this.victimName = victim;
+        this.active = active;
     }
 }
