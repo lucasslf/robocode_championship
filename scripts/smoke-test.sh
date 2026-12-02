@@ -16,14 +16,29 @@ CHAMP_URL="${CHAMP_URL:-http://localhost:8081}"
 
 json_field() { python3 -c "import sys,json; print(json.load(sys.stdin)$1)"; }
 
+# Deadline-based readiness wait. A hanging connection (accepted, never
+# answered — the gunicorn preload/fork deadlock) must not burn the whole
+# budget in a few attempts: short per-try timeout, hard deadline, and
+# progress output so a stall is visible in CI logs immediately.
+wait_ready() {
+  local name="$1" url="$2" deadline=$((SECONDS + 180)) next_report=$((SECONDS + 15))
+  echo "== waiting for $name =="
+  while [ "$SECONDS" -lt "$deadline" ]; do
+    if curl -fsS --max-time 2 "$url" >/dev/null 2>&1; then
+      echo "$name is up"
+      return 0
+    fi
+    if [ "$SECONDS" -ge "$next_report" ]; then
+      echo "still waiting for $name (${SECONDS}s elapsed)"
+      next_report=$((SECONDS + 15))
+    fi
+    sleep 2
+  done
+  echo "$name never became ready within 180s"
+  return 1
+}
 
-echo "== waiting for robot-service =="
-for _ in $(seq 1 60); do
-  if $CURL "$ROBOT_URL/robots/" >/dev/null 2>&1; then break; fi
-  sleep 2
-done
-$CURL "$ROBOT_URL/robots/" >/dev/null || { echo "robot-service never became ready"; exit 1; }
-echo "robot-service is up"
+wait_ready "robot-service" "$ROBOT_URL/robots/"
 
 # Robot uploads require auth: log in as the seeded smoke admin
 # (ADMIN_USERNAME/ADMIN_PASSWORD in .env; defaults match CI).
@@ -38,15 +53,7 @@ ROBOT_B_ID=$($CURL "${AUTH[@]}" -F "name=SmokeBotB" -F "ai_built=false" -F "file
 echo "robot A: $ROBOT_A_ID"
 echo "robot B: $ROBOT_B_ID"
 
-echo "== waiting for championship-service =="
-# Any HTTP response (even a 404 for a bogus id) proves the service is up;
-# curl without -f exits 0 on any response, non-zero on connection failure.
-for _ in $(seq 1 60); do
-  if curl -s --max-time 5 -o /dev/null "$CHAMP_URL/championship/00000000-0000-0000-0000-000000000000"; then break; fi
-  sleep 2
-done
-curl -s --max-time 5 -o /dev/null "$CHAMP_URL/championship/00000000-0000-0000-0000-000000000000" || { echo "championship-service never became ready"; exit 1; }
-echo "championship-service is up"
+wait_ready "championship-service" "$CHAMP_URL/championship/"
 
 echo "== creating championship =="
 CHAMP_ID=$($CURL "${AUTH[@]}" -X POST -H 'Content-Type: application/json' \
