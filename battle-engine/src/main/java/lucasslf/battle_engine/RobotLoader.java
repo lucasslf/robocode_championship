@@ -28,8 +28,13 @@ public final class RobotLoader implements AutoCloseable {
         this.loader = loader;
     }
 
-    /** A robot loaded from a jar, ready to hand to the engine. */
-    public record LoadedRobot(String name, _RobotBase robot) {
+    /**
+     * A robot loaded from a jar, ready to hand to the engine.
+     * {@code version} is the jar's {@code robot.version} (may be
+     * null); robots see each other as "name version" (see
+     * RobotHost.displayName).
+     */
+    public record LoadedRobot(String name, String version, _RobotBase robot) {
     }
 
     /**
@@ -38,9 +43,18 @@ public final class RobotLoader implements AutoCloseable {
      * {@code smoke.SmokeBotA}).
      */
     public static LoadedRobot load(Path jarPath) throws IOException {
-        String className = findRobotClassName(jarPath);
-        if (className == null) {
+        Properties props = findRobotProperties(jarPath);
+        String className = props == null ? null : props.getProperty("robot.classname");
+        if (className == null || className.isBlank()) {
             throw new IOException("no robot.classname found in " + jarPath);
+        }
+        className = className.trim();
+        String version = props.getProperty("robot.version");
+        if (version != null) {
+            version = version.trim();
+            if (version.isEmpty()) {
+                version = null;
+            }
         }
         URLClassLoader loader = new URLClassLoader(
                 new URL[]{jarPath.toUri().toURL()},
@@ -51,7 +65,7 @@ public final class RobotLoader implements AutoCloseable {
             if (!(instance instanceof _RobotBase robot)) {
                 throw new IOException(className + " is not a robocode robot");
             }
-            return new LoadedRobot(className, robot);
+            return new LoadedRobot(className, version, robot);
         } catch (ReflectiveOperationException e) {
             try {
                 loader.close();
@@ -61,8 +75,8 @@ public final class RobotLoader implements AutoCloseable {
         }
     }
 
-    /** Reads robot.classname from the first .properties file that has it. */
-    static String findRobotClassName(Path jarPath) throws IOException {
+    /** Reads the first .properties file that has robot.classname. */
+    static Properties findRobotProperties(Path jarPath) throws IOException {
         try (JarFile jar = new JarFile(jarPath.toFile())) {
             Enumeration<JarEntry> entries = jar.entries();
             while (entries.hasMoreElements()) {
@@ -76,7 +90,7 @@ public final class RobotLoader implements AutoCloseable {
                 }
                 String className = props.getProperty("robot.classname");
                 if (className != null && !className.isBlank()) {
-                    return className.trim();
+                    return props;
                 }
             }
         }

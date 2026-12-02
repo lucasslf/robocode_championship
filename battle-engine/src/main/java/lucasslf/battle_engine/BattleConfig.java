@@ -78,13 +78,15 @@ public final class BattleConfig {
 
     /**
      * Hard cap on turns in a round. A round also ends when at most one
-     * robot is still alive, or when the match is killed for inactivity
-     * or inconclusive draws (see the inactivity rule below). The
-     * default is no cap ({@code Integer.MAX_VALUE}): classic Robocode
-     * has no round turn cap either — it ends stalemates with its
-     * inactivity rule instead, which this engine implements (slice 5).
-     * Set an explicit cap here as an opt-in safety valve when a
-     * never-ending round between two active robots is not wanted.
+     * robot is still alive, or when the match is killed for
+     * inconclusive draws (see below). Inactivity never kills the
+     * match (spec section 13): the drain ends the round instead.
+     * The default is no cap ({@code Integer.MAX_VALUE}): classic
+     * Robocode has no round turn cap either — it ends stalemates
+     * with its inactivity rule instead, which this engine implements
+     * (slice 5). Set an explicit cap here as an opt-in safety valve
+     * when a never-ending round between two active robots is not
+     * wanted.
      */
     public int maxTurnsPerRound() {
         return maxTurnsPerRound;
@@ -115,9 +117,11 @@ public final class BattleConfig {
      * inconclusive (the match-kill backstop for battles that cannot
      * produce a winner). Default 10: a 3-draw streak is a normal
      * fluctuation in a 50-round battle, but 10 straight draws is a
-     * stuck pairing. 0 disables the inconclusive kill (the
-     * inactivity kill still applies). Only fires when rounds remain
-     * — a draw on the final round just ends the battle normally.
+     * stuck pairing. 0 disables the inconclusive kill. Only fires
+     * when rounds remain — a draw on the final round just ends the
+     * battle normally. This is the only match kill: inactivity
+     * never kills the match (spec section 13), the drain ends the
+     * round instead.
      */
     public int maxConsecutiveDraws() {
         return maxConsecutiveDraws;

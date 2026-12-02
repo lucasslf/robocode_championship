@@ -4,7 +4,10 @@ package lucasslf.battle_engine;
 final class BulletState {
 
     final int id;
+    /** Owner's short name (engine-internal identity). */
     final String owner;
+    /** Owner's robot-visible name ("name version") for Bullet snapshots. */
+    final String ownerDisplayName;
     final double power;
     final double speed;
     double x;
@@ -33,10 +36,11 @@ final class BulletState {
     // cannot collide with anything; it is removed when this reaches 0.
     int explosionTurnsLeft = 0;
 
-    BulletState(int id, String owner, double power, double speed,
+    BulletState(int id, String owner, String ownerDisplayName, double power, double speed,
                 double x, double y, double heading, long createdTurn) {
         this.id = id;
         this.owner = owner;
+        this.ownerDisplayName = ownerDisplayName;
         this.power = power;
         this.speed = speed;
         this.x = x;
@@ -49,6 +53,6 @@ final class BulletState {
 
     /** A snapshot in the public API shape, for events. */
     robocode.Bullet toBullet(String victim) {
-        return new robocode.Bullet(x, y, heading, power, owner, victim, active, id);
+        return new robocode.Bullet(x, y, heading, power, ownerDisplayName, victim, active, id);
     }
 }
