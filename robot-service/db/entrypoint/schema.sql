@@ -1,13 +1,6 @@
-CREATE TABLE `robot` (
-  `id` varbinary(16) NOT NULL,
-  `name` varchar(64) NOT NULL,
-  `file_name` varchar(64) NOT NULL,
-  PRIMARY KEY (`id`),
-  UNIQUE KEY `uq_name` (`name`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
-
--- Accounts (app slice 1). Existing databases get these tables from
--- db.create_all() at robot-service startup; this file covers fresh ones.
+-- Accounts (app slice 1) first: robot.owner_id references user.
+-- Existing databases get new tables from db.create_all() and new robot
+-- columns from the startup migration; this file covers fresh ones.
 CREATE TABLE `user` (
   `id` varbinary(16) NOT NULL,
   `username` varchar(32) NOT NULL,
@@ -45,4 +38,33 @@ CREATE TABLE `api_key` (
   PRIMARY KEY (`id`),
   UNIQUE KEY `uq_key_hash` (`key_hash`),
   CONSTRAINT `fk_api_key_user` FOREIGN KEY (`user_id`) REFERENCES `user` (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- Robots + versions (app slice 2). Names unique per owner among live
+-- robots (enforced in the service), not globally.
+CREATE TABLE `robot` (
+  `id` varbinary(16) NOT NULL,
+  `name` varchar(64) NOT NULL,
+  `file_name` varchar(128) NOT NULL,
+  `owner_id` varbinary(16) DEFAULT NULL,
+  `ai_built` tinyint(1) NOT NULL DEFAULT 0,
+  `ladder_participation` tinyint(1) NOT NULL DEFAULT 1,
+  `private_ladder_allowed` tinyint(1) NOT NULL DEFAULT 1,
+  `created_at` datetime NOT NULL,
+  `deleted_at` datetime DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  CONSTRAINT `fk_robot_owner` FOREIGN KEY (`owner_id`) REFERENCES `user` (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE `robot_version` (
+  `id` varbinary(16) NOT NULL,
+  `robot_id` varbinary(16) NOT NULL,
+  `version_label` varchar(64) DEFAULT NULL,
+  `classname` varchar(255) DEFAULT NULL,
+  `file_name` varchar(128) NOT NULL,
+  `is_active` tinyint(1) NOT NULL DEFAULT 0,
+  `created_at` datetime NOT NULL,
+  PRIMARY KEY (`id`),
+  KEY `ix_robot_version_robot_id` (`robot_id`),
+  CONSTRAINT `fk_robot_version_robot` FOREIGN KEY (`robot_id`) REFERENCES `robot` (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

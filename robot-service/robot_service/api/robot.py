@@ -1,14 +1,20 @@
 import logging
 
-from flask import Blueprint, request, Response, current_app
-from werkzeug.exceptions import HTTPException
+from flask import Blueprint, g, jsonify, request
 
 from robot_service.infra.scanner import scan_robot_jar
+from robot_service.service import auth as auth_service
 from robot_service.service.robot import (
+    RobotError,
+    activate_version,
     add_robot,
-    get_robots,
+    add_version,
     delete_robot,
+    get_robots,
     get_robots_by_id,
+    list_versions,
+    parse_bool,
+    update_robot,
 )
 from robot_service.utils import serializer
 
@@ -17,63 +23,105 @@ bp = Blueprint('robots', __name__, url_prefix='/robots')
 logger = logging.getLogger(__name__)
 
 
-@bp.route(
-    '/',
-    methods=['GET', 'POST']
-)
-def root():
-    if request.method == 'GET':
-        return json_response(get_robots())
-    if request.method == 'POST':
-        data = request.form
-        try:
-            _validate_new_robot_data(data, request.files)
-            # Security gate: scan the jar before anything is saved or
-            # announced. A rejection raises here, so no row is created
-            # and no RobotCreated event is emitted.
-            scan_robot_jar(request.files['file'])
-            return json_response(add_robot(data, request.files['file']))
-        except Exception as e:
-            logger.error(e)
-            raise HTTPException(
-                description=str(e),
-                response=Response(
-                    status=400,
-                    response=str(e),
-                )
-            )
+@bp.errorhandler(RobotError)
+def handle_robot_error(error):
+    return jsonify(error=error.message), error.status
 
 
-@bp.route(
-    '/<robot_id>',
-    methods=['GET', 'DELETE']
-)
+@bp.route('/', methods=['GET'])
+def list_robots():
+    # Guest-readable: public catalog/standings need robot names/owners.
+    ai_built = request.args.get('ai_built')
+    robots = get_robots(
+        owner_id=request.args.get('owner_id'),
+        ai_built=parse_bool(ai_built, 'ai_built')
+        if ai_built is not None else None,
+    )
+    return json_response(robots)
+
+
+@bp.route('/', methods=['POST'])
+@auth_service.require_auth()
+def create_robot():
+    try:
+        _validate_new_robot_data(request.form, request.files)
+        # Security gate: scan the jar before anything is saved or
+        # announced. A rejection raises here, so no row is created
+        # and no RobotCreated event is emitted.
+        scan_robot_jar(request.files['file'])
+        robot = add_robot(
+            g.current_user, request.form, request.files['file'])
+    except RobotError:
+        raise
+    except Exception as e:
+        logger.error(e)
+        raise RobotError(str(e), status=400)
+    return json_response(robot), 201
+
+
+@bp.route('/<robot_id>', methods=['GET'])
 def robot_by_id(robot_id):
     if ',' in robot_id:
         robot_id = list(map(str.strip, robot_id.split(',')))
-    if request.method == 'GET':
-        robots = get_robots_by_id(robot_id)
-        return json_response(robots)
+    return json_response(get_robots_by_id(robot_id))
 
-    if request.method == 'DELETE':
-        delete_robot(robot_id)
-        return current_app.response_class(
-            status=204
-        )
+
+@bp.route('/<robot_id>', methods=['PATCH'])
+@auth_service.require_auth()
+def patch_robot(robot_id):
+    robot = update_robot(
+        g.current_user, robot_id, request.get_json(silent=True))
+    return json_response(robot)
+
+
+@bp.route('/<robot_id>', methods=['DELETE'])
+@auth_service.require_auth()
+def remove_robot(robot_id):
+    delete_robot(g.current_user, robot_id)
+    return '', 204
+
+
+@bp.route('/<robot_id>/versions', methods=['GET'])
+def versions(robot_id):
+    return json_response(list_versions(robot_id))
+
+
+@bp.route('/<robot_id>/versions', methods=['POST'])
+@auth_service.require_auth()
+def create_version(robot_id):
+    try:
+        if not request.files or 'file' not in request.files:
+            raise RobotError('Robot jar file is required')
+        scan_robot_jar(request.files['file'])
+        activate = parse_bool(
+            request.form.get('activate', 'true'), 'activate')
+        version = add_version(
+            g.current_user, robot_id, request.files['file'],
+            activate=activate)
+    except RobotError:
+        raise
+    except Exception as e:
+        logger.error(e)
+        raise RobotError(str(e), status=400)
+    return json_response(version), 201
+
+
+@bp.route('/<robot_id>/versions/<version_id>/activate', methods=['POST'])
+@auth_service.require_auth()
+def activate(robot_id, version_id):
+    version = activate_version(g.current_user, robot_id, version_id)
+    return json_response(version)
 
 
 def _validate_new_robot_data(data, files):
-    if not data:
-        raise Exception('Robot data is required')
-
-    if 'name' not in data:
-        raise Exception('Robot name is required')
-
+    # Creating a robot requires the jar; name is inferred from it and
+    # ai_built must be declared (enforced in the service).
     if not files or 'file' not in files:
-        raise Exception('Robot jar file is required')
+        raise RobotError('Robot jar file is required')
 
 
 def json_response(data):
+    from flask import current_app
     return current_app.response_class(
         serializer.dumps(data) + "\n",
         mimetype=current_app.json.mimetype,

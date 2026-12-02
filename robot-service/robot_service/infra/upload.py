@@ -1,4 +1,5 @@
 import os
+from uuid import uuid4
 
 from flask import current_app
 from werkzeug.utils import secure_filename
@@ -14,6 +15,12 @@ def save_robot_file(file):
     filename = secure_filename(file.filename)
     if '.' not in filename or filename.rsplit('.', 1)[1].lower() not in ALLOWED_EXTENSIONS:
         raise ValueError('Only jar files are allowed')
+    # Unique stored name: uploading a new version (often the same jar
+    # filename) must never overwrite a previous version's jar. The
+    # classname_version prefix is preserved because battle-service
+    # derives the robot name from the file name up to the first '_'.
+    stem, _, ext = filename.rpartition('.')
+    filename = f'{stem}-{uuid4().hex[:12]}.{ext}'
     dest = _upload_dest()
     os.makedirs(dest, exist_ok=True)
     file.save(os.path.join(dest, filename))

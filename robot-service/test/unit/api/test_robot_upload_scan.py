@@ -4,23 +4,39 @@ from unittest.mock import patch
 
 import pytest
 from flask import Flask
+from werkzeug.security import generate_password_hash
 
 from robot_service.api import robot as robot_api
+from robot_service.auth_tokens import issue_token
+from robot_service.domain.account import User
 from robot_service.domain.repository import Repository
+from robot_service.infra.db import db
 
 FIXTURES = Path(__file__).parent.parent.parent / 'fixtures' / 'jars'
+SECRET = 'test-secret-key-at-least-32-characters-long'
 
 
 @pytest.fixture
-def client(tmp_path):
+def client(tmp_path, monkeypatch):
+    monkeypatch.setenv('AUTH_SECRET_KEY', SECRET)
     app = Flask(__name__)
+    app.config['SQLALCHEMY_DATABASE_URI'] = 'sqlite:///' + str(tmp_path / 't.db')
     app.config['UPLOADED_ROBOTS_DEST'] = str(tmp_path)
+    db.init_app(app)
     app.register_blueprint(robot_api.bp)
-    return app.test_client(), tmp_path
+    with app.app_context():
+        db.create_all()
+        user = User(username='player1',
+                    password_hash=generate_password_hash('password-123'))
+        db.session.add(user)
+        db.session.commit()
+        token = issue_token({'sub': str(user.id)}, SECRET, 3600)
+    return app.test_client(), tmp_path, {'Authorization': 'Bearer ' + token}
 
 
 def _upload_data(name, jar_bytes, filename='robot.jar'):
-    return {'name': name, 'file': (io.BytesIO(jar_bytes), filename)}
+    return {'name': name, 'ai_built': 'false',
+            'file': (io.BytesIO(jar_bytes), filename)}
 
 
 class TestUploadScanAtTheRoute:
@@ -29,36 +45,34 @@ class TestUploadScanAtTheRoute:
     def test_malicious_upload_rejected_with_no_row_and_no_event(
         self, mocked_repo, client
     ):
-        test_client, _tmp_path = client
+        test_client, _tmp_path, headers = client
         jar = (FIXTURES / 'NetworkRobot.jar').read_bytes()
 
         resp = test_client.post(
             '/robots/',
             data=_upload_data('EvilNet', jar, 'evil.jar'),
             content_type='multipart/form-data',
+            headers=headers,
         )
 
         assert resp.status_code == 400
         assert b'java/net/Socket' in resp.data
-        # The scan runs before add_robot, so the repository is never
-        # asked to save a row — and saving is what emits RobotCreated.
         mocked_repo.save.assert_not_called()
 
     @patch('robot_service.service.robot.Repository', autospec=Repository)
     def test_benign_upload_passes_scan_and_saves(self, mocked_repo, client):
-        test_client, tmp_path = client
+        test_client, tmp_path, headers = client
         jar = (FIXTURES / 'BenignUtilRobot.jar').read_bytes()
 
         resp = test_client.post(
             '/robots/',
             data=_upload_data('Benign', jar, 'benign.jar'),
             content_type='multipart/form-data',
+            headers=headers,
         )
 
-        assert resp.status_code == 200, resp.data
+        assert resp.status_code == 201, resp.data
         mocked_repo.save.assert_called_once()
-        # The scan read the upload first, so the saved file must still
-        # hold every byte — the stream has to be rewound after scanning.
-        saved = tmp_path / 'benign.jar'
+        saved = tmp_path / resp.get_json()['file_name']
         assert saved.exists()
         assert saved.read_bytes() == jar

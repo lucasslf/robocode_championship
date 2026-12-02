@@ -159,6 +159,10 @@ jobs:
           # password out of db.py instead of duplicating it here.
           DB_PASSWORD=$(python3 -c "import re; print(re.search(r'mysql\+pymysql://[^:]+:([^@]+)@', open('robot-service/robot_service/infra/db.py').read()).group(1))")
           printf 'MYSQL_ROOT_PASSWORD=%s\nMYSQL_DATABASE=robot-service\nMYSQL_USER=robot-service\nMYSQL_PASSWORD=%s\n' "$DB_PASSWORD" "$DB_PASSWORD" > .env
+          # Robot uploads require auth (slice 2): seed a smoke admin.
+          printf 'AUTH_SECRET_KEY=smoke-secret-key-at-least-32-characters\n' >> .env
+          printf 'ADMIN_USERNAME=smoke-admin\n' >> .env
+          printf 'ADMIN_PASSWORD=smoke-admin-password\n' >> .env
 
       - name: Start the stack
         run: docker compose up -d --build

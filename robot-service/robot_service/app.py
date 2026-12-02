@@ -28,10 +28,12 @@ with app.app_context():
     import time
 
     from robot_service.infra.db import db
+    from robot_service.infra.migrations import ensure_robot_columns
     from robot_service.service.auth import seed_admin_from_env
     for attempt in range(30):
         try:
             db.create_all()
+            ensure_robot_columns(db.engine)
             seed_admin_from_env()
             break
         except Exception:

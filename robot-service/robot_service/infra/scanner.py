@@ -438,3 +438,34 @@ def scan_robot_jar(file):
             'rejected robot jar %s: %s', file.filename, '; '.join(findings)
         )
         raise RejectedJarError('rejected: ' + '; '.join(findings))
+
+
+def extract_robot_metadata(file):
+    """Return {'classname', 'version_label', 'name'} from the jar's
+    .properties file. Call after scan_robot_jar has passed; rewinds
+    the stream so the caller can still save the file. Never executes
+    jar code."""
+    data = file.read(MAX_JAR_BYTES + 1)
+    try:
+        file.seek(0)
+    except (OSError, ValueError):
+        raise ValueError('uploaded file could not be re-read')
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(data))
+    except zipfile.BadZipFile:
+        raise ValueError('not a valid jar file')
+    with zf:
+        properties = [n for n in zf.namelist() if n.endswith('.properties')]
+        if len(properties) != 1:
+            raise ValueError(
+                'jar must contain exactly one .properties file')
+        props = _parse_properties(zf.read(properties[0]))
+    classname = props.get('robot.classname')
+    if not classname:
+        raise ValueError('the .properties file has no robot.classname')
+    return {
+        'classname': classname,
+        'version_label': props.get('robot.version') or None,
+        # Display name inferred from the class; owner can rename later.
+        'name': classname.rsplit('.', 1)[-1],
+    }

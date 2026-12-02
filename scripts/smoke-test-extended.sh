@@ -15,6 +15,13 @@ CHAMP_URL="${CHAMP_URL:-http://localhost:8081}"
 
 json_field() { python3 -c "import sys,json; print(json.load(sys.stdin)$1)"; }
 
+# Robot uploads require auth: log in as the seeded smoke admin
+# (ADMIN_USERNAME/ADMIN_PASSWORD in .env; defaults match CI).
+TOKEN=$($CURL -X POST -H 'Content-Type: application/json' \
+  -d "{\"username\":\"${ADMIN_USERNAME:-smoke-admin}\",\"password\":\"${ADMIN_PASSWORD:-smoke-admin-password}\"}" \
+  "$ROBOT_URL/auth/login" | json_field "['token']")
+AUTH=(-H "Authorization: Bearer $TOKEN")
+
 echo "== looking up the smoke robots uploaded by the base test =="
 # The base smoke test already uploaded SmokeBotA and SmokeBotB to this
 # stack; re-uploading the same names is rejected with 400, so look their
@@ -23,7 +30,7 @@ robot_id_by_name() { $CURL "$ROBOT_URL/robots/" | python3 -c "import sys,json; p
 ROBOT_A_ID=$(robot_id_by_name SmokeBotA)
 ROBOT_B_ID=$(robot_id_by_name SmokeBotB)
 echo "== uploading the third robot for the multi-robot test =="
-ROBOT_C_ID=$($CURL -F "name=SmokeBotC" -F "file=@smoke-test/smoke.SmokeBotC_1.0.jar" "$ROBOT_URL/robots/" | json_field "['id']")
+ROBOT_C_ID=$($CURL "${AUTH[@]}" -F "name=SmokeBotC" -F "ai_built=false" -F "file=@smoke-test/smoke.SmokeBotC_1.0.jar" "$ROBOT_URL/robots/" | json_field "['id']")
 echo "robots: $ROBOT_A_ID $ROBOT_B_ID $ROBOT_C_ID"
 
 echo "== failure path: championship with a bogus robot =="

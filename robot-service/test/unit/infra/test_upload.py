@@ -25,7 +25,8 @@ class TestSaveRobotFile:
         with app.app_context():
             filename = save_robot_file(_file('smoke.SmokeBotA_1.0.jar'))
 
-        assert filename == 'smoke.SmokeBotA_1.0.jar'
+        assert filename.startswith('smoke.SmokeBotA_1.0-')
+        assert filename.endswith('.jar')
         saved = tmp_path / filename
         assert saved.exists()
         assert saved.read_bytes() == b'fake jar bytes'
@@ -46,9 +47,9 @@ class TestSaveRobotFile:
         with app.app_context():
             filename = save_robot_file(_file('../../evil.jar'))
 
-        assert filename == 'evil.jar'
+        assert filename.startswith('evil-') and filename.endswith('.jar')
         assert os.path.dirname(str(tmp_path / filename)) == str(tmp_path)
-        assert (tmp_path / 'evil.jar').exists()
+        assert (tmp_path / filename).exists()
 
     def test_robot_file_url(self):
         assert robot_file_url('smoke.SmokeBotA_1.0.jar') == (
