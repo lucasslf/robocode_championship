@@ -211,11 +211,24 @@ export function activateVersion(
   );
 }
 
+export type ChampionshipEntry = {
+  entry_id: string;
+  robot_id: string;
+  version_id: string;
+  robot_name: string | null;
+  version_label: string | null;
+  owner_id: string | null;
+  url: string | null;
+};
+
 export type Championship = {
   id: string;
   name: string | null;
   status: string;
   robots: string[];
+  entries: ChampionshipEntry[];
+  participant_owner_ids: string[];
+  battles_per_pairing: number;
   owner_id: string | null;
   visibility: string;
   created_at: string | null;
@@ -238,6 +251,11 @@ export type BattleResult = {
 export type Standing = {
   rank: number;
   robot_id: string;
+  entry_id?: string;
+  source_robot_id?: string | null;
+  version_id?: string | null;
+  version_label?: string | null;
+  owner_id?: string | null;
   robot_name: string | null;
   aps: number | null;
   pairings: number;
@@ -257,9 +275,42 @@ export function listChampionships() {
   });
 }
 
-export function getChampionshipResults(championshipId: string) {
+export function getChampionshipResults(
+  championshipId: string,
+  token?: string | null,
+) {
   return request<ChampionshipResults>(
     `/championship/${encodeURIComponent(championshipId)}/results`,
-    { service: "championship" },
+    { service: "championship", token: token ?? undefined },
+  );
+}
+
+export function listMyChampionships(token: string) {
+  return request<Championship[]>("/championship/mine", {
+    service: "championship",
+    token,
+  });
+}
+
+export function createPrivateLadder(
+  token: string,
+  fields: {
+    name: string;
+    battles_per_pairing: number;
+    entries: { robot_id: string; version_id: string }[];
+  },
+) {
+  return request<{ id: string }>("/championship/", {
+    method: "POST",
+    service: "championship",
+    token,
+    json: { ...fields, visibility: "private" },
+  });
+}
+
+export function startChampionship(token: string, championshipId: string) {
+  return request<unknown>(
+    `/championship/${encodeURIComponent(championshipId)}/start`,
+    { method: "POST", service: "championship", token },
   );
 }

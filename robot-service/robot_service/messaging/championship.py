@@ -36,10 +36,16 @@ class ChampionshipKafkaConsumer(threading.Thread):
             self._invalidate_championship(championship_id)
         else:
             robot_ids = event['robots']
-            if len(robot_ids) < 2:
+            # Private ladders (slice 5) enter specific versions, so
+            # two entries can be versions of one robot: count entries
+            # for the minimum, distinct robots for existence.
+            entries = event.get('entries') or []
+            entry_count = len(entries) if entries else len(robot_ids)
+            if entry_count < 2:
                 logger.info('Only one Robot in list, invalid championship')
                 self._invalidate_championship(championship_id)
-            elif robot.check_robots_existence([UUID(robot_id) for robot_id in robot_ids]):
+            elif robot.check_robots_existence(
+                    [UUID(robot_id) for robot_id in set(robot_ids)]):
                 logger.info('Valid championship')
                 self._validate_championship(championship_id)
             else:

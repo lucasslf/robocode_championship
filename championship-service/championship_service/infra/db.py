@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 
 from flask_sqlalchemy import SQLAlchemy
+from sqlalchemy import inspect, text
 from sqlalchemy.engine import make_url
 
 logger = logging.getLogger(__name__)
@@ -29,6 +30,7 @@ def init_db(app):
 
     with app.app_context():
         db.create_all()
+        _add_missing_columns()
     logger.info('Results store ready (%s)', _redacted(url))
 
 
@@ -50,3 +52,30 @@ def _redacted(url):
         return make_url(url).render_as_string(hide_password=True)
     except Exception:
         return '<unparseable database url>'
+
+
+# Columns added after the projection table first shipped (slice 5).
+# create_all never alters existing tables, so add them idempotently;
+# a stopgap until a real migration tool is adopted.
+_NEW_COLUMNS = {
+    'championship_projection': {
+        'entries': 'JSON',
+        'participant_owner_ids': 'JSON',
+        'battles_per_pairing': 'INTEGER NOT NULL DEFAULT 1',
+    },
+}
+
+
+def _add_missing_columns():
+    inspector = inspect(db.engine)
+    tables = set(inspector.get_table_names())
+    with db.engine.begin() as connection:
+        for table, columns in _NEW_COLUMNS.items():
+            if table not in tables:
+                continue
+            existing = {c['name'] for c in inspector.get_columns(table)}
+            for name, ddl in columns.items():
+                if name not in existing:
+                    connection.execute(text(
+                        f'ALTER TABLE {table} ADD COLUMN {name} {ddl}'))
+                    logger.info('Added column %s.%s', table, name)

@@ -5,11 +5,13 @@ import { redirect } from "next/navigation";
 
 import {
   activateVersion,
+  createPrivateLadder,
   createRobot,
   createVersion,
   deleteRobot,
   login,
   register,
+  startChampionship,
   updateRobot,
 } from "@/lib/api";
 import {
@@ -157,4 +159,59 @@ export async function activateVersionAction(
   revalidatePath("/robots");
   revalidatePath(`/robots/${robotId}`);
   redirect(`/robots/${robotId}?saved=1`);
+}
+
+
+export async function createPrivateLadderAction(
+  formData: FormData,
+): Promise<void> {
+  const { token } = await requireUser();
+  let ladderId: string;
+  try {
+    const name = field(formData, "name");
+    if (!name) throw new Error("Give the ladder a name.");
+    const battlesPerPairing = Number(
+      formData.get("battles_per_pairing") ?? "1",
+    );
+    if (
+      !Number.isInteger(battlesPerPairing) ||
+      battlesPerPairing < 1 ||
+      battlesPerPairing > 10
+    ) {
+      throw new Error("Battles per pairing must be between 1 and 10.");
+    }
+    const entries = formData
+      .getAll("entry")
+      .filter((value): value is string => typeof value === "string")
+      .map((value) => {
+        const [robotId, versionId] = value.split(":");
+        return { robot_id: robotId, version_id: versionId };
+      })
+      .filter((entry) => entry.robot_id && entry.version_id);
+    if (entries.length < 2) {
+      throw new Error("Pick at least two robot versions.");
+    }
+    const ladder = await createPrivateLadder(token, {
+      name,
+      battles_per_pairing: battlesPerPairing,
+      entries,
+    });
+    ladderId = ladder.id;
+  } catch (error) {
+    redirect(withError("/ladders/new", error));
+  }
+  revalidatePath("/ladders");
+  redirect(`/ladders/${ladderId}`);
+}
+
+export async function startLadderAction(ladderId: string): Promise<void> {
+  const { token } = await requireUser();
+  try {
+    await startChampionship(token, ladderId);
+  } catch (error) {
+    redirect(withError(`/ladders/${ladderId}`, error));
+  }
+  revalidatePath("/ladders");
+  revalidatePath(`/ladders/${ladderId}`);
+  redirect(`/ladders/${ladderId}?started=1`);
 }

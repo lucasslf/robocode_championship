@@ -6,8 +6,8 @@ BattleCreated, BattleFinished). BattleFinished used to be only logged —
 now every finished battle is persisted and standings are computed from
 the stored results.
 
-Visibility/owner columns exist from the start so slice 5 (private
-ladders) can filter on them; everything is public until then.
+Slice 5 (private ladders) filters on visibility/owner/participants and
+snapshots the chosen robot versions in `entries`.
 """
 
 import logging
@@ -53,6 +53,13 @@ class ChampionshipProjection(db.Model):
     name = db.Column(db.String(255), nullable=True)
     status = db.Column(db.String(32), nullable=False, default='pending')
     robots = db.Column(db.JSON, nullable=True)
+    # Slice 5: entry snapshots [{entry_id, robot_id, version_id,
+    # robot_name, version_label, owner_id, url}], the distinct entry
+    # owners (participants), and the finite battles-per-pairing count.
+    entries = db.Column(db.JSON, nullable=True)
+    participant_owner_ids = db.Column(db.JSON, nullable=True)
+    battles_per_pairing = db.Column(
+        db.Integer, nullable=False, default=1)
     owner_id = db.Column(db.String(36), nullable=True)
     visibility = db.Column(
         db.String(16), nullable=False, default=VISIBILITY_PUBLIC
@@ -66,6 +73,9 @@ class ChampionshipProjection(db.Model):
             'name': self.name,
             'status': self.status,
             'robots': self.robots or [],
+            'entries': self.entries or [],
+            'participant_owner_ids': self.participant_owner_ids or [],
+            'battles_per_pairing': self.battles_per_pairing or 1,
             'owner_id': self.owner_id,
             'visibility': self.visibility,
             'created_at': _iso(self.created_at),
@@ -132,7 +142,9 @@ def _get_or_create_championship(championship_id):
 
 
 def record_championship_event(event: ChampionshipEvent, owner_id=None,
-                              visibility=None):
+                              visibility=None, entries=None,
+                              participant_owner_ids=None,
+                              battles_per_pairing=None):
     """Upsert the championship projection from an event. Idempotent."""
     projection = _get_or_create_championship(event.championship_id)
     if event.championship_name:
@@ -146,8 +158,27 @@ def record_championship_event(event: ChampionshipEvent, owner_id=None,
         projection.status = status
     elif status in ('started', 'finished', 'deleted'):
         projection.status = status
+    # Explicit arguments (API create) win; otherwise fall back to the
+    # additive event fields so Kafka replay keeps private ladders
+    # private with their entries intact.
+    entries = entries if entries is not None else getattr(event, 'entries', None)
+    if entries:
+        projection.entries = entries
+        if participant_owner_ids is None:
+            participant_owner_ids = sorted({
+                entry['owner_id'] for entry in entries
+                if isinstance(entry, dict) and entry.get('owner_id')
+            })
+    if participant_owner_ids is not None:
+        projection.participant_owner_ids = participant_owner_ids
+    battles = (battles_per_pairing if battles_per_pairing is not None
+               else getattr(event, 'battles_per_pairing', None))
+    if battles:
+        projection.battles_per_pairing = int(battles)
+    owner_id = owner_id or getattr(event, 'owner_id', None)
     if owner_id:
         projection.owner_id = str(owner_id)
+    visibility = visibility or getattr(event, 'visibility', None)
     if visibility:
         projection.visibility = visibility
     if projection.created_at is None:
@@ -200,18 +231,27 @@ def record_battle_event(event: BattleEvent):
 
 
 def _maybe_finish_championship(championship):
-    """Round-robin: finished once every pairing has a finished battle."""
-    robots = championship.robots or []
+    """Round-robin: finished once every pairing has finished its
+    battles_per_pairing battles (finite private ladders, slice 5)."""
+    entries = championship.entries or []
+    entry_ids = [entry['entry_id'] for entry in entries
+                 if isinstance(entry, dict) and entry.get('entry_id')]
+    robots = entry_ids or championship.robots or []
     if len(robots) < 2 or championship.status in ('finished', 'deleted'):
         return
-    expected = len(robots) * (len(robots) - 1) // 2
+    expected_pairings = len(robots) * (len(robots) - 1) // 2
+    per_pairing = championship.battles_per_pairing or 1
     finished = (
         BattleResultRecord.query
         .filter_by(championship_id=championship.id, status='finished')
         .all()
     )
-    pairings = {frozenset((b.robot_1, b.robot_2)) for b in finished}
-    if len(pairings) >= expected:
+    counts = {}
+    for battle in finished:
+        pairing = frozenset((battle.robot_1, battle.robot_2))
+        counts[pairing] = counts.get(pairing, 0) + 1
+    complete = sum(1 for count in counts.values() if count >= per_pairing)
+    if complete >= expected_pairings:
         championship.status = 'finished'
 
 
@@ -235,6 +275,21 @@ def list_championships(visibility=VISIBILITY_PUBLIC):
         ChampionshipProjection.status != 'deleted',
     ).order_by(ChampionshipProjection.updated_at.desc())
     return [projection.to_dict() for projection in query.all()]
+
+
+def list_championships_for_user(user_id):
+    """Championships the user created or participates in (their
+    private ladders plus any public ones they entered), newest first."""
+    query = ChampionshipProjection.query.filter(
+        ChampionshipProjection.status != 'deleted',
+    ).order_by(ChampionshipProjection.updated_at.desc())
+    mine = []
+    for projection in query.all():
+        participants = projection.participant_owner_ids or []
+        if projection.owner_id == str(user_id) or \
+                str(user_id) in participants:
+            mine.append(projection.to_dict())
+    return mine
 
 
 def get_championship(championship_id):
@@ -275,8 +330,14 @@ def compute_standings(championship, battles):
             'vs': {},  # opponent_id -> [own_score, opponent_score]
         })
 
-    for robot_id in (championship or {}).get('robots') or []:
-        entry(str(robot_id))
+    entry_meta = {}
+    for item in (championship or {}).get('entries') or []:
+        if isinstance(item, dict) and item.get('entry_id'):
+            entry_meta[str(item['entry_id'])] = item
+            entry(str(item['entry_id']))
+    if not entry_meta:
+        for robot_id in (championship or {}).get('robots') or []:
+            entry(str(robot_id))
 
     for battle in battles:
         if battle.status != 'finished':
@@ -302,9 +363,15 @@ def compute_standings(championship, battles):
         for own, opponent in row['vs'].values():
             total = own + opponent
             percents.append(100.0 * own / total if total > 0 else 50.0)
+        meta = entry_meta.get(row['robot_id'], {})
         standings.append({
             'robot_id': row['robot_id'],
-            'robot_name': names.get(row['robot_id']),
+            'entry_id': row['robot_id'],
+            'source_robot_id': meta.get('robot_id'),
+            'version_id': meta.get('version_id'),
+            'version_label': meta.get('version_label'),
+            'owner_id': meta.get('owner_id'),
+            'robot_name': names.get(row['robot_id']) or meta.get('robot_name'),
             'aps': round(sum(percents) / len(percents), 2) if percents else None,
             'pairings': len(row['vs']),
             'battles': row['battles'],
@@ -334,6 +401,9 @@ def championship_results(championship_id):
             'name': None,
             'status': 'started',
             'robots': [],
+            'entries': [],
+            'participant_owner_ids': [],
+            'battles_per_pairing': 1,
             'owner_id': None,
             'visibility': VISIBILITY_PUBLIC,
             'created_at': None,

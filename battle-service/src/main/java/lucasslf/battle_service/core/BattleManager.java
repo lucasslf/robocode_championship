@@ -16,6 +16,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -66,11 +67,27 @@ public class BattleManager {
         // sends no BattleFinished event, leaving the championship
         // waiting forever for a result that never comes.
         Map<UUID, Robot> robotMap = new HashMap<UUID, Robot>();
+        // Slice 5 entries: a specific version's jar URL travels with
+        // the battle, so no repository lookup (which only knows each
+        // robot's active version) is needed for those sides.
+        if (battle.getRobot1Url() != null) {
+            robotMap.put(battle.getRobot1(), new Robot(
+                    battle.getRobot1(), battle.getRobot1Name(),
+                    battle.getRobot1Url()));
+        }
+        if (battle.getRobot2Url() != null) {
+            robotMap.put(battle.getRobot2(), new Robot(
+                    battle.getRobot2(), battle.getRobot2Name(),
+                    battle.getRobot2Url()));
+        }
         for (int attempt = 1; attempt <= robotLookupMaxAttempts; attempt++) {
+            if (robotMap.containsKey(battle.getRobot1())
+                    && robotMap.containsKey(battle.getRobot2())) {
+                break;
+            }
             Iterable<Robot> robots = robotRepository.findAllById(robot_ids);
-            robotMap.clear();
             for (Robot robot : robots) {
-                robotMap.put(robot.getId(), robot);
+                robotMap.putIfAbsent(robot.getId(), robot);
             }
             if (robotMap.containsKey(battle.getRobot1())
                     && robotMap.containsKey(battle.getRobot2())) {
@@ -113,6 +130,16 @@ public class BattleManager {
         // runner process here; the new engine runs in-process instead
         // (Phase 4 slice 9), so there is no process and no Robocode jar
         // left to spawn.
+        // Download entry jars that are not on disk yet (legacy robots
+        // were downloaded on RobotCreated). Serialized so concurrent
+        // battles sharing a version do not write the same file.
+        try {
+            ensureJarDownloaded(robot1);
+            ensureJarDownloaded(robot2);
+        } catch (RuntimeException e) {
+            System.out.println("BATTLE " + battle + " FAILED! " + e.getMessage());
+            return;
+        }
         Thread battleThread = new Thread(() -> runBattleInProcess(battle, robot1, robot2));
         battleThread.start();
     }
@@ -130,6 +157,20 @@ public class BattleManager {
      * runs after the results are computed, so a recording failure can
      * never lose the BattleFinished event.
      */
+    private static final Object JAR_DOWNLOAD_LOCK = new Object();
+
+    static void ensureJarDownloaded(Robot robot) {
+        if (Files.exists(Paths.get(RobotDownloader.BASE_DIR, robot.getFileName()))) {
+            return;
+        }
+        synchronized (JAR_DOWNLOAD_LOCK) {
+            if (!Files.exists(Paths.get(
+                    RobotDownloader.BASE_DIR, robot.getFileName()))) {
+                RobotDownloader.downloadRobot(robot);
+            }
+        }
+    }
+
     void runBattleInProcess(Battle battle, Robot robot1, Robot robot2) {
         List<RobotSpec> specs = List.of(
                 RobotSpec.fromJar(Paths.get(RobotDownloader.BASE_DIR, robot1.getFileName())),

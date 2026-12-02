@@ -1,0 +1,320 @@
+import base64
+import hashlib
+import hmac
+import json
+import time
+from datetime import datetime, timezone
+from uuid import uuid4
+
+import pytest
+from flask import Flask
+
+from championship_service.api import championship_api
+from championship_service.data.events import BattleEvent
+from championship_service.domain import results
+from championship_service.infra.db import init_db
+from championship_service.infra.web import init_web
+
+SECRET = 'test-secret-key-at-least-32-chars-long!!'
+
+
+@pytest.fixture()
+def app(monkeypatch):
+    monkeypatch.setenv('CHAMPIONSHIP_DATABASE_URL', 'sqlite:///:memory:')
+    monkeypatch.setenv('AUTH_SECRET_KEY', SECRET)
+    flask_app = Flask(__name__)
+    init_db(flask_app)
+    init_web(flask_app)
+    with flask_app.app_context():
+        yield flask_app
+
+
+@pytest.fixture()
+def client(app):
+    return app.test_client()
+
+
+def _token(user_id=None, role='player'):
+    def encode(data):
+        raw = json.dumps(data, separators=(',', ':')).encode()
+        return base64.urlsafe_b64encode(raw).rstrip(b'=').decode()
+
+    header = encode({'alg': 'HS256', 'typ': 'JWT'})
+    payload = encode({
+        'sub': str(user_id or uuid4()),
+        'username': 'tester',
+        'role': role,
+        'exp': int(time.time()) + 3600,
+    })
+    signature = base64.urlsafe_b64encode(
+        hmac.new(SECRET.encode(), f'{header}.{payload}'.encode(),
+                 hashlib.sha256).digest()
+    ).rstrip(b'=').decode()
+    return f'{header}.{payload}.{signature}'
+
+
+def _auth(user_id=None, role='player'):
+    return {'Authorization': f'Bearer {_token(user_id, role)}'}
+
+
+def _robot(robot_id, owner_id, name='Bot', allowed=True, versions=None):
+    versions = versions or [{
+        'id': str(uuid4()), 'version_label': '1.0',
+        'url': f'http://robot-service:8080/_uploads/robots/{name}_1.0.jar',
+        'is_active': True,
+    }]
+    active = next((v for v in versions if v['is_active']), versions[0])
+    return {
+        'id': str(robot_id), 'name': name, 'owner_id': str(owner_id),
+        'private_ladder_allowed': allowed,
+        'active_version_id': active['id'], 'active_version': active,
+        '_versions': versions,
+    }
+
+
+@pytest.fixture()
+def fake_stack(monkeypatch):
+    """Fake Kafka repo + robot-service; returns (robots, saved)."""
+    robots = {}
+    saved = []
+
+    class FakeRepo:
+        def save(self, championship):
+            saved.append(championship)
+
+        def get(self, championship_id):
+            return saved[-1] if saved else None
+
+    monkeypatch.setattr(championship_api, '_repo', lambda: FakeRepo())
+    monkeypatch.setattr(
+        championship_api.robot_client, 'get_robots',
+        lambda ids: [robots[i] for i in ids if i in robots])
+    monkeypatch.setattr(
+        championship_api.robot_client, 'get_versions',
+        lambda robot_id: robots[str(robot_id)]['_versions'])
+    return robots, saved
+
+
+def _create_private(client, creator, entries, battles=2):
+    return client.post('/championship/', json={
+        'name': 'Secret Cup', 'visibility': 'private',
+        'battles_per_pairing': battles, 'entries': entries,
+    }, headers=_auth(creator))
+
+
+class TestPrivateLadderCreation:
+
+    def test_create_snapshots_versions_and_participants(
+            self, app, client, fake_stack):
+        robots, saved = fake_stack
+        creator, other = uuid4(), uuid4()
+        mine, theirs = uuid4(), uuid4()
+        old_version = {
+            'id': str(uuid4()), 'version_label': '0.9',
+            'url': 'http://robot-service:8080/_uploads/robots/Mine_0.9.jar',
+            'is_active': False,
+        }
+        robots[str(mine)] = _robot(mine, creator, 'Mine', versions=[
+            old_version,
+            {'id': str(uuid4()), 'version_label': '1.0',
+             'url': 'http://x/Mine_1.0.jar', 'is_active': True},
+        ])
+        robots[str(theirs)] = _robot(theirs, other, 'Theirs')
+
+        response = _create_private(client, creator, [
+            {'robot_id': str(mine), 'version_id': old_version['id']},
+            {'robot_id': str(theirs)},  # resolves to active version
+        ])
+        assert response.status_code == 200
+        championship_id = response.get_json()['id']
+
+        projection = results.get_championship(championship_id)
+        assert projection['visibility'] == 'private'
+        assert projection['owner_id'] == str(creator)
+        assert projection['battles_per_pairing'] == 2
+        assert set(projection['participant_owner_ids']) == {
+            str(creator), str(other)}
+        entries = {e['robot_id']: e for e in projection['entries']}
+        assert entries[str(mine)]['version_label'] == '0.9'
+        assert entries[str(theirs)]['version_label'] == '1.0'
+        # Event carries the snapshot for replay/handler.
+        event = saved[-1].events[0]
+        assert event.visibility == 'private'
+        assert event.battles_per_pairing == 2
+        assert len(event.entries) == 2
+
+    def test_other_robot_without_permission_forbidden(
+            self, app, client, fake_stack):
+        robots, _ = fake_stack
+        creator, other = uuid4(), uuid4()
+        mine, theirs = uuid4(), uuid4()
+        robots[str(mine)] = _robot(mine, creator, 'Mine')
+        robots[str(theirs)] = _robot(theirs, other, 'Theirs', allowed=False)
+
+        response = _create_private(client, creator, [
+            {'robot_id': str(mine)}, {'robot_id': str(theirs)},
+        ])
+        assert response.status_code == 403
+
+    def test_unknown_robot_and_version_rejected(
+            self, app, client, fake_stack):
+        robots, _ = fake_stack
+        creator = uuid4()
+        mine = uuid4()
+        robots[str(mine)] = _robot(mine, creator, 'Mine')
+
+        response = _create_private(client, creator, [
+            {'robot_id': str(mine)}, {'robot_id': str(uuid4())},
+        ])
+        assert response.status_code == 400
+
+        response = _create_private(client, creator, [
+            {'robot_id': str(mine), 'version_id': str(uuid4())},
+            {'robot_id': str(mine)},
+        ])
+        assert response.status_code == 400
+
+    def test_duplicate_entry_and_bad_battles_rejected(
+            self, app, client, fake_stack):
+        robots, _ = fake_stack
+        creator = uuid4()
+        mine, other_robot = uuid4(), uuid4()
+        robots[str(mine)] = _robot(mine, creator, 'Mine')
+        robots[str(other_robot)] = _robot(other_robot, creator, 'Other')
+
+        response = _create_private(client, creator, [
+            {'robot_id': str(mine)}, {'robot_id': str(mine)},
+        ])
+        assert response.status_code == 400
+
+        response = _create_private(client, creator, [
+            {'robot_id': str(mine)}, {'robot_id': str(other_robot)},
+        ], battles=0)
+        assert response.status_code == 400
+
+        response = _create_private(client, creator, [
+            {'robot_id': str(mine)}, {'robot_id': str(other_robot)},
+        ], battles=11)
+        assert response.status_code == 400
+
+
+class TestPrivateVisibility:
+
+    def _seed(self, client, fake_stack):
+        robots, _ = fake_stack
+        creator, participant, outsider = uuid4(), uuid4(), uuid4()
+        mine, theirs = uuid4(), uuid4()
+        robots[str(mine)] = _robot(mine, creator, 'Mine')
+        robots[str(theirs)] = _robot(theirs, participant, 'Theirs')
+        response = _create_private(client, creator, [
+            {'robot_id': str(mine)}, {'robot_id': str(theirs)},
+        ], battles=1)
+        assert response.status_code == 200
+        return response.get_json()['id'], creator, participant, outsider
+
+    def test_only_participants_can_see(self, app, client, fake_stack):
+        championship_id, creator, participant, outsider = self._seed(
+            client, fake_stack)
+
+        for headers in (None, _auth(outsider)):
+            for path in (f'/championship/{championship_id}',
+                         f'/championship/{championship_id}/results',
+                         f'/championship/{championship_id}/standings'):
+                assert client.get(path, headers=headers).status_code == 404
+
+        for user in (creator, participant):
+            response = client.get(
+                f'/championship/{championship_id}/results',
+                headers=_auth(user))
+            assert response.status_code == 200
+            assert response.get_json()['championship']['name'] == 'Secret Cup'
+
+        # Admin janitor access.
+        assert client.get(
+            f'/championship/{championship_id}/results',
+            headers=_auth(outsider, role='admin')).status_code == 200
+
+    def test_not_in_public_list_but_in_mine(self, app, client, fake_stack):
+        championship_id, creator, participant, outsider = self._seed(
+            client, fake_stack)
+
+        public = client.get('/championship/').get_json()
+        assert championship_id not in [c['id'] for c in public]
+
+        for user in (creator, participant):
+            mine = client.get('/championship/mine',
+                              headers=_auth(user)).get_json()
+            assert championship_id in [c['id'] for c in mine]
+        mine = client.get('/championship/mine',
+                          headers=_auth(outsider)).get_json()
+        assert championship_id not in [c['id'] for c in mine]
+        assert client.get('/championship/mine').status_code == 401
+
+    def test_battle_result_hidden_from_outsiders(
+            self, app, client, fake_stack):
+        championship_id, creator, participant, outsider = self._seed(
+            client, fake_stack)
+        projection = results.get_championship(championship_id)
+        entry_1, entry_2 = [e['entry_id'] for e in projection['entries']]
+        battle_id = uuid4()
+        results.record_event(BattleEvent(
+            id=uuid4(), battle_id=battle_id,
+            championship_id=championship_id,
+            robot_1=entry_1, robot_2=entry_2,
+            battle_result_robot_1={'robot_name': 'Mine', 'score': '10'},
+            battle_result_robot_2={'robot_name': 'Theirs', 'score': '5'},
+            created_at=datetime.now(timezone.utc), event='BattleFinished',
+        ))
+
+        assert client.get(f'/battle/{battle_id}').status_code == 404
+        assert client.get(
+            f'/battle/{battle_id}',
+            headers=_auth(outsider)).status_code == 404
+        assert client.get(
+            f'/battle/{battle_id}',
+            headers=_auth(participant)).status_code == 200
+        # Battles-per-pairing is 1 here, so the ladder is finished and
+        # standings are keyed by entry with version metadata.
+        payload = client.get(
+            f'/championship/{championship_id}/results',
+            headers=_auth(creator)).get_json()
+        assert payload['championship']['status'] == 'finished'
+        assert payload['standings'][0]['robot_name'] == 'Mine'
+        assert payload['standings'][0]['version_label'] == '1.0'
+
+
+class TestFiniteBattles:
+
+    def test_finished_only_after_all_pairing_battles(self, app):
+        creator = uuid4()
+        championship_id = uuid4()
+        entry_1, entry_2 = str(uuid4()), str(uuid4())
+        from championship_service.data.events import ChampionshipEvent
+        results.record_championship_event(
+            ChampionshipEvent.championship_created(
+                championship_id, 'Finite', [uuid4(), uuid4()],
+                entries=[
+                    {'entry_id': entry_1, 'robot_id': str(uuid4()),
+                     'owner_id': str(creator)},
+                    {'entry_id': entry_2, 'robot_id': str(uuid4()),
+                     'owner_id': str(creator)},
+                ],
+                battles_per_pairing=2, visibility='private',
+                owner_id=creator,
+            ))
+
+        def finished():
+            return BattleEvent(
+                id=uuid4(), battle_id=uuid4(),
+                championship_id=championship_id,
+                robot_1=entry_1, robot_2=entry_2,
+                battle_result_robot_1={'robot_name': 'A', 'score': '10'},
+                battle_result_robot_2={'robot_name': 'B', 'score': '5'},
+                created_at=datetime.now(timezone.utc),
+                event='BattleFinished',
+            )
+
+        results.record_event(finished())
+        assert results.get_championship(championship_id)['status'] != 'finished'
+        results.record_event(finished())
+        assert results.get_championship(championship_id)['status'] == 'finished'

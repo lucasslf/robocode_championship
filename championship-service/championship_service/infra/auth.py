@@ -1,7 +1,8 @@
-"""JWT guard for championship write endpoints (app slice 4).
+"""JWT guard for championship endpoints (app slices 4-5).
 
-Reads (results/standings) are guest-readable for public championships;
-writes require a Bearer JWT issued by robot-service, validated locally
+Reads are guest-readable for public championships and participant-only
+for private ladders; writes require a Bearer JWT issued by
+robot-service, validated locally
 with the shared AUTH_SECRET_KEY. API keys are not accepted here yet —
 their hashes live in robot-service's database. Role/owner claims come
 from the token (robot-service re-checks them against its DB; this
@@ -40,3 +41,20 @@ def require_auth(view):
         return view(*args, **kwargs)
 
     return wrapper
+
+
+def optional_claims():
+    """Claims from a Bearer token if a valid one was sent, else None.
+
+    Used on read endpoints: guests (no token) and bad tokens both get
+    the public view; a valid token unlocks private ladders the user
+    participates in.
+    """
+    secret = _secret()
+    header = request.headers.get('Authorization', '')
+    if secret is None or not header.startswith('Bearer '):
+        return None
+    try:
+        return verify_token(header[len('Bearer '):].strip(), secret)
+    except TokenError:
+        return None

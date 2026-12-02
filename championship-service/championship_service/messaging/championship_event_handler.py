@@ -35,14 +35,26 @@ class ChampionshipKafkaListener(threading.Thread):
             # only logged before slice 4). record_event never raises.
             self._recorder(event)
         if 'ChampionshipStarted' == event.event:
-            pairs = _get_pairings(event.robots)
-            for pair in pairs:
-                battle_created = BattleEvent.battle_created(
-                    championship_id=event.championship_id,
-                    robot_1=pair[0],
-                    robot_2=pair[1],
-                )
-                self._producer.send(battle_created)
+            # Entries (slice 5) snapshot chosen versions: the battle's
+            # robot ids are entry ids and the jar URLs travel with the
+            # event so battle-service runs that exact version. Legacy
+            # championships have no entries and behave as before.
+            entries = event.entries or [
+                {'entry_id': str(robot_id)} for robot_id in event.robots or []
+            ]
+            per_pairing = event.battles_per_pairing or 1
+            for pair in _get_pairings(entries):
+                for _ in range(per_pairing):
+                    battle_created = BattleEvent.battle_created(
+                        championship_id=event.championship_id,
+                        robot_1=_entry_uuid(pair[0]),
+                        robot_2=_entry_uuid(pair[1]),
+                        robot_1_url=pair[0].get('url'),
+                        robot_2_url=pair[1].get('url'),
+                        robot_1_name=pair[0].get('robot_name'),
+                        robot_2_name=pair[1].get('robot_name'),
+                    )
+                    self._producer.send(battle_created)
         if 'BattleFinished' == event.event:
             logger.info('-----------------battle result --------------')
             logger.info(event)
@@ -56,3 +68,8 @@ def _get_pairings(robots):
         for j in range(i + 1, robot_count):
             pairs.append((robots[i], robots[j]))
     return pairs
+
+
+def _entry_uuid(entry):
+    from uuid import UUID
+    return UUID(str(entry['entry_id']))

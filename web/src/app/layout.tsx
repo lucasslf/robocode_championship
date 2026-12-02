@@ -28,6 +28,7 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
             {user ? (
               <>
                 <Link href="/robots">My robots</Link>
+                <Link href="/ladders">My ladders</Link>
                 <span className="muted">
                   {user.username} ({user.role})
                 </span>

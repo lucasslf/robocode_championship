@@ -62,6 +62,32 @@ class TestHandleEvent:
             assert battle.event == 'BattleCreated'
             assert battle.championship_id == championship_id
 
+    def test_started_with_entries_repeats_pairings(self):
+        # Slice 5: finite private ladder, 2 battles per pairing,
+        # entry ids + jar URLs travel with BattleCreated.
+        championship_id = uuid4()
+        entries = [
+            {'entry_id': str(uuid4()), 'robot_name': 'A',
+             'url': 'http://robot-service:8080/_uploads/robots/A_1.0.jar'},
+            {'entry_id': str(uuid4()), 'robot_name': 'B',
+             'url': 'http://robot-service:8080/_uploads/robots/B_2.0.jar'},
+        ]
+        listener = _listener()
+
+        listener._handle_event(
+            ChampionshipEvent.championship_started(
+                championship_id, [uuid4(), uuid4()],
+                entries=entries, battles_per_pairing=2)
+        )
+
+        assert listener._producer.send.call_count == 2
+        for call in listener._producer.send.call_args_list:
+            battle = call[0][0]
+            assert str(battle.robot_1) == entries[0]['entry_id']
+            assert str(battle.robot_2) == entries[1]['entry_id']
+            assert battle.robot_1_url == entries[0]['url']
+            assert battle.robot_2_url == entries[1]['url']
+
     def test_battle_finished_sends_nothing(self):
         listener = _listener()
         finished = BattleEvent(

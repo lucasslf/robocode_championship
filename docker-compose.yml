@@ -88,6 +88,9 @@ services:
             # Same shared secret as robot-service: validates JWTs on
             # championship write endpoints (app slice 4).
             - AUTH_SECRET_KEY=${AUTH_SECRET_KEY:-}
+            # Private-ladder permission checks ask robot-service
+            # directly (app slice 5).
+            - ROBOT_SERVICE_URL=http://robot-service:8080
             # Results projection store (SQLite on a volume).
             - CHAMPIONSHIP_DATABASE_URL=sqlite:////data/championship.db
         volumes:
@@ -98,6 +101,7 @@ services:
             - "8081:8081"
         depends_on:
             - kafka
+            - robot-service
 
 
     web:
