@@ -242,7 +242,13 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
 
     /** Queue an event for this robot (called by the engine, under the lock). */
     void queueEvent(Event event) {
-        event.setTime(engine.turn);
+        event.setTime(engine.eventTime());
+        pendingEvents.add(event);
+    }
+
+    /** Queue an event with an explicit time (skipped turns only). */
+    void queueEventAt(Event event, long time) {
+        event.setTime(time);
         pendingEvents.add(event);
     }
 
@@ -298,7 +304,7 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
             }
             if (test) {
                 CustomEvent event = new CustomEvent(condition);
-                event.setTime(engine.turn);
+                event.setTime(engine.eventTime());
                 // Custom events exist only on AdvancedRobot; a plain
                 // Robot never registers conditions.
                 if (robot instanceof AdvancedRobot adv) {

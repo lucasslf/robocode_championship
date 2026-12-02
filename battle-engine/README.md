@@ -1200,24 +1200,91 @@ closed. What is ruled out alongside turn order, aim, firing
 rate, bullet-bullet losses, the hit test, and the rescan
 deviation: the wall rule (the slide is proven and fixed — this
 engine previously clamped, the old engine shortens the step
-along the heading). The event-timing deviation is real
-(handlers here see getTime() = event time + 1; the spec
-confirms the old engine has no offset) but the smoke robots
-never read the clock, and scan-to-shot lag is 1 turn on both
-engines, so it does not explain this pair's gap. Still open
-from the spec: wall damage is advanced-robots only on the old
-engine (this engine charges basic robots up to 3 energy per
-wall hit — measured in the recordings — but the per-battle
-total is small, ~12 energy, so it is unlikely to move the hit
-rate); the inactivity counter is one shared counter on the old
-engine (this engine tracks it per robot — no effect on smoke
-battles, both robots fire regularly); and the bullet-bullet
-rate gap (~31/battle here vs ~66/battle old, spec says no extra
-check exists — ordering/segment-freshness effects). One
-recording-fidelity note: this engine's wall_hit events only
-fire when wall damage is > 0 (|velocity| > 2), so low-speed
-wall contacts are silent in our recordings — the old snapshot
-data shows ~502 of 615 wall contacts at |velocity| = 1.
+along the heading). The event-timing deviation is FIXED
+(remaining-divergences item 1): events generated during a turn
+now carry that turn's number, so handlers see getTime() ==
+event time, proven by probe on both engines (old: 749 scans +
+25 hits, all equal; this engine before the fix: 127 scans + 25
+hits, all +1; after: 66 scans + 25 hits, all equal) and pinned
+by 6 self-test checks (`testEventTimeEqualsHandlerClock`, A/B
+validated — reverting the stamp makes exactly the 4 equality
+checks fail). The smoke robots never read the clock, and
+scan-to-shot lag is 1 turn on both engines, so it does not
+explain this pair's gap. Wall damage is FIXED
+(remaining-divergences item 2): it is advanced-robots only
+(spec section 7), proven on the old engine — a basic robot
+driving into a wall at |velocity| = 8 loses nothing, an
+advanced robot loses max(|v| / 2 - 1, 0) = 3.0 — and the
+wall-hit notice now fires on every contact whatever the damage
+(proven: an advanced robot crawling at |velocity| = 1 gets the
+notice with zero damage), pinned by 7 self-test checks
+(`testWallDamageAdvancedOnly`, `testWallHitEventAtLowSpeed`,
+plus the basic half in `testWallStop`; A/B validated —
+reverting makes exactly 4 checks fail). The low-speed wall
+contacts are no longer silent in our recordings — wall_hit
+lines are now written for every contact, with the damage
+actually dealt (0 for basic robots and |velocity| <= 2). The
+inactivity counter is FIXED (remaining-divergences item 3): it
+is ONE shared counter for the whole battle (spec section 13),
+reset whenever cumulative energy loss anywhere reaches 10 —
+firing costs, bullet and ram damage, and deaths (10 each) count;
+gains, wall damage and the drain itself do not. Proven on the
+old engine: a robot firing power-1 shots (never hitting
+anything) keeps a quiet robot at 100 energy for 1768 turns and
+the drain starts exactly 451 turns after the shooter's last
+shot; repeated rams (~1 per 14 turns) keep both robots
+drain-free for 2549 turns. Pinned by 6 self-test checks
+(`testSharedInactivityCounter`, `testRamDamageResetsInactivity`;
+A/B validated per hook — the fire hook's revert also breaks 4
+pre-existing tests that depend on firing resetting inactivity).
+The probe pair now plays identically on both engines (quiet
+robot wins with 99.9 energy; before the fix the shooter won).
+Still open from the spec: only the bullet-bullet
+rate gap (ours ~43/battle on seeds 1-10 vs ~66/battle old,
+spec says no extra check exists — ordering/segment-freshness
+effects). The shuffle-per-check-list hypothesis was TESTED and
+DISPROVEN (remaining-divergences item 4): freshly shuffling the
+robot-check and bullet-check lists for every bullet — exactly
+what spec section 9 describes — changed nothing. The clean
+experiment used a separate RNG for the shuffles, so the start
+positions were identical to the baseline and the per-seed
+numbers came out byte-identical (BBB 42.7/battle, hit rate
+0.440, scores 5924.3/6082.8 on seeds 1-10, before and after).
+With two robots a bullet's segment essentially never crosses
+two opponents' segments in the same turn, so the choice of
+collision partner never arises; the robot-check shuffle is a
+literal no-op with one other robot. (A first variant that drew
+the shuffles from the main RNG moved BBB 42.7 to 46.0 — within
+noise — and broke the fragile seed-5 `testBulletBulletMovingCase`
+check, which depends on the random stream for rounds 2-3
+positions; that is what motivated the isolated experiment.)
+The change was reverted — no code kept. What would settle the
+gap: a probe comparing bullets-in-flight per turn on both
+engines (more bullets aloft means more crossings), and the
+check-order question (robot check before bullet check vs the
+reverse) via a dedicated old-engine crossing scenario where one
+bullet's segment crosses both a robot and another bullet in the
+same turn. Final 50-battle batch (remaining-divergences item 5,
+`reference-battles/final-50-batch/`, seeds 1-50, all three fixes):
+hit rate 0.4075/0.4057 vs the old baseline 0.418/0.424 — gaps
+0.011/0.018, about 0.8/1.4 standard errors of the difference
+(per-battle hit-rate stddev ~0.05), so the residual gap is NOT
+proven real; it is consistent with noise. Scores A 5693.5
+(93.5% of 6087) / B 5847.3 (98.7% of 5926); bullet damage
+4124.6/4119.0 vs 4117/3988 (essentially exact); turns/round
+2012.9 vs ~2028; shots/turn 0.0257 both. The score shortfall is
+drawn rounds: 11.6 per battle (23%, vs 0.7 in the wall-slide
+batch) — a direct consequence of the shared inactivity counter:
+both robots grind to 0 energy (~turn 3724), go quiet, and die
+together on the first drain tick 451 turns later (traced in seed
+1 round 1: last shot turn 3724, both dead turn 4175 at -0.1
+energy; all 1156 inactivity deaths are paired, 1156 = 2 x 578
+drawn rounds). The old engine should do the same — its shooter
+also stops firing at 0 energy (item-3 probe) — but the old
+baseline never recorded drawn rounds or firsts, so the
+drawn-round rate is still unverified against the old engine.
+Wall hits are 117.8/battle (was 17.6) because every low-speed
+contact is now recorded (item 2).
 
 ## API surface
 
@@ -1241,7 +1308,7 @@ the internet from here), so the local build is plain `javac`/`java`
 — no downloads, no test framework. CI runs the same script.
 
 ```sh
-sh battle-engine/build.sh        # compile + EngineSelfTest (111 checks)
+sh battle-engine/build.sh        # compile + EngineSelfTest (173 checks)
 sh battle-engine/build.sh demo   # full battle, SmokeBotA vs SmokeBotB
 ```
 
@@ -1314,9 +1381,9 @@ stdout, exactly as the old runner did.
   to it vs 1.3% on the old engine, scores 93-95% of baseline.
   What remains is the hit rate — aim, firing rate and BBB
   losses are all ruled out, so the next suspects are the
-  bullet-robot hit-test details, the event-timing deviation
-  (getTime() = event time + 1), and the rescan deviation (see
-  the turn-order section). The ~3,500-turn firing stop is
+  bullet-robot hit-test details and the rescan deviation (see
+  the turn-order section). The event-timing deviation is fixed
+  (remaining-divergences item 1). The ~3,500-turn firing stop is
   diagnosed (energy depletion, not a bug) and needs no fix. The
   stale heat-shooter drain discrepancy (13 turns) is still open
   but does not affect the inactivity rule. The RoboRumble-style

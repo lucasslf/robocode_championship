@@ -95,13 +95,15 @@ public final class BattleConfig {
     }
 
     /**
-     * Inactivity threshold, in turns. A robot that has fired no
-     * bullet and been involved in no bullet hit (as shooter or
-     * victim) for more than this many turns starts draining 0.1
-     * energy per turn, exactly as measured on the old engine
-     * (slice 5 probes: drain starts on turn {@code inactivityTime + 1}
-     * for a robot that never acts). Movement does NOT reset the
-     * counter. Recorded for compatibility with
+     * Inactivity threshold, in turns. Once the shared inactivity
+     * counter exceeds this many turns — i.e. no firing cost, bullet
+     * damage, ram damage or death anywhere in the battle has taken
+     * the cumulative energy loss to 10 for more than this long —
+     * every living robot starts draining 0.1 energy per turn,
+     * exactly as measured on the old engine (slice 5 probes: drain
+     * starts on turn {@code inactivityTime + 1} for a battle that
+     * never loses energy). Movement does NOT reset the counter.
+     * Recorded for compatibility with
      * {@link robocode.BattleRules} and enforced by the engine.
      */
     public long inactivityTime() {
