@@ -133,6 +133,10 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
     /** Parked accounting, guarded by {@link BattleEngine#lock}. */
     boolean parked;
     long parkedTurn = -1;
+    /** True when this host is skipped for the turn being simulated. */
+    boolean skippedThisTurn;
+    /** Turn label on which this host died this round, or -1. */
+    long deathTurn = -1;
 
     /**
      * Per-robot CPU budget accounting (pass 3). A CPU phase starts
@@ -938,6 +942,7 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
     public void move(double distance) {
         synchronized (engine.lock) {
             state.moveRemaining = distance;
+            state.overDrive = false;
         }
         awaitCondition(() -> state.moveRemaining == 0);
     }
@@ -988,6 +993,7 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
         synchronized (engine.lock) {
             state.bodyTurnRemaining = turnRadians;
             state.moveRemaining = distance;
+            state.overDrive = false;
         }
         awaitCondition(() -> state.bodyTurnRemaining == 0 && state.moveRemaining == 0);
     }
@@ -1250,6 +1256,7 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
     public void setMove(double distance) {
         synchronized (engine.lock) {
             state.moveRemaining = distance;
+            state.overDrive = false;
         }
     }
 
@@ -1512,13 +1519,30 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
                     "battle-engine" + File.separator + engine.battleId + File.separator + name);
             dir.mkdirs();
             dataDirectory = dir;
+            robocode.RobocodeFileOutputStream.registerDataDirectory(dir);
         }
         return dataDirectory;
     }
 
     @Override
     public File getDataFile(String filename) {
-        return new File(getDataDirectory(), filename);
+        File dir = getDataDirectory();
+        File file = new File(dir, filename);
+        try {
+            // Old engine (probe-proven 2026-12-02): getDataFile
+            // creates the empty file, and only plain file names in
+            // the robot's own data directory are allowed — a
+            // subpath throws AccessControlException.
+            if (!dir.getCanonicalFile().equals(file.getCanonicalFile().getParentFile())) {
+                throw new java.security.AccessControlException(
+                        "Preventing " + displayName + " from access to: " + file.getPath()
+                                + ": You may not read another robot's data directory.");
+            }
+            file.createNewFile();
+        } catch (java.io.IOException e) {
+            throw new IllegalStateException("cannot create data file " + file, e);
+        }
+        return file;
     }
 
     @Override

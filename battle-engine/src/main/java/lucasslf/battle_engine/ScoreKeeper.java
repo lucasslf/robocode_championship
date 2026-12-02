@@ -71,10 +71,17 @@ final class ScoreKeeper {
         return bonus;
     }
 
-    /** +1.2 score; the victim takes 0.6 damage (recorded in the map). */
-    void scoreRamDamage(String victim) {
-        ramDamage += 1.2;
-        damageToVictimThisRound.merge(victim, 0.6, Double::sum);
+    /**
+     * +1.2 score for a full ram; the victim takes 0.6 damage
+     * (recorded in the map). On a killing ram against a victim
+     * with less than 0.6 energy left, only the energy actually
+     * removed counts — the same overkill cap as bullet damage
+     * (probe-proven for bullets 2026-12-02).
+     */
+    void scoreRamDamage(String victim, double victimEnergyBefore) {
+        double dealt = Math.min(0.6, Math.max(0, victimEnergyBefore));
+        ramDamage += 2 * dealt;
+        damageToVictimThisRound.merge(victim, dealt, Double::sum);
     }
 
     /** 30% of the damage dealt to the victim this round. */

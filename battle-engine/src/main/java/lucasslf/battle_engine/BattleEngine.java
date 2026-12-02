@@ -370,6 +370,8 @@ public final class BattleEngine {
         host.state.prevRadarHeading = heading;
         host.dead = false;
         host.done = false;
+        host.skippedThisTurn = false;
+        host.deathTurn = -1;
         host.lastDamager = null;
         host.lastDamageKind = null;
     }
@@ -441,7 +443,8 @@ public final class BattleEngine {
             }
             if (allReady) {
                 for (RobotHost host : hosts) {
-                    if (host.state.alive && !host.done && !host.parked) {
+                    host.skippedThisTurn = host.state.alive && !host.done && !host.parked;
+                    if (host.skippedThisTurn) {
                         // A parked host is waiting for the engine to
                         // advance, even if it parked for an earlier
                         // turn while a heavy opponent overran: that
@@ -602,11 +605,10 @@ public final class BattleEngine {
         }
         if (winner != null) {
             winner.score.scoreLastSurvivor(hosts.size());
-            winner.score.scoreFirst();
             winner.queueEvent(new WinEvent());
             consecutiveDraws = 0;
         } else {
-            // A drawn round: no winner, no firsts. Enough of these in
+            // A drawn round: no winner. Enough of these in
             // a row and the battle is inconclusive — kill the match
             // (slice 5), unless this was already the last round.
             consecutiveDraws++;
@@ -616,6 +618,7 @@ public final class BattleEngine {
                 matchKilledReason = "inconclusive";
             }
         }
+        scorePlacementsLocked(alive);
         // Round-ended goes to every robot, dead or alive: learning
         // bots save state there, and a robot that died this round
         // still gets the call on the old engine (probe-proven
@@ -644,6 +647,47 @@ public final class BattleEngine {
             recordMatchKilledLocked();
         }
         lock.notifyAll();
+    }
+
+    /**
+     * Placement scoring (firsts/seconds/thirds), deferred to round
+     * end so simultaneous deaths share a placement: on the old
+     * engine two robots dying on the same turn both get a first
+     * and neither gets survival or the last-survivor bonus
+     * (probe-proven 2026-12-02: idle pair, 49 drawn rounds, both
+     * firsts=49). Robots alive at a capped round end share first.
+     * Dead robots rank by death turn, latest death best.
+     */
+    private void scorePlacementsLocked(List<RobotHost> alive) {
+        int rank = 1;
+        if (!alive.isEmpty()) {
+            for (RobotHost host : alive) {
+                host.score.scoreFirst();
+            }
+            rank = 2;
+        }
+        List<RobotHost> dead = new ArrayList<>();
+        for (RobotHost host : hosts) {
+            if (!host.state.alive) {
+                dead.add(host);
+            }
+        }
+        dead.sort(Comparator.comparingLong((RobotHost h) -> h.deathTurn).reversed());
+        int i = 0;
+        while (i < dead.size() && rank <= 3) {
+            long deathTurn = dead.get(i).deathTurn;
+            while (i < dead.size() && dead.get(i).deathTurn == deathTurn) {
+                if (rank == 1) {
+                    dead.get(i).score.scoreFirst();
+                } else if (rank == 2) {
+                    dead.get(i).score.scoreSecond();
+                } else {
+                    dead.get(i).score.scoreThird();
+                }
+                i++;
+            }
+            rank++;
+        }
     }
 
     private List<BattleResult> finishBattle() {
@@ -716,6 +760,15 @@ public final class BattleEngine {
 
     private void updateMovement(RobotHost host) {
         RobotState s = host.state;
+        // Skipped-turn remaining freeze (probe-proven 2026-12-02,
+        // SkipRemainingProbe): on a turn the robot thread is
+        // skipped, position/velocity/headings still advance, but
+        // distance/body/gun/radar remaining do NOT decrement —
+        // the last command set keeps executing, so turns and
+        // moves overshoot their commanded totals until the robot
+        // executes again. Remaining drops by one turn's worth on
+        // the next non-skipped turn.
+        boolean freezeRemaining = host.skippedThisTurn;
         s.prevRadarHeading = s.radarHeading;
         // Snapshot for the collision check (slice 4): a ramming
         // robot is restored to this position when its move is
@@ -731,12 +784,20 @@ public final class BattleEngine {
         // last movement velocity that turn).
         double turnRateVelocity = s.velocity;
 
-        // Velocity from the smooth deceleration profile (slice 2):
-        // the largest velocity that still stops exactly at the
-        // destination. A stopped robot (or one with no move) coasts
-        // to a halt; the remaining distance is preserved while
-        // stopped, so resume() continues the move.
+        // Velocity from the optimal-velocity profile: goal speed
+        // for the remaining distance, velocity moved toward it
+        // (MovementPhysics). A stopped robot coasts to a halt with
+        // its remaining distance preserved, so resume() continues
+        // the move. Over-drive: if the stopping distance exceeds
+        // the remaining distance while moving toward the goal (or
+        // standing still), the move is finished once velocity
+        // reaches 0, whatever remaining distance is left.
         double remaining = s.stopped ? 0 : s.moveRemaining;
+        if (!s.stopped && (remaining == 0 || s.velocity == 0
+                || Math.signum(s.velocity) == Math.signum(remaining))
+                && MovementPhysics.stoppingDistance(s.velocity) > Math.abs(remaining)) {
+            s.overDrive = true;
+        }
         s.velocity = MovementPhysics.nextVelocity(s.velocity, remaining, s.maxVelocity);
 
         // Body turn, limited by speed (and by setMaxTurnRate).
@@ -746,33 +807,47 @@ public final class BattleEngine {
         }
         double bodyTurn = clamp(s.bodyTurnRemaining, -maxTurn, maxTurn);
         s.heading = normalizeAngle(s.heading + bodyTurn);
-        s.bodyTurnRemaining -= bodyTurn;
-        if (!s.adjustGunForBodyTurn) {
-            s.gunHeading = normalizeAngle(s.gunHeading + bodyTurn);
-        }
-        if (!s.adjustRadarForBodyTurn) {
-            s.radarHeading = normalizeAngle(s.radarHeading + bodyTurn);
+        if (!freezeRemaining) {
+            s.bodyTurnRemaining -= bodyTurn;
         }
 
-        // Gun turn.
-        double gunTurn = clamp(s.gunTurnRemaining, -Rules.GUN_TURN_RATE_RADIANS, Rules.GUN_TURN_RATE_RADIANS);
-        s.gunHeading = normalizeAngle(s.gunHeading + gunTurn);
-        s.gunTurnRemaining -= gunTurn;
-        if (!s.adjustRadarForGunTurn) {
-            s.radarHeading = normalizeAngle(s.radarHeading + gunTurn);
+        // Gun/radar turn math (probe-proven 2026-12-02, pass 4,
+        // Adjust2Probe matrix): headings are always dragged by
+        // their parents — gun delta = bodyTurn + gunMotor, radar
+        // delta = gun delta + radarMotor. The adjust flags instead
+        // subtract the parent turn from the remaining amount before
+        // the motor clamp, so with adjust on, the remaining amount
+        // is the desired ABSOLUTE rotation: a gun commanded +50
+        // while the body turns +10 rotates +30 on the first turn
+        // (10 body + 20 motor) and reports 20 remaining, while a
+        // gun commanded 0 stays put (motor compensates -10).
+        // Radar adjusts subtract bodyTurn and/or gunMotor according
+        // to the two radar flags independently.
+        double gunRemaining = s.gunTurnRemaining
+                - (s.adjustGunForBodyTurn ? bodyTurn : 0);
+        double gunTurn = clamp(gunRemaining, -Rules.GUN_TURN_RATE_RADIANS, Rules.GUN_TURN_RATE_RADIANS);
+        double gunDelta = bodyTurn + gunTurn;
+        s.gunHeading = normalizeAngle(s.gunHeading + gunDelta);
+        if (!freezeRemaining) {
+            s.gunTurnRemaining = gunRemaining - gunTurn;
         }
 
-        // Radar turn.
-        double radarTurn = clamp(s.radarTurnRemaining, -Rules.RADAR_TURN_RATE_RADIANS, Rules.RADAR_TURN_RATE_RADIANS);
-        s.radarHeading = normalizeAngle(s.radarHeading + radarTurn);
-        s.radarTurnRemaining -= radarTurn;
+        double radarRemaining = s.radarTurnRemaining
+                - (s.adjustRadarForBodyTurn ? bodyTurn : 0)
+                - (s.adjustRadarForGunTurn ? gunTurn : 0);
+        double radarTurn = clamp(radarRemaining, -Rules.RADAR_TURN_RATE_RADIANS, Rules.RADAR_TURN_RATE_RADIANS);
+        double radarDelta = gunDelta + radarTurn;
+        s.radarHeading = normalizeAngle(s.radarHeading + radarDelta);
+        if (!freezeRemaining) {
+            s.radarTurnRemaining = radarRemaining - radarTurn;
+        }
 
         // Scan flag: the old engine scans when the robot moved or
         // turned at all this turn, even with a frozen radar
         // (probe-proven 2026-12-02, pass 3: scans every turn while
         // the gun turns). Cleared after the scan phase.
         s.movedOrTurned = s.velocity != 0 || bodyTurn != 0
-                || gunTurn != 0 || radarTurn != 0;
+                || gunDelta != 0 || radarDelta != 0;
 
         // Snap floating-point dust to zero: 360 degrees of gun turn
         // is 18 turns of pi/9, but in doubles the remainder can be
@@ -789,15 +864,10 @@ public final class BattleEngine {
             s.radarTurnRemaining = 0;
         }
 
-        // Position. The step is clamped to the remaining distance so
-        // a move stops exactly at its target; with the slice-2
-        // deceleration profile the velocity already guarantees this
-        // in the normal case, and the clamp only bites when a move
-        // is re-tasked mid-move to a much shorter distance.
+        // Position: the robot moves by its full velocity, even if
+        // that overshoots the remaining distance (over-drive) or
+        // moves against it while reversing (probe-measured pass 4).
         double step = s.velocity;
-        if (s.moveRemaining != 0 && Math.signum(step) == Math.signum(s.moveRemaining)) {
-            step = Math.min(Math.abs(step), Math.abs(s.moveRemaining)) * Math.signum(step);
-        }
         double newX = s.x + Math.sin(s.heading) * step;
         double newY = s.y + Math.cos(s.heading) * step;
 
@@ -852,7 +922,10 @@ public final class BattleEngine {
             s.x = clampedX;
             s.y = clampedY;
             s.velocity = 0;
-            s.moveRemaining = 0;
+            if (!freezeRemaining) {
+                s.moveRemaining = 0;
+                s.overDrive = false;
+            }
             // The wall-hit notice fires on every wall contact,
             // whatever the damage (spec section 7; proven on the old
             // engine: an advanced robot crawling at |velocity| = 1
@@ -875,21 +948,20 @@ public final class BattleEngine {
         s.x = newX;
         s.y = newY;
 
-        // Consume the remaining distance. Signed: step and
-        // moveRemaining share a sign here (guard above), so subtracting
-        // the signed step moves the remainder toward zero for both
-        // forward and backward moves. Subtracting |step| instead
-        // diverges for backward moves (moveRemaining grows more
-        // negative forever): back(100) never completed and the robot
-        // drifted backward until a wall stopped it — measured slice 6
-        // (BackProbe: back(100) travelled 499.7 px, returned only via
-        // the wall on turn 67), which is why the smoke bots hugged
-        // walls and died by wall damage on this engine.
-        if (s.moveRemaining != 0 && step != 0 && Math.signum(step) == Math.signum(s.moveRemaining)) {
+        // Consume the remaining distance by the signed velocity
+        // every turn — including while reversing, when it grows
+        // past the commanded amount (probe-measured pass 4:
+        // setAhead(-60) at velocity 3 leaves remaining -61, -60.5,
+        // -59, ...). While stopped the remaining distance is
+        // preserved. Over-drive finishes the move at velocity 0.
+        if (!s.stopped && !freezeRemaining) {
             s.moveRemaining -= step;
             if (Math.abs(s.moveRemaining) < 1e-9) {
                 s.moveRemaining = 0;
-                s.velocity = 0;
+            }
+            if (s.overDrive && s.velocity == 0) {
+                s.moveRemaining = 0;
+                s.overDrive = false;
             }
         }
     }
@@ -984,11 +1056,18 @@ public final class BattleEngine {
                     destroyBullet(bullet);
                     bullet.syncRobotBullet(target.displayName);
                     double damage = Rules.getBulletDamage(bullet.power);
+                    // Overkill cap (probe-proven 2026-12-02): score
+                    // credit is damage capped at the victim's
+                    // remaining energy — a power-3 killing blow on a
+                    // 4-energy victim credits 4, not 16, and the
+                    // kill bonus is 20% of the capped total. The
+                    // hit bonus below is still paid in full.
+                    double credited = Math.min(damage, Math.max(0, target.state.energy));
                     RobotHost owner = hostByName(bullet.owner);
                     // Score first: the kill bonus is computed from the
                     // per-round damage map, which must include this hit.
                     if (owner != null) {
-                        owner.score.scoreBulletDamage(target.name, damage);
+                        owner.score.scoreBulletDamage(target.name, credited);
                         // No 100 cap: the old engine lets the hit bonus
                         // push energy above 100 (probe: a shooter
                         // reached 110 from five power-1 hit bonuses).
@@ -1003,7 +1082,7 @@ public final class BattleEngine {
                     target.queueEvent(new HitByBulletEvent(
                             normalizeRelative(bullet.heading - target.state.heading),
                             bullet.toBullet(target.displayName)));
-                    recordBulletHit(bullet, target, damage);
+                    recordBulletHit(bullet, target, credited);
                     hitRobot = true;
                     break;
                 }
@@ -1166,12 +1245,16 @@ public final class BattleEngine {
                     if (aRams) {
                         a.state.x = a.state.prevX;
                         a.state.y = a.state.prevY;
-                        a.state.moveRemaining = 0;
+                        if (!a.skippedThisTurn) {
+                            a.state.moveRemaining = 0;
+                        }
                     }
                     if (bRams) {
                         b.state.x = b.state.prevX;
                         b.state.y = b.state.prevY;
-                        b.state.moveRemaining = 0;
+                        if (!b.skippedThisTurn) {
+                            b.state.moveRemaining = 0;
+                        }
                     }
                     // If they are still overlapping (both moved into
                     // each other from an already-close start), fall
@@ -1181,8 +1264,12 @@ public final class BattleEngine {
                     dist = Math.hypot(dx, dy);
                     if (dist < minDist && dist != 0) {
                         separateToTouching(a, b, dx, dy, dist, minDist);
-                        a.state.moveRemaining = 0;
-                        b.state.moveRemaining = 0;
+                        if (!a.skippedThisTurn) {
+                            a.state.moveRemaining = 0;
+                        }
+                        if (!b.skippedThisTurn) {
+                            b.state.moveRemaining = 0;
+                        }
                     }
                 } else {
                     // Started the turn already overlapping: separate
@@ -1192,10 +1279,10 @@ public final class BattleEngine {
                 // Score first: the ram kill bonus is computed from the
                 // per-round damage map, which must include this hit.
                 if (aRams) {
-                    a.score.scoreRamDamage(b.name);
+                    a.score.scoreRamDamage(b.name, b.state.energy);
                 }
                 if (bRams) {
-                    b.score.scoreRamDamage(a.name);
+                    b.score.scoreRamDamage(a.name, a.state.energy);
                 }
                 damageRobot(a, Rules.ROBOT_HIT_DAMAGE, bRams ? b : null, "ram");
                 damageRobot(b, Rules.ROBOT_HIT_DAMAGE, aRams ? a : null, "ram");
@@ -1387,12 +1474,19 @@ public final class BattleEngine {
         if (!victim.state.alive) {
             return;
         }
+        double energyBefore = victim.state.energy;
         victim.state.energy -= amount;
+        if (victim.state.energy < 0) {
+            // Energy never goes negative (probe: killing-blow
+            // BulletHitEvent victim energy is 0, not -12).
+            victim.state.energy = 0;
+        }
         // Bullet and ram damage feed the shared inactivity
         // accumulator (spec section 13); wall damage and the drain
         // itself do not. A death counts as 10 more (see killRobot).
+        // Only energy actually removed counts (overkill cap).
         if ("bullet".equals(kind) || "ram".equals(kind)) {
-            addEnergyLoss(amount);
+            addEnergyLoss(Math.min(amount, Math.max(0, energyBefore)));
         }
         if (damager != null) {
             victim.lastDamager = damager.name;
@@ -1409,16 +1503,13 @@ public final class BattleEngine {
         }
         victim.state.alive = false;
         victim.dead = true;
+        victim.deathTurn = turn;
         // A death counts as 10 energy lost toward the inactivity
         // reset (spec section 13) — so a drain that kills a robot
         // resets the counter and stops the drain for the survivors.
         addEnergyLoss(10);
-        int rank = aliveCount() + 1; // 2nd in a 2-robot battle
-        if (rank == 2) {
-            victim.score.scoreSecond();
-        } else if (rank == 3) {
-            victim.score.scoreThird();
-        }
+        // Placement (first/second/third) is scored at round end
+        // (scorePlacementsLocked) so simultaneous deaths share it.
         if (damager != null && damager.state.alive) {
             if ("bullet".equals(kind)) {
                 damager.score.scoreBulletKill(victim.name);
