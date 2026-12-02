@@ -1,0 +1,251 @@
+import base64
+import hashlib
+import hmac
+import json
+import time
+from datetime import datetime, timezone
+from uuid import uuid4
+
+import pytest
+from flask import Flask
+
+from championship_service.data.events import BattleEvent, ChampionshipEvent
+from championship_service.domain import results
+from championship_service.infra.db import init_db
+from championship_service.infra.web import init_web
+
+SECRET = 'test-secret-key-at-least-32-characters-long'
+
+
+@pytest.fixture()
+def app(monkeypatch):
+    monkeypatch.setenv('CHAMPIONSHIP_DATABASE_URL', 'sqlite:///:memory:')
+    monkeypatch.setenv('AUTH_SECRET_KEY', SECRET)
+    flask_app = Flask(__name__)
+    init_db(flask_app)
+    init_web(flask_app)
+    with flask_app.app_context():
+        yield flask_app
+
+
+@pytest.fixture()
+def client(app):
+    return app.test_client()
+
+
+def _token(role='player'):
+    def encode(data):
+        raw = json.dumps(data, separators=(',', ':')).encode()
+        return base64.urlsafe_b64encode(raw).rstrip(b'=').decode()
+
+    header = encode({'alg': 'HS256', 'typ': 'JWT'})
+    payload = encode({
+        'sub': str(uuid4()),
+        'username': 'tester',
+        'role': role,
+        'exp': int(time.time()) + 3600,
+    })
+    signature = base64.urlsafe_b64encode(
+        hmac.new(SECRET.encode(), f'{header}.{payload}'.encode(),
+                 hashlib.sha256).digest()
+    ).rstrip(b'=').decode()
+    return f'{header}.{payload}.{signature}'
+
+
+def _finished(championship_id, robot_1, robot_2, score_1, score_2,
+              battle_id=None):
+    return BattleEvent(
+        id=uuid4(),
+        battle_id=battle_id or uuid4(),
+        championship_id=championship_id,
+        robot_1=robot_1,
+        robot_2=robot_2,
+        battle_result_robot_1={
+            'robot_name': 'BotA', 'score': str(score_1),
+        },
+        battle_result_robot_2={
+            'robot_name': 'BotB', 'score': str(score_2),
+        },
+        created_at=datetime.now(timezone.utc),
+        event='BattleFinished',
+    )
+
+
+def _seed_championship(robots):
+    championship_id = uuid4()
+    results.record_championship_event(
+        ChampionshipEvent.championship_created(
+            championship_id, 'Test Cup', robots
+        ),
+        owner_id=str(uuid4()),
+    )
+    return championship_id
+
+
+class TestProjection:
+
+    def test_battle_finished_persisted_and_queryable(self, app):
+        robot_1, robot_2 = uuid4(), uuid4()
+        championship_id = _seed_championship([robot_1, robot_2])
+        event = _finished(championship_id, robot_1, robot_2, 600, 400)
+
+        results.record_event(event)
+
+        record = results.get_battle_result(event.battle_id)
+        assert record['status'] == 'finished'
+        assert record['score_1'] == 600
+        assert record['score_2'] == 400
+        assert record['robot_1_name'] == 'BotA'
+        # All pairings done -> championship finished.
+        assert results.get_championship(championship_id)['status'] == 'finished'
+
+    def test_redelivered_battle_finished_is_idempotent(self, app):
+        robot_1, robot_2 = uuid4(), uuid4()
+        championship_id = _seed_championship([robot_1, robot_2])
+        event = _finished(championship_id, robot_1, robot_2, 600, 400)
+
+        results.record_event(event)
+        results.record_event(event)
+
+        payload = results.championship_results(championship_id)
+        assert len(payload['battles']) == 1
+        assert payload['standings'][0]['battles'] == 1
+
+    def test_battle_created_is_pending_until_finished(self, app):
+        robot_1, robot_2 = uuid4(), uuid4()
+        championship_id = _seed_championship([robot_1, robot_2])
+        created = BattleEvent.battle_created(championship_id, robot_1, robot_2)
+
+        results.record_event(created)
+        assert results.get_battle_result(created.battle_id)['status'] == 'pending'
+
+        results.record_event(_finished(
+            championship_id, robot_1, robot_2, 10, 5,
+            battle_id=created.battle_id,
+        ))
+        record = results.get_battle_result(created.battle_id)
+        assert record['status'] == 'finished'
+        assert record['score_1'] == 10
+
+    def test_unknown_championship_results_none(self, app):
+        assert results.championship_results(uuid4()) is None
+
+
+class TestStandings:
+
+    def test_aps_is_average_percent_per_opponent(self, app):
+        a, b, c = uuid4(), uuid4(), uuid4()
+        championship_id = _seed_championship([a, b, c])
+        # A beats B 75-25 (75%), loses to C 25-75 (25%) -> APS 50.
+        # B vs C 50-50 -> B: 25 vs A, 50 vs C -> 37.5. C: 62.5.
+        results.record_event(_finished(championship_id, a, b, 75, 25))
+        results.record_event(_finished(championship_id, a, c, 25, 75))
+        results.record_event(_finished(championship_id, b, c, 50, 50))
+
+        standings = results.championship_results(championship_id)['standings']
+        by_robot = {row['robot_id']: row for row in standings}
+        assert by_robot[str(a)]['aps'] == 50.0
+        assert by_robot[str(b)]['aps'] == 37.5
+        assert by_robot[str(c)]['aps'] == 62.5
+        assert standings[0]['robot_id'] == str(c)
+        assert standings[0]['rank'] == 1
+        assert by_robot[str(a)]['pairings'] == 2
+        assert by_robot[str(a)]['battles'] == 2
+        assert by_robot[str(a)]['total_score'] == 100
+
+    def test_robot_without_battles_ranks_last_with_no_aps(self, app):
+        a, b, c = uuid4(), uuid4(), uuid4()
+        championship_id = _seed_championship([a, b, c])
+        results.record_event(_finished(championship_id, a, b, 60, 40))
+
+        standings = results.championship_results(championship_id)['standings']
+        assert standings[-1]['robot_id'] == str(c)
+        assert standings[-1]['aps'] is None
+        assert standings[-1]['battles'] == 0
+
+
+class TestResultsApi:
+
+    def test_list_results_standings_and_battle(self, app, client):
+        robot_1, robot_2 = uuid4(), uuid4()
+        championship_id = _seed_championship([robot_1, robot_2])
+        event = _finished(championship_id, robot_1, robot_2, 600, 400)
+        results.record_event(event)
+
+        listing = client.get('/championship/')
+        assert listing.status_code == 200
+        assert [c['id'] for c in listing.get_json()] == [str(championship_id)]
+
+        payload = client.get(f'/championship/{championship_id}/results')
+        assert payload.status_code == 200
+        body = payload.get_json()
+        assert body['championship']['name'] == 'Test Cup'
+        assert len(body['battles']) == 1
+        assert body['standings'][0]['aps'] == 60.0
+
+        standings = client.get(f'/championship/{championship_id}/standings')
+        assert standings.status_code == 200
+        assert standings.get_json()[0]['robot_id'] == str(robot_1)
+
+        for path in (f'/championship/battles/{event.battle_id}',
+                     f'/battle/{event.battle_id}'):
+            battle = client.get(path)
+            assert battle.status_code == 200
+            assert battle.get_json()['score_2'] == 400
+
+    def test_missing_championship_and_battle_404(self, app, client):
+        assert client.get(f'/championship/{uuid4()}/results').status_code == 404
+        assert client.get(f'/championship/{uuid4()}/standings').status_code == 404
+        assert client.get(f'/battle/{uuid4()}').status_code == 404
+
+    def test_writes_require_auth(self, app, client):
+        response = client.post('/championship/', json={
+            'name': 'Nope', 'robots': [str(uuid4()), str(uuid4())],
+        })
+        assert response.status_code == 401
+
+        response = client.post(
+            f'/championship/{uuid4()}/start',
+            headers={'Authorization': 'Bearer not-a-token'},
+        )
+        assert response.status_code == 401
+
+    def test_create_with_token_projects_championship(
+            self, app, client, monkeypatch):
+        from championship_service.api import championship_api
+
+        class FakeRepo:
+            def save(self, championship):
+                self.saved = championship
+
+        monkeypatch.setattr(championship_api, '_repo', lambda: FakeRepo())
+        robot_1, robot_2 = uuid4(), uuid4()
+        response = client.post(
+            '/championship/',
+            json={'name': 'Cup', 'robots': [str(robot_1), str(robot_2)]},
+            headers={'Authorization': f'Bearer {_token()}'},
+        )
+        assert response.status_code == 200
+        championship_id = response.get_json()['id']
+        projection = results.get_championship(championship_id)
+        assert projection['name'] == 'Cup'
+        assert projection['visibility'] == 'public'
+        assert projection['owner_id'] is not None
+
+    def test_private_visibility_rejected_until_slice_5(
+            self, app, client, monkeypatch):
+        from championship_service.api import championship_api
+
+        monkeypatch.setattr(
+            championship_api, '_repo', lambda: object()
+        )
+        response = client.post(
+            '/championship/',
+            json={
+                'name': 'Secret',
+                'robots': [str(uuid4()), str(uuid4())],
+                'visibility': 'private',
+            },
+            headers={'Authorization': f'Bearer {_token()}'},
+        )
+        assert response.status_code == 400

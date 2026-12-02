@@ -54,6 +54,7 @@ def championship_event_one_time_consumer_factory():
 
 
 def init_championship_event_listening(app):
+    from championship_service.domain.results import record_event
     from championship_service.messaging.championship_event_handler import ChampionshipKafkaListener
     logger.info('Initializing message listening')
     championship_event_consumer = ChampionshipKafkaListener(KafkaConsumer(
@@ -61,5 +62,5 @@ def init_championship_event_listening(app):
         value_deserializer=lambda m: loads(m.decode('utf-8')),
         bootstrap_servers='robot-championship-kafka:9092',
         group_id='championship-service'
-    ), championship_message_sender, app)
+    ), championship_message_sender, app, recorder=record_event)
     championship_event_consumer.start()

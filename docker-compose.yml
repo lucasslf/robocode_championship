@@ -84,9 +84,16 @@ services:
             dockerfile: Dockerfile
         container_name: championship-service
         restart: on-failure
+        environment:
+            # Same shared secret as robot-service: validates JWTs on
+            # championship write endpoints (app slice 4).
+            - AUTH_SECRET_KEY=${AUTH_SECRET_KEY:-}
+            # Results projection store (SQLite on a volume).
+            - CHAMPIONSHIP_DATABASE_URL=sqlite:////data/championship.db
         volumes:
             # update changes on container
             - ./championship-service/:/code
+            - championship-data:/data
         ports:
             - "8081:8081"
         depends_on:
@@ -101,12 +108,14 @@ services:
         container_name: web
         restart: on-failure
         environment:
-            # Server-side only: the browser never calls robot-service.
+            # Server-side only: the browser never calls backend services.
             - ROBOT_SERVICE_URL=http://robot-service:8080
+            - CHAMPIONSHIP_SERVICE_URL=http://championship-service:8081
         ports:
             - "3000:3000"
         depends_on:
             - robot-service
+            - championship-service
 
 
     battle-service:
@@ -124,3 +133,6 @@ services:
         depends_on:
             - kafka
             - battle-service-mongo
+
+volumes:
+    championship-data:
