@@ -19,6 +19,9 @@ class CurrentState:
     battles_per_pairing: int = 1
     visibility: str = 'public'
     owner_id: Optional[str] = None
+    # Slice 7: tournaments reuse the championship aggregate.
+    kind: str = 'championship'
+    format: Optional[str] = None
 
 
 class Championship:
@@ -36,13 +39,15 @@ class Championship:
 
     @classmethod
     def create(cls, championship_id, championship_name, robots, entries=None,
-               battles_per_pairing=1, visibility='public', owner_id=None):
+               battles_per_pairing=1, visibility='public', owner_id=None,
+               kind='championship', format=None):
         championship = cls(championship_id)
         championship.add_event(
             ChampionshipEvent.championship_created(
                 championship_id, championship_name, robots,
                 entries=entries, battles_per_pairing=battles_per_pairing,
                 visibility=visibility, owner_id=owner_id,
+                kind=kind, format=format,
             )
         )
         return championship
@@ -56,6 +61,8 @@ class Championship:
                 self.current_state.robots,
                 entries=self.current_state.entries,
                 battles_per_pairing=self.current_state.battles_per_pairing,
+                kind=self.current_state.kind,
+                format=self.current_state.format,
             )
         )
 
@@ -81,6 +88,8 @@ class Championship:
             self.current_state.visibility = (
                 championship_event.visibility or 'public')
             self.current_state.owner_id = championship_event.owner_id
+            self.current_state.kind = championship_event.kind or 'championship'
+            self.current_state.format = championship_event.format
             self.current_state.status = 'pending'
         elif championship_event.event == 'ChampionshipStarted':
             self.current_state.status = 'started'

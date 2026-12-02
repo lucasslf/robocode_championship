@@ -34,6 +34,14 @@ export function ChampionshipResultsView({
         <p>
           <span className="badge">{championship.status}</span>{" "}
           <span className="badge">{championship.visibility}</span>{" "}
+          {championship.kind === "tournament" ? (
+            <>
+              <span className="badge">tournament</span>{" "}
+              <span className="badge">
+                {(championship.format ?? "round_robin").replace("_", "-")}
+              </span>{" "}
+            </>
+          ) : null}
           <span className="badge">{entryCount} robots</span>{" "}
           <span className="badge">
             {championship.battles_per_pairing ?? 1} battle
@@ -45,6 +53,15 @@ export function ChampionshipResultsView({
             {battles.length} battles finished
           </span>
         </p>
+        {championship.winner ? (
+          <p className="alert success">
+            Winner:{" "}
+            {nameFor(
+              championship.winner.entry_id,
+              championship.winner.robot_name,
+            )}
+          </p>
+        ) : null}
       </section>
 
       <section className="card" aria-labelledby="standings-heading">

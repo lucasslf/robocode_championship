@@ -6,7 +6,7 @@ export default async function ChampionshipsPage() {
   let championships: Championship[] = [];
   let error: string | null = null;
   try {
-    championships = await listChampionships();
+    championships = await listChampionships("championship");
   } catch (e) {
     error =
       e instanceof ApiError
