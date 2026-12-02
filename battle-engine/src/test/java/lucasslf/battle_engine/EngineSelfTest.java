@@ -11,6 +11,7 @@ import lucasslf.battle_engine.recording.RecordingReader;
 import lucasslf.battle_engine.test.AccelRobot;
 import lucasslf.battle_engine.test.AimerRobot;
 import lucasslf.battle_engine.test.BackMoverRobot;
+import lucasslf.battle_engine.test.ClockCheckRobot;
 import lucasslf.battle_engine.test.DiagWallRobot;
 import lucasslf.battle_engine.test.DrainerRobot;
 import lucasslf.battle_engine.test.DroidSweeperRobot;
@@ -19,15 +20,19 @@ import lucasslf.battle_engine.test.GunRadarRobot;
 import lucasslf.battle_engine.test.GunTurnIdleRobot;
 import lucasslf.battle_engine.test.MoverRobot;
 import lucasslf.battle_engine.test.NoOpRobot;
+import lucasslf.battle_engine.test.RamCycleRobot;
 import lucasslf.battle_engine.test.RammerRobot;
 import lucasslf.battle_engine.test.RescanRobot;
 import lucasslf.battle_engine.test.RoundNumRobot;
 import lucasslf.battle_engine.test.ScanFireRobot;
 import lucasslf.battle_engine.test.ScanLoggerRobot;
+import lucasslf.battle_engine.test.ShootAwayRobot;
 import lucasslf.battle_engine.test.ShooterRobot;
 import lucasslf.battle_engine.test.SniperRobot;
 import lucasslf.battle_engine.test.TurnMoveRobot;
+import lucasslf.battle_engine.test.WallAdvancedRobot;
 import lucasslf.battle_engine.test.WallRobot;
+import lucasslf.battle_engine.test.WallSlowRobot;
 import robocode.Rules;
 
 /**
@@ -51,12 +56,16 @@ public final class EngineSelfTest {
         testBackMoveCompletes();
         testScanTriggeredFireUsesScanHeading();
         testInactivityDrain();
+        testSharedInactivityCounter();
+        testRamDamageResetsInactivity();
         testActiveRobotNotFlagged();
         testInconclusiveBattleKill();
         testMovementPhysicsUnits();
         testDecelerationProfile();
         testTurnRateVsVelocity();
         testWallStop();
+        testWallDamageAdvancedOnly();
+        testWallHitEventAtLowSpeed();
         testWallSlide();
         testGunRadarTurnRates();
         testGunTurnIdleTurn();
@@ -76,6 +85,7 @@ public final class EngineSelfTest {
         testTurnOrderBulletsBeforeRobots();
         testRobotCollisionCancelsMove();
         testRecordingReplays();
+        testEventTimeEqualsHandlerClock();
         if (failures == 0) {
             System.out.println("EngineSelfTest: ALL CHECKS PASSED");
         } else {
@@ -296,10 +306,12 @@ public final class EngineSelfTest {
                 Math.abs(turnState(recording, "Still", 450).energy() - 100.0) < 0.001);
         check("inactivity: drain starts on turn 451 (-0.1, energy 99.9)",
                 Math.abs(turnState(recording, "Still", 451).energy() - 99.9) < 0.001);
-        // The mover took 3.0 wall damage mid-round (it backed into a
-        // wall), so its absolute energy is not 100 — but its drop
-        // from turn 450 to 451 is exactly the 0.1 drain, on the same
-        // turn as the stationary robot: movement does not reset it.
+        // The mover is a basic robot, so it takes no wall damage
+        // (advanced-only, spec section 7) even if it backs into a
+        // wall mid-round — its absolute energy is 100 before the
+        // drain, and its drop from turn 450 to 451 is exactly the
+        // 0.1 drain, on the same turn as the stationary robot:
+        // movement does not reset it.
         check("inactivity: movement does not reset the counter (mover drains on turn 451 too)",
                 Math.abs((turnState(recording, "Mover", 450).energy()
                         - turnState(recording, "Mover", 451).energy()) - 0.1) < 0.001);
@@ -311,6 +323,69 @@ public final class EngineSelfTest {
                 RobotSpec.fromInstance("Still", new NoOpRobot()));
         check("inactivity: killed battle is deterministic (identical recordings)",
                 recording.equals(again));
+    }
+
+    /**
+     * Remaining-divergences item 3: the inactivity counter is ONE
+     * shared counter for the whole battle (spec section 13). A
+     * ShootAwayRobot firing power-1 shots into the wall (never
+     * hitting anything) loses 1 energy per shot, so the cumulative
+     * loss reaches 10 every ~10 shots and the counter keeps
+     * resetting — a quiet NoOp opponent must never drain, even
+     * hundreds of turns past the 450-turn threshold. Under the old
+     * per-robot model the NoOp drained from turn 451 and died at
+     * ~1451 while the shooter kept firing.
+     */
+    private static void testSharedInactivityCounter() throws Exception {
+        UUID battleId = UUID.fromString("dddddddd-dddd-dddd-dddd-dddddddddddd");
+        BattleConfig config = BattleConfig.builder().seed(5).rounds(1).maxTurnsPerRound(700).build();
+        String recording = runSpecsToString(battleId, config,
+                RobotSpec.fromInstance("Shooter", new ShootAwayRobot()),
+                RobotSpec.fromInstance("Quiet", new NoOpRobot()));
+        long lastTurn = maxTurn(recording);
+        check("shared inactivity: the battle runs past turn 600 (no early match kill)",
+                lastTurn >= 600);
+        if (lastTurn >= 600) {
+            check("shared inactivity: the quiet robot never drains (energy 100.0 on turn 600)",
+                    Math.abs(turnState(recording, "Quiet", 600).energy() - 100.0) < 1e-9);
+            check("shared inactivity: the shooter did fire (its energy fell)",
+                    turnState(recording, "Shooter", 600).energy() < 100.0);
+        }
+        check("shared inactivity: no match_killed event",
+                countOccurrences(recording, "\"type\":\"match_killed\"") == 0);
+    }
+
+    /**
+     * Remaining-divergences item 3: ram damage feeds the shared
+     * inactivity accumulator (spec section 13) — each ram costs
+     * both robots 0.6 energy (1.2 total), so ~9 rams reset the
+     * counter. A RamCycleRobot ramming a quiet NoOp about once
+     * every ~15 turns must keep both drain-free: the NoOp's energy
+     * on turn 600 is exactly 100 minus 0.6 per ram (counted from
+     * the recording's robot_hit lines), with no 0.1/turn drain
+     * component on top. Under a model where rams do not count, the
+     * drain would start on turn 451 and the NoOp would be ~15
+     * energy lower by turn 600.
+     */
+    private static void testRamDamageResetsInactivity() throws Exception {
+        UUID battleId = UUID.fromString("eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee");
+        BattleConfig config = BattleConfig.builder().seed(5).rounds(1).maxTurnsPerRound(700).build();
+        String recording = runSpecsToString(battleId, config,
+                RobotSpec.fromInstance("Rammer", new RamCycleRobot()),
+                RobotSpec.fromInstance("Quiet", new NoOpRobot()));
+        List<Long> rams = eventTurns(recording, "robot_hit", "\"robotB\":\"Quiet\"");
+        long ramsTo600 = rams.stream().filter(t -> t <= 600).count();
+        double expected = 100.0 - 0.6 * ramsTo600;
+        check("ram inactivity: rams happened (more than 10 by turn 600)", ramsTo600 > 10);
+        long lastTurn = maxTurn(recording);
+        check("ram inactivity: the battle runs past turn 600 (no early match kill)",
+                lastTurn >= 600);
+        if (lastTurn >= 600) {
+            check("ram inactivity: the quiet robot lost exactly 0.6 per ram, no drain",
+                    Math.abs(turnState(recording, "Quiet", 600).energy() - expected) < 1e-9);
+        }
+        check("ram inactivity: no match_killed event",
+                countOccurrences(recording, "\"type\":\"match_killed\"") == 0);
     }
 
     /**
@@ -472,8 +547,11 @@ public final class EngineSelfTest {
 
     /**
      * Slice 2: a robot driving into a wall stops at a fixed
-     * robotSize/2 (18 px) from the wall regardless of heading, takes
-     * wall damage max(0.5*|velocity| - 1, 0), and stays put.
+     * robotSize/2 (18 px) from the wall regardless of heading and
+     * stays put. Wall damage is advanced-robots only (spec
+     * section 7), so this basic WallRobot takes none — its energy
+     * is unchanged across the hit (the damage rule itself is
+     * pinned by testWallDamageAdvancedOnly).
      */
     private static void testWallStop() throws Exception {
         UUID battleId = UUID.fromString("88888888-8888-8888-8888-888888888888");
@@ -488,10 +566,9 @@ public final class EngineSelfTest {
         }
         TurnState atHit = turnState(recording, "WallA", hitTurn);
         TurnState beforeHit = turnState(recording, "WallA", hitTurn - 1);
-        double expectedDamage = Math.max(0.5 * Math.abs(beforeHit.velocity()) - 1, 0);
         check("wall: velocity is 0 on the hit turn", atHit.velocity() == 0);
-        check("wall: energy drops by the wall damage for the impact velocity",
-                Math.abs((beforeHit.energy() - atHit.energy()) - expectedDamage) < 1e-9);
+        check("wall: a basic robot takes no wall damage (energy unchanged)",
+                Math.abs(beforeHit.energy() - atHit.energy()) < 1e-9);
         double margin = Math.min(Math.min(atHit.x(), 800 - atHit.x()),
                 Math.min(atHit.y(), 600 - atHit.y()));
         check("wall: stopped exactly robotSize/2 (18 px) from the wall",
@@ -499,6 +576,62 @@ public final class EngineSelfTest {
         TurnState later = turnState(recording, "WallA", hitTurn + 5);
         check("wall: robot stays put after the hit",
                 Math.abs(later.x() - atHit.x()) < 1e-9 && Math.abs(later.y() - atHit.y()) < 1e-9);
+    }
+
+    /**
+     * Remaining-divergences item 2: wall damage is advanced-robots
+     * only (spec section 7). Proven on the old engine: a basic robot
+     * driving into a wall at |velocity| = 8 loses nothing, an
+     * advanced robot loses max(|v| / 2 - 1, 0) = 3.0. This pins the
+     * advanced half — the basic half is pinned by testWallStop.
+     */
+    private static void testWallDamageAdvancedOnly() throws Exception {
+        UUID battleId = UUID.fromString("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb");
+        BattleConfig config = BattleConfig.builder().seed(11).rounds(1).maxTurnsPerRound(300).build();
+        WallAdvancedRobot wall = new WallAdvancedRobot();
+        String recording = runSpecsToString(battleId, config,
+                RobotSpec.fromInstance("WallA", wall),
+                RobotSpec.fromInstance("NoOpB", new NoOpRobot()));
+        long hitTurn = eventTurn(recording, "wall_hit", "WallA");
+        check("wall damage: a wall_hit event is recorded", hitTurn >= 0);
+        if (hitTurn >= 0) {
+            TurnState atHit = turnState(recording, "WallA", hitTurn);
+            TurnState beforeHit = turnState(recording, "WallA", hitTurn - 1);
+            double expectedDamage = Math.max(0.5 * Math.abs(beforeHit.velocity()) - 1, 0);
+            check("wall damage: an advanced robot loses max(|v|/2 - 1, 0)",
+                    Math.abs((beforeHit.energy() - atHit.energy()) - expectedDamage) < 1e-9
+                            && expectedDamage > 0);
+        }
+        check("wall damage: the robot observed the HitWallEvent",
+                wall.wallHits() >= 1);
+    }
+
+    /**
+     * Remaining-divergences item 2: the wall-hit notice fires on
+     * every wall contact, whatever the damage. Proven on the old
+     * engine: an advanced robot crawling at |velocity| = 1 gets the
+     * notice with zero damage. This engine used to emit wall_hit
+     * only when damage > 0, so low-speed contacts were silent.
+     */
+    private static void testWallHitEventAtLowSpeed() throws Exception {
+        UUID battleId = UUID.fromString("cccccccc-cccc-cccc-cccc-cccccccccccc");
+        BattleConfig config = BattleConfig.builder().seed(11).rounds(1).maxTurnsPerRound(600).build();
+        WallSlowRobot slow = new WallSlowRobot();
+        String recording = runSpecsToString(battleId, config,
+                RobotSpec.fromInstance("SlowA", slow),
+                RobotSpec.fromInstance("NoOpB", new NoOpRobot()));
+        long hitTurn = eventTurn(recording, "wall_hit", "SlowA");
+        check("wall event: a wall_hit is recorded for a |v| = 1 contact", hitTurn >= 0);
+        if (hitTurn >= 0) {
+            TurnState atHit = turnState(recording, "SlowA", hitTurn);
+            TurnState beforeHit = turnState(recording, "SlowA", hitTurn - 1);
+            check("wall event: no energy lost on a zero-damage contact",
+                    Math.abs(beforeHit.energy() - atHit.energy()) < 1e-9);
+        }
+        check("wall event: the robot observed the HitWallEvent",
+                slow.wallHits() >= 1);
+        check("wall event: the hit was at low speed (|v| <= 2)",
+                slow.wallHits() >= 1 && Math.abs(slow.lastHitVelocity()) <= 2.0);
     }
 
     /**
@@ -1174,6 +1307,69 @@ public final class EngineSelfTest {
         check("replay: truncated recording fails instead of replaying", failed);
     }
 
+    /**
+     * Event timing (remaining-divergences item 1): the original engine
+     * has no offset between an event's time and the clock its handler
+     * observes — event time == getTime() at dispatch — while this
+     * engine used to dispatch every event one turn late (handlers saw
+     * getTime() = event time + 1). A ClockCheckRobot spinning its
+     * radar against an AimerRobot records the pair (handler clock,
+     * event time) for every scan and every bullet hit; all pairs must
+     * be equal, and each event's time must be the recording's turn for
+     * that event plus one (the recording keeps the 0-based turn label,
+     * the event time is the original's 1-based turn number).
+     */
+    private static void testEventTimeEqualsHandlerClock() throws Exception {
+        UUID battleId = UUID.fromString("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
+        BattleConfig config = BattleConfig.builder().seed(5).rounds(1).build();
+        ClockCheckRobot clock = new ClockCheckRobot();
+        String recording = runSpecsToString(battleId, config,
+                RobotSpec.fromInstance("Clock", clock),
+                RobotSpec.fromInstance("Aimer", new AimerRobot()));
+        List<long[]> scans = clock.scanPairs();
+        List<long[]> hits = clock.hitPairs();
+        check("event timing: scans recorded", !scans.isEmpty());
+        boolean scansEqual = true;
+        for (long[] pair : scans) {
+            if (pair[0] != pair[1]) {
+                scansEqual = false;
+            }
+        }
+        check("event timing: every scan's event time == handler clock", scansEqual);
+        check("event timing: bullet hits recorded", !hits.isEmpty());
+        boolean hitsEqual = true;
+        for (long[] pair : hits) {
+            if (pair[0] != pair[1]) {
+                hitsEqual = false;
+            }
+        }
+        check("event timing: every hit's event time == handler clock", hitsEqual);
+        // Cross-check against the recording: a hit generated in
+        // recording turn T carries event time T + 1, same for scans.
+        List<Long> recordedHits = bulletHitTurns(recording, "Clock");
+        List<Long> hitTimes = new ArrayList<>();
+        for (long[] pair : hits) {
+            hitTimes.add(pair[1]);
+        }
+        List<Long> recordedHitsPlusOne = new ArrayList<>();
+        for (long t : recordedHits) {
+            recordedHitsPlusOne.add(t + 1);
+        }
+        check("event timing: hit event times == recorded bullet_hit turns + 1",
+                hitTimes.equals(recordedHitsPlusOne));
+        List<Long> recordedScans = scanTurns(recording, "Clock");
+        List<Long> scanTimes = new ArrayList<>();
+        for (long[] pair : scans) {
+            scanTimes.add(pair[1]);
+        }
+        List<Long> recordedScansPlusOne = new ArrayList<>();
+        for (long t : recordedScans) {
+            recordedScansPlusOne.add(t + 1);
+        }
+        check("event timing: scan event times == recorded scan turns + 1",
+                scanTimes.equals(recordedScansPlusOne));
+    }
+
     // --- helpers ------------------------------------------------------
 
     private static String runToString(UUID battleId, BattleConfig config, String nameA, String nameB) throws Exception {
@@ -1207,6 +1403,27 @@ public final class EngineSelfTest {
             int lineEnd = recording.indexOf('\n', i);
             String line = lineEnd < 0 ? recording.substring(i) : recording.substring(i, lineEnd);
             if (line.contains("\"scanner\":\"" + scanner + "\"")) {
+                int t = line.indexOf("\"turn\":") + 7;
+                int e = t;
+                while (e < line.length() && Character.isDigit(line.charAt(e))) {
+                    e++;
+                }
+                turns.add(Long.parseLong(line.substring(t, e)));
+            }
+            i = recording.indexOf(marker, i + 1);
+        }
+        return turns;
+    }
+
+    /** Turns on which the named victim was hit by a bullet, in order. */
+    private static List<Long> bulletHitTurns(String recording, String victim) {
+        List<Long> turns = new ArrayList<>();
+        String marker = "\"type\":\"bullet_hit\"";
+        int i = recording.indexOf(marker);
+        while (i >= 0) {
+            int lineEnd = recording.indexOf('\n', i);
+            String line = lineEnd < 0 ? recording.substring(i) : recording.substring(i, lineEnd);
+            if (line.contains("\"victim\":\"" + victim + "\"")) {
                 int t = line.indexOf("\"turn\":") + 7;
                 int e = t;
                 while (e < line.length() && Character.isDigit(line.charAt(e))) {
@@ -1324,6 +1541,26 @@ public final class EngineSelfTest {
     }
 
     /** The named robot's state on the turn line for the given turn (round 1). */
+    /** Highest turn number in the recording's turn lines (round 1). */
+    private static long maxTurn(String recording) {
+        long max = -1;
+        int i = recording.indexOf("\"type\":\"turn\"");
+        while (i >= 0) {
+            int lineEnd = recording.indexOf('\n', i);
+            String line = lineEnd < 0 ? recording.substring(i) : recording.substring(i, lineEnd);
+            if (line.contains("\"round\":1")) {
+                int t = line.indexOf("\"turn\":") + 7;
+                int e = t;
+                while (e < line.length() && Character.isDigit(line.charAt(e))) {
+                    e++;
+                }
+                max = Math.max(max, Long.parseLong(line.substring(t, e)));
+            }
+            i = recording.indexOf("\"type\":\"turn\"", i + 1);
+        }
+        return max;
+    }
+
     private static TurnState turnState(String recording, String name, long turn) {
         String needle = "\"turn\":" + turn + ",";
         int from = 0;
