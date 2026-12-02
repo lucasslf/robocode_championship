@@ -8,6 +8,11 @@ the stored results.
 
 Slice 5 (private ladders) filters on visibility/owner/participants and
 snapshots the chosen robot versions in `entries`.
+
+Slice 7 (tournaments) reuses this projection: a tournament is a
+championship row with kind='tournament' and format='round_robin'
+(extensible; playoff bracket later). The winner is declared from the
+final standings when the last pairing battle finishes.
 """
 
 import logging
@@ -20,6 +25,10 @@ logger = logging.getLogger(__name__)
 
 VISIBILITY_PUBLIC = 'public'
 VISIBILITY_PRIVATE = 'private'
+
+KIND_CHAMPIONSHIP = 'championship'
+KIND_TOURNAMENT = 'tournament'
+FORMAT_ROUND_ROBIN = 'round_robin'
 
 
 def _utcnow():
@@ -64,6 +73,14 @@ class ChampionshipProjection(db.Model):
     visibility = db.Column(
         db.String(16), nullable=False, default=VISIBILITY_PUBLIC
     )
+    # Slice 7: tournaments are championships with kind/format; the
+    # winner snapshot is written when the tournament finishes.
+    kind = db.Column(
+        db.String(16), nullable=False, default=KIND_CHAMPIONSHIP)
+    format = db.Column(db.String(32), nullable=True)
+    winner_entry_id = db.Column(db.String(36), nullable=True)
+    winner_robot_name = db.Column(db.String(255), nullable=True)
+    winner_version_label = db.Column(db.String(64), nullable=True)
     created_at = db.Column(db.DateTime, nullable=True)
     updated_at = db.Column(db.DateTime, nullable=False, default=_utcnow)
 
@@ -78,6 +95,13 @@ class ChampionshipProjection(db.Model):
             'battles_per_pairing': self.battles_per_pairing or 1,
             'owner_id': self.owner_id,
             'visibility': self.visibility,
+            'kind': self.kind or KIND_CHAMPIONSHIP,
+            'format': self.format,
+            'winner': ({
+                'entry_id': self.winner_entry_id,
+                'robot_name': self.winner_robot_name,
+                'version_label': self.winner_version_label,
+            } if self.winner_entry_id else None),
             'created_at': _iso(self.created_at),
             'updated_at': _iso(self.updated_at),
         }
@@ -155,7 +179,8 @@ def _get_or_create_championship(championship_id):
 def record_championship_event(event: ChampionshipEvent, owner_id=None,
                               visibility=None, entries=None,
                               participant_owner_ids=None,
-                              battles_per_pairing=None):
+                              battles_per_pairing=None, kind=None,
+                              format=None):
     """Upsert the championship projection from an event. Idempotent."""
     projection = _get_or_create_championship(event.championship_id)
     if event.championship_name:
@@ -192,6 +217,12 @@ def record_championship_event(event: ChampionshipEvent, owner_id=None,
     visibility = visibility or getattr(event, 'visibility', None)
     if visibility:
         projection.visibility = visibility
+    kind = kind or getattr(event, 'kind', None)
+    if kind:
+        projection.kind = kind
+    format = format or getattr(event, 'format', None)
+    if format:
+        projection.format = format
     if projection.created_at is None:
         projection.created_at = _naive_utc(event.created_at)
     projection.updated_at = _utcnow()
@@ -286,6 +317,18 @@ def _maybe_finish_championship(championship):
     complete = sum(1 for count in counts.values() if count >= per_pairing)
     if complete >= expected_pairings:
         championship.status = 'finished'
+        if (championship.kind or KIND_CHAMPIONSHIP) == KIND_TOURNAMENT:
+            _declare_winner(championship, finished)
+
+
+def _declare_winner(championship, finished_battles):
+    standings = compute_standings(championship.to_dict(), finished_battles)
+    if not standings:
+        return
+    winner = standings[0]
+    championship.winner_entry_id = winner['entry_id']
+    championship.winner_robot_name = winner['robot_name']
+    championship.winner_version_label = winner['version_label']
 
 
 def record_event(event):
@@ -302,15 +345,18 @@ def record_event(event):
 
 # --- queries -----------------------------------------------------------
 
-def list_championships(visibility=VISIBILITY_PUBLIC):
+def list_championships(visibility=VISIBILITY_PUBLIC, kind=None):
     query = ChampionshipProjection.query.filter(
         ChampionshipProjection.visibility == visibility,
         ChampionshipProjection.status != 'deleted',
-    ).order_by(ChampionshipProjection.updated_at.desc())
+    )
+    if kind:
+        query = query.filter(ChampionshipProjection.kind == kind)
+    query = query.order_by(ChampionshipProjection.updated_at.desc())
     return [projection.to_dict() for projection in query.all()]
 
 
-def list_championships_for_user(user_id):
+def list_championships_for_user(user_id, kind=None):
     """Championships the user created or participates in (their
     private ladders plus any public ones they entered), newest first."""
     query = ChampionshipProjection.query.filter(
@@ -318,6 +364,8 @@ def list_championships_for_user(user_id):
     ).order_by(ChampionshipProjection.updated_at.desc())
     mine = []
     for projection in query.all():
+        if kind and (projection.kind or KIND_CHAMPIONSHIP) != kind:
+            continue
         participants = projection.participant_owner_ids or []
         if projection.owner_id == str(user_id) or \
                 str(user_id) in participants:
@@ -439,11 +487,26 @@ def championship_results(championship_id):
             'battles_per_pairing': 1,
             'owner_id': None,
             'visibility': VISIBILITY_PUBLIC,
+            'kind': KIND_CHAMPIONSHIP,
+            'format': None,
+            'winner': None,
             'created_at': None,
             'updated_at': None,
+        }
+    standings = compute_standings(championship, battles)
+    # Tournaments finished before the winner snapshot existed (or via
+    # a replayed event stream) still declare a winner from standings.
+    if championship.get('kind') == KIND_TOURNAMENT and \
+            championship.get('status') == 'finished' and \
+            not championship.get('winner') and standings:
+        top = standings[0]
+        championship['winner'] = {
+            'entry_id': top['entry_id'],
+            'robot_name': top['robot_name'],
+            'version_label': top['version_label'],
         }
     return {
         'championship': championship,
         'battles': [battle.to_dict() for battle in battles],
-        'standings': compute_standings(championship, battles),
+        'standings': standings,
     }

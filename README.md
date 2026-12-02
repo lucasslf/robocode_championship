@@ -13,8 +13,10 @@ this system. Existing Java robot jars keep working unchanged.
 
 A Next.js web shell (`web/`) covers invite-only registration/login,
 robot management (upload, versions, settings), championship
-results/standings pages, and finite private ladders (pick robot
-versions, battles per pairing, participant-only results). It talks to
+results/standings pages, finite private ladders (pick robot
+versions, battles per pairing, participant-only results), public
+human/AI/mega ladders with access/main divisions, and run-once
+round-robin tournaments (public or private, winner declared). It talks to
 backend services server-side only. Accounts and auth exist in
 robot-service (JWT login, API keys); robot and championship write
 endpoints enforce auth, public results and standings are
@@ -25,7 +27,9 @@ What works today:
 - Robot catalog with jar upload, including a malicious-code static scan
   at submission time.
 - Championship setup with round-robin pairings, event-sourced on Kafka,
-  including finite private ladders with version-pinned entries.
+  including finite private ladders with version-pinned entries and
+  run-once tournaments (a championship with kind/format; round-robin
+  format in v1, playoff bracket later).
 - Battle results persisted in championship-service (SQLite read model)
   with APS standings and battle/championship result queries.
 - Battles run in-process on the new engine; every battle produces a
@@ -38,8 +42,8 @@ What works today:
   and residual differences remain. Competitive parity is a goal, not a
   claim yet. See `battle-engine/README.md` for the fidelity log.
 
-Not yet: public ladders/divisions, a recording visualizer, and runtime
-sandboxing (see "Security posture" below).
+Not yet: a recording visualizer and runtime sandboxing (see
+"Security posture" below).
 
 ## Architecture
 

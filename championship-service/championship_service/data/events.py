@@ -100,12 +100,18 @@ class ChampionshipEvent:
     battles_per_pairing: Optional[int] = field(default=None)
     visibility: Optional[str] = field(default=None)
     owner_id: Optional[str] = field(default=None)
+    # Additive (slice 7, tournaments): a tournament is a championship
+    # with kind='tournament' and an extensible format ('round_robin'
+    # in v1; playoff bracket later). Absent on older events, which
+    # decode as plain championships.
+    kind: Optional[str] = field(default=None)
+    format: Optional[str] = field(default=None)
 
     @classmethod
     def championship_created(cls, championship_id: UUID, championship_name: str,
                              robots: list, entries=None,
                              battles_per_pairing=None, visibility=None,
-                             owner_id=None):
+                             owner_id=None, kind=None, format=None):
 
         return cls(
             id=uuid4(),
@@ -118,11 +124,14 @@ class ChampionshipEvent:
             battles_per_pairing=battles_per_pairing,
             visibility=visibility,
             owner_id=str(owner_id) if owner_id else None,
+            kind=kind,
+            format=format,
         )
 
     @classmethod
     def championship_started(cls, championship_id: UUID, robots: list,
-                             entries=None, battles_per_pairing=None):
+                             entries=None, battles_per_pairing=None,
+                             kind=None, format=None):
 
         return cls(
             id=uuid4(),
@@ -133,6 +142,8 @@ class ChampionshipEvent:
             event='ChampionshipStarted',
             entries=entries,
             battles_per_pairing=battles_per_pairing,
+            kind=kind,
+            format=format,
         )
 
     @classmethod
@@ -177,6 +188,8 @@ class ChampionshipEvent:
             battles_per_pairing=message.get('battles_per_pairing'),
             visibility=message.get('visibility'),
             owner_id=message.get('owner_id'),
+            kind=message.get('kind'),
+            format=message.get('format'),
         )
 
 

@@ -9,7 +9,9 @@ export default async function LaddersPage() {
   let error: string | null = null;
   try {
     ladders = (await listMyChampionships(token)).filter(
-      (championship) => championship.visibility === "private",
+      (championship) =>
+        championship.visibility === "private" &&
+        championship.kind !== "tournament",
     );
   } catch (e) {
     error =

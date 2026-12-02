@@ -7,7 +7,9 @@
 #   2. multi-robot — a 3-robot championship must run all 3 round-robin
 #      battles (one per pair) and finish each of them;
 #   3. private ladder — finite, participant-only: guests get 404,
-#      the creator sees results, and its battle runs to finished.
+#      the creator sees results, and its battle runs to finished;
+#   4. tournament — public round-robin: guests see it, it runs once
+#      and declares a winner.
 set -euo pipefail
 
 CURL="curl -fsS --max-time 10"
@@ -130,6 +132,33 @@ for _ in $(seq 1 300); do
   sleep 2
 done
 [ "$FINISHED" = "finished" ] || { echo "private ladder battle never finished"; exit 1; }
+
+echo "== tournament: create public, run, winner =="
+TOURNAMENT_ID=$($CURL "${AUTH[@]}" -X POST -H 'Content-Type: application/json' \
+  -d "{\"name\":\"smoke-cup\",\"kind\":\"tournament\",\"format\":\"round_robin\",\"visibility\":\"public\",\"battles_per_pairing\":1,\"entries\":[{\"robot_id\":\"$ROBOT_A_ID\"},{\"robot_id\":\"$ROBOT_B_ID\"}]}" \
+  "$CHAMP_URL/championship/" | json_field "['id']")
+echo "tournament: $TOURNAMENT_ID"
+# Public: guests can see it and it is in the tournament list.
+$CURL "$CHAMP_URL/championship/$TOURNAMENT_ID/results" >/dev/null
+$CURL "$CHAMP_URL/championship/?kind=tournament" | grep -q "$TOURNAMENT_ID" || { echo "tournament missing from public tournament list"; exit 1; }
+STATUS=""
+for _ in $(seq 1 60); do
+  STATUS=$($CURL "$CHAMP_URL/championship/$TOURNAMENT_ID" | json_field "['status']")
+  echo "status: $STATUS"
+  [ "$STATUS" = "ready" ] && break
+  [ "$STATUS" = "invalid" ] && { echo "tournament was invalidated"; exit 1; }
+  sleep 2
+done
+[ "$STATUS" = "ready" ] || { echo "tournament never became ready (last status: $STATUS)"; exit 1; }
+$CURL "${AUTH[@]}" -X POST "$CHAMP_URL/championship/$TOURNAMENT_ID/start" >/dev/null
+WINNER=""
+for _ in $(seq 1 300); do
+  WINNER=$($CURL "$CHAMP_URL/championship/$TOURNAMENT_ID/results" | python3 -c "import sys,json; d=json.load(sys.stdin); print((d['championship'].get('winner') or {}).get('robot_name') or '')" 2>/dev/null || true)
+  [ -n "$WINNER" ] && break
+  sleep 2
+done
+[ -n "$WINNER" ] || { echo "tournament never declared a winner"; exit 1; }
+echo "tournament winner: $WINNER"
 echo "== public ladders: schedule and standings =="
 SCHEDULED=$($CURL "${AUTH[@]}" -X POST -H 'Content-Type: application/json' \
   -d '{"limit":1}' "$CHAMP_URL/public-ladders/schedule" | json_field "['scheduled']")

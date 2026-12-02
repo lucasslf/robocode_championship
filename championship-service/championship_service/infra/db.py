@@ -62,6 +62,12 @@ _NEW_COLUMNS = {
         'entries': 'JSON',
         'participant_owner_ids': 'JSON',
         'battles_per_pairing': 'INTEGER NOT NULL DEFAULT 1',
+        # Slice 7: tournaments on the championship projection.
+        'kind': "VARCHAR(16) NOT NULL DEFAULT 'championship'",
+        'format': 'VARCHAR(32)',
+        'winner_entry_id': 'VARCHAR(36)',
+        'winner_robot_name': 'VARCHAR(255)',
+        'winner_version_label': 'VARCHAR(64)',
     },
     # Slice 6: public-ladder tags on battle results.
     'battle_result': {

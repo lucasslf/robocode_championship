@@ -63,16 +63,31 @@ def _visible(championship, claims=None):
 
 @bp.route('/', methods=['GET'])
 def list_championships():
-    """Public championships, newest activity first (guest-readable)."""
-    return jsonify(results.list_championships())
+    """Public championships, newest activity first (guest-readable).
+    ?kind=tournament lists public tournaments (slice 7)."""
+    return jsonify(results.list_championships(
+        kind=_kind_filter()))
 
 
 @bp.route('/mine', methods=['GET'])
 @require_auth
 def my_championships():
     """Championships the caller created or participates in — their
-    private ladders list."""
-    return jsonify(results.list_championships_for_user(g.current_user_id))
+    private ladders list. ?kind=tournament for their tournaments."""
+    return jsonify(results.list_championships_for_user(
+        g.current_user_id, kind=_kind_filter()))
+
+
+def _kind_filter():
+    kind = request.args.get('kind')
+    if kind not in (None, results.KIND_CHAMPIONSHIP,
+                    results.KIND_TOURNAMENT):
+        raise HTTPException(
+            description='kind must be championship or tournament',
+            response=Response(status=400,
+                              response='kind must be championship or '
+                                       'tournament'))
+    return kind
 
 
 @bp.route('/', methods=['POST'])
@@ -82,8 +97,12 @@ def root():
     try:
         _validate_new_data(data)
         visibility = data.get('visibility', results.VISIBILITY_PUBLIC)
+        kind = data.get('kind', results.KIND_CHAMPIONSHIP)
+        format = data.get('format')
+        if kind == results.KIND_TOURNAMENT and format is None:
+            format = results.FORMAT_ROUND_ROBIN
         battles_per_pairing = _battles_per_pairing(data)
-        entries = _resolve_entries(data, visibility)
+        entries = _resolve_entries(data, visibility, kind)
         if entries is not None:
             robots = sorted({UUID(entry['robot_id']) for entry in entries},
                             key=str)
@@ -98,6 +117,8 @@ def root():
             battles_per_pairing=battles_per_pairing,
             visibility=visibility,
             owner_id=g.current_user_id,
+            kind=kind,
+            format=format,
         )
         _repo().save(c)
         # Project immediately so list/detail work before the listener
@@ -108,6 +129,8 @@ def root():
             visibility=visibility,
             entries=entries,
             battles_per_pairing=battles_per_pairing,
+            kind=kind,
+            format=format,
         )
         return json_response(c.current_state)
     except HTTPException:
@@ -134,7 +157,7 @@ def _battles_per_pairing(data):
     return value
 
 
-def _requested_entries(data):
+def _requested_entries(data, kind=results.KIND_CHAMPIONSHIP):
     """Normalize entries/robots input to [{robot_id, version_id}]."""
     if data.get('entries') is not None:
         requested = []
@@ -147,23 +170,24 @@ def _requested_entries(data):
                                if item.get('version_id') else None),
             })
         return requested
-    if data.get('visibility') == results.VISIBILITY_PRIVATE:
-        # Private ladders always snapshot versions, even when the
-        # caller only named robots.
+    if data.get('visibility') == results.VISIBILITY_PRIVATE or \
+            kind == results.KIND_TOURNAMENT:
+        # Private ladders and tournaments always snapshot versions,
+        # even when the caller only named robots.
         return [{'robot_id': str(UUID(str(robot_id))), 'version_id': None}
                 for robot_id in data['robots']]
     return None  # legacy public flow: no robot-service round trip
 
 
-def _resolve_entries(data, visibility):
+def _resolve_entries(data, visibility, kind=results.KIND_CHAMPIONSHIP):
     """Validate entries against robot-service and snapshot versions.
 
     Own robots: any version. Other people's robots in a private
-    ladder: only when the owner allows it (private_ladder_allowed,
-    opt-out default). Unspecified version resolves to the robot's
-    active version at creation time.
+    ladder or a tournament (public or private): only when the owner
+    allows it (private_ladder_allowed, opt-out default). Unspecified
+    version resolves to the robot's active version at creation time.
     """
-    requested = _requested_entries(data)
+    requested = _requested_entries(data, kind)
     if requested is None:
         return None
     if len(requested) < 2:
@@ -182,12 +206,13 @@ def _resolve_entries(data, visibility):
         if robot is None:
             raise Exception(f"robot {item['robot_id']} not found.")
         owner_id = robot.get('owner_id')
-        if visibility == results.VISIBILITY_PRIVATE and \
+        if (visibility == results.VISIBILITY_PRIVATE or
+                kind == results.KIND_TOURNAMENT) and \
                 owner_id != str(g.current_user_id) and \
                 not robot.get('private_ladder_allowed', True):
             raise _Forbidden(
                 f"robot {robot.get('name') or item['robot_id']} does not "
-                'allow private ladder participation.')
+                'allow private ladder/tournament participation.')
         version = _resolve_version(robot, item['version_id'])
         entry_id = str(version['id'])
         if entry_id in seen:
@@ -277,6 +302,8 @@ def championship_by_id(championship_id):
     state = championship.current_state
     fallback = {
         'visibility': state.visibility,
+        'kind': state.kind,
+        'format': state.format,
         'owner_id': state.owner_id,
         'participant_owner_ids': sorted({
             entry['owner_id'] for entry in state.entries or []
@@ -360,6 +387,18 @@ def _validate_new_data(data):
     if visibility not in (results.VISIBILITY_PUBLIC,
                           results.VISIBILITY_PRIVATE):
         errors.append('visibility must be public or private.')
+    kind = data.get('kind', results.KIND_CHAMPIONSHIP)
+    if kind not in (results.KIND_CHAMPIONSHIP, results.KIND_TOURNAMENT):
+        errors.append('kind must be championship or tournament.')
+    format = data.get('format')
+    if kind == results.KIND_TOURNAMENT:
+        # Extensible format field; round-robin is the only v1 format
+        # (playoff bracket next).
+        if format not in (None, results.FORMAT_ROUND_ROBIN):
+            errors.append(
+                f'format must be {results.FORMAT_ROUND_ROBIN} for now.')
+    elif format is not None:
+        errors.append('format only applies to tournaments.')
 
     if errors:
         raise Exception(''.join(errors))
