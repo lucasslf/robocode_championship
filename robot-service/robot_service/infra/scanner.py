@@ -298,7 +298,10 @@ def scan_jar_bytes(data):
                 findings.append(f"entry {name!r} is an absolute or parent path")
             if name.lower().endswith('.jar'):
                 findings.append(f'nested jar entry {name!r}')
-            if name.startswith('java/') or name.startswith('lucasslf/'):
+            if name.startswith((
+                'java/', 'javax/', 'jdk/', 'sun/', 'com/sun/',
+                'robocode/', 'lucasslf/battle_engine/',
+            )):
                 findings.append(f"entry {name!r} shadows a JDK or engine class")
         if findings:
             return findings
