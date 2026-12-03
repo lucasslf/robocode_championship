@@ -12,6 +12,8 @@ import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -41,8 +43,9 @@ public class RecordingController {
     @Autowired
     MongoTemplate mongoTemplate;
 
-    @GetMapping("/battles/{battleId}/recording")
-    public JsonNode recording(
+    @GetMapping(value = "/battles/{battleId}/recording",
+            produces = MediaType.APPLICATION_JSON_VALUE)
+    public ResponseEntity<String> recording(
             @PathVariable UUID battleId,
             @RequestParam(defaultValue = "1") int round,
             @RequestParam(defaultValue = "2") int stride) {
@@ -81,7 +84,10 @@ public class RecordingController {
             throw new ResponseStatusException(
                     HttpStatus.NOT_FOUND, "recording not found");
         }
-        return replay;
+        // Return the Jackson 2 tree as raw JSON: Boot 4's web layer
+        // serializes with Jackson 3, which does not understand
+        // Jackson 2 JsonNode internals.
+        return ResponseEntity.ok(replay.toString());
     }
 
     /**
