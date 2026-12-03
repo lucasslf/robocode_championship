@@ -1,0 +1,46 @@
+package lucasslf.battle_service.api;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import org.junit.jupiter.api.Test;
+
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+
+class RecordingControllerTest {
+
+    private static String turn(int round, int turn) {
+        return "{\"type\":\"turn\",\"battleId\":\"b1\",\"round\":" + round
+                + ",\"turn\":" + turn
+                + ",\"robots\":[],\"bullets\":[]}";
+    }
+
+    @Test
+    void buildsRoundReplayWithStrideAndLastFrame() {
+        List<String> events = List.of(
+                "{\"type\":\"battle_started\",\"battleId\":\"b1\","
+                        + "\"config\":{\"battlefieldWidth\":800,"
+                        + "\"battlefieldHeight\":600,\"rounds\":35},"
+                        + "\"participants\":[\"A\",\"B\"]}",
+                "{\"type\":\"round_started\",\"battleId\":\"b1\",\"round\":1}",
+                turn(1, 0), turn(1, 1), turn(1, 2), turn(1, 3), turn(1, 4),
+                "{\"type\":\"round_started\",\"battleId\":\"b1\",\"round\":2}",
+                turn(2, 0));
+        JsonNode replay = RecordingController.buildReplay("b1", events, 1, 2);
+        assertEquals("b1", replay.path("battle_id").asText());
+        assertEquals(800, replay.path("config")
+                .path("battlefieldWidth").asInt());
+        assertEquals(2, replay.path("rounds").asInt());
+        assertEquals(3, replay.path("frames").size());
+        assertEquals(0, replay.path("frames").get(0).path("turn").asInt());
+        assertEquals(2, replay.path("frames").get(1).path("turn").asInt());
+        assertEquals(4, replay.path("frames").get(2).path("turn").asInt());
+    }
+
+    @Test
+    void missingRecordingIsNull() {
+        assertNull(RecordingController.buildReplay(
+                "b1", List.of(turn(1, 0)), 1, 2));
+    }
+}

@@ -159,6 +159,10 @@ for _ in $(seq 1 300); do
 done
 [ -n "$WINNER" ] || { echo "tournament never declared a winner"; exit 1; }
 echo "tournament winner: $WINNER"
+echo "== visualizer: battle replay page =="
+BATTLE_ID=$($CURL "$CHAMP_URL/championship/$TOURNAMENT_ID/results" | json_field "['battles'][0]['battle_id']")
+$CURL "http://localhost:3000/battles/$BATTLE_ID" | grep -q "Round 1" || { echo "visualizer page did not render replay"; exit 1; }
+echo "visualizer passed (battle $BATTLE_ID)"
 echo "== public ladders: schedule and standings =="
 SCHEDULED=$($CURL "${AUTH[@]}" -X POST -H 'Content-Type: application/json' \
   -d '{"limit":1}' "$CHAMP_URL/public-ladders/schedule" | json_field "['scheduled']")

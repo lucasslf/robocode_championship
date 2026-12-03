@@ -1,3 +1,5 @@
+import Link from "next/link";
+
 import type { ChampionshipResults } from "@/lib/api";
 
 /** Standings + battles tables shared by championship and private
@@ -109,6 +111,7 @@ export function ChampionshipResultsView({
                 <th>Robot</th>
                 <th>Score</th>
                 <th>Status</th>
+                <th>Replay</th>
               </tr>
             </thead>
             <tbody>
@@ -119,6 +122,13 @@ export function ChampionshipResultsView({
                   <td>{nameFor(battle.robot_2, battle.robot_2_name)}</td>
                   <td>{battle.score_2 ?? "—"}</td>
                   <td>{battle.status}</td>
+                  <td>
+                    {battle.status === "finished" ? (
+                      <Link href={`/battles/${battle.battle_id}`}>Watch</Link>
+                    ) : (
+                      "—"
+                    )}
+                  </td>
                 </tr>
               ))}
             </tbody>
