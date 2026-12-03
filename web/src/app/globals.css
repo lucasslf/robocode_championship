@@ -229,3 +229,10 @@ td {
   border-left: 0.25rem solid var(--accent);
   padding-left: 0.8rem;
 }
+
+.battle-canvas {
+  width: 100%;
+  height: auto;
+  border-radius: 0.5rem;
+  background: #17202a;
+}

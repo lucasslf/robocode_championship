@@ -56,6 +56,13 @@ function robotServiceUrl(): string {
   );
 }
 
+function battleServiceUrl(): string {
+  return (process.env.BATTLE_SERVICE_URL ?? "http://localhost:8082").replace(
+    /\/$/,
+    "",
+  );
+}
+
 function championshipServiceUrl(): string {
   return (
     process.env.CHAMPIONSHIP_SERVICE_URL ?? "http://localhost:8081"
@@ -67,7 +74,7 @@ type RequestOptions = {
   token?: string;
   json?: unknown;
   formData?: FormData;
-  service?: "robot" | "championship";
+  service?: "robot" | "championship" | "battle";
 };
 
 async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
@@ -101,7 +108,9 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
   const baseUrl =
     options.service === "championship"
       ? championshipServiceUrl()
-      : robotServiceUrl();
+      : options.service === "battle"
+        ? battleServiceUrl()
+        : robotServiceUrl();
   try {
     response = await fetch(`${baseUrl}${path}`, {
       method: options.method ?? "GET",
@@ -113,7 +122,9 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
     throw new ApiError(
       options.service === "championship"
         ? "Championship service is unavailable. Try again shortly."
-        : "Robot service is unavailable. Try again shortly.",
+        : options.service === "battle"
+          ? "Battle service is unavailable. Try again shortly."
+          : "Robot service is unavailable. Try again shortly.",
       503,
     );
   }
@@ -497,5 +508,68 @@ export function deleteChampionship(token: string, championshipId: string) {
   return request<void>(
     `/championship/${encodeURIComponent(championshipId)}`,
     { method: "DELETE", service: "championship", token },
+  );
+}
+
+// --- Battle visualizer (slice 10) ------------------------------------
+
+export type ReplayRobot = {
+  name: string;
+  alive: boolean;
+  x: number;
+  y: number;
+  heading: number;
+  gunHeading: number;
+  radarHeading: number;
+  velocity: number;
+  energy: number;
+  gunHeat: number;
+  score: number;
+};
+
+export type ReplayBullet = {
+  owner: string;
+  x: number;
+  y: number;
+  heading: number;
+  power: number;
+};
+
+export type ReplayFrame = {
+  round: number;
+  turn: number;
+  robots: ReplayRobot[];
+  bullets: ReplayBullet[];
+};
+
+export type BattleReplay = {
+  battle_id: string;
+  config: {
+    battlefieldWidth: number;
+    battlefieldHeight: number;
+    rounds: number;
+    robotSize?: number;
+  };
+  participants: string[];
+  round: number;
+  rounds: number;
+  stride: number;
+  frames: ReplayFrame[];
+};
+
+export function getBattleResult(
+  battleId: string,
+  token?: string | null,
+) {
+  return request<BattleResult>(
+    `/championship/battles/${encodeURIComponent(battleId)}`,
+    { service: "championship", token: token ?? undefined },
+  );
+}
+
+export function getBattleReplay(battleId: string, round: number) {
+  return request<BattleReplay>(
+    `/battles/${encodeURIComponent(battleId)}/recording?round=${round}&stride=2`,
+    { service: "battle" },
   );
 }

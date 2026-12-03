@@ -1,3 +1,7 @@
+server:
+  # Visualizer recording API (slice 10); internal only.
+  port: ${BATTLE_SERVICE_PORT:8082}
+
 logging:
   level:
     org.springframework.web: ERROR

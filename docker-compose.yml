@@ -118,11 +118,13 @@ services:
             # Server-side only: the browser never calls backend services.
             - ROBOT_SERVICE_URL=http://robot-service:8080
             - CHAMPIONSHIP_SERVICE_URL=http://championship-service:8081
+            - BATTLE_SERVICE_URL=http://battle-service:8082
         ports:
             - "3000:3000"
         depends_on:
             - robot-service
             - championship-service
+            - battle-service
 
 
     battle-service:
