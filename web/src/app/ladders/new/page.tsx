@@ -2,6 +2,7 @@ import Link from "next/link";
 
 import { createPrivateLadderAction } from "@/app/actions";
 import { EntryPicker } from "@/components/EntryPicker";
+import { HelpTip } from "@/components/HelpTip";
 import { requireUser } from "@/lib/session";
 
 export default async function NewLadderPage({
@@ -30,7 +31,7 @@ export default async function NewLadderPage({
           <input name="name" type="text" required maxLength={255} />
         </label>
         <label>
-          Battles per pairing (1–10)
+          Battles per pairing (1–10)<HelpTip label="Battles per pairing" text="How many battles each pair of selected robot versions fights. More battles means steadier standings and a longer run." />
           <input
             name="battles_per_pairing"
             type="number"
