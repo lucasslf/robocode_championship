@@ -2,7 +2,7 @@ import logging
 
 from flask import Blueprint, g, jsonify, request
 
-from robot_service.infra.scanner import scan_robot_jar
+from robot_service.infra.scanner import RejectedJarError, scan_robot_jar
 from robot_service.service import auth as auth_service
 from robot_service.service.robot import (
     RobotError,
@@ -48,7 +48,7 @@ def create_robot():
         # Security gate: scan the jar before anything is saved or
         # announced. A rejection raises here, so no row is created
         # and no RobotCreated event is emitted.
-        scan_robot_jar(request.files['file'])
+        _scan_robot_jar(request.files['file'])
         robot = add_robot(
             g.current_user, request.form, request.files['file'])
     except RobotError:
@@ -92,7 +92,7 @@ def create_version(robot_id):
     try:
         if not request.files or 'file' not in request.files:
             raise RobotError('Robot jar file is required')
-        scan_robot_jar(request.files['file'])
+        _scan_robot_jar(request.files['file'])
         activate = parse_bool(
             request.form.get('activate', 'true'), 'activate')
         version = add_version(
@@ -126,3 +126,17 @@ def json_response(data):
         serializer.dumps(data) + "\n",
         mimetype=current_app.json.mimetype,
     )
+
+
+def _scan_robot_jar(file):
+    try:
+        scan_robot_jar(file)
+    except RejectedJarError as e:
+        logger.warning(
+            'rejected robot jar upload by user %s (%s): %s',
+            getattr(g.current_user, 'id', None), file.filename, e)
+        if getattr(g.current_user, 'role', None) == 'admin':
+            raise RobotError(str(e), status=400)
+        raise RobotError(
+            "We couldn't accept this robot jar. "
+            'Please contact support for help.', status=400)

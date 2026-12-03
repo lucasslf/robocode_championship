@@ -181,6 +181,29 @@ class TestStructuralLimits:
         findings = scan_jar_bytes(data)
         assert any('shadows a JDK or engine class' in f for f in findings), findings
 
+    def test_lucasslf_robot_package_is_not_shadowing(self):
+        cls, props = _benign_class_and_props()
+        data = _build_jar([
+            ('fixtures/BenignUtilRobot.class', cls),
+            ('fixtures/BenignUtilRobot.properties', props),
+            ('lucasslf/Wiggins.class', cls),
+            ('lucasslf/Wiggins.properties', props),
+        ])
+        findings = scan_jar_bytes(data)
+        assert not any('shadows a JDK or engine class' in f
+                       for f in findings), findings
+
+    def test_engine_package_shadowing_rejected(self):
+        cls, props = _benign_class_and_props()
+        data = _build_jar([
+            ('fixtures/BenignUtilRobot.class', cls),
+            ('fixtures/BenignUtilRobot.properties', props),
+            ('lucasslf/battle_engine/Evil.class', cls),
+        ])
+        findings = scan_jar_bytes(data)
+        assert any('shadows a JDK or engine class' in f
+                   for f in findings), findings
+
     def test_broken_class_file(self):
         _cls, props = _benign_class_and_props()
         data = _build_jar([

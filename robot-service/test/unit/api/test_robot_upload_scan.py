@@ -56,7 +56,10 @@ class TestUploadScanAtTheRoute:
         )
 
         assert resp.status_code == 400
-        assert b'java/net/Socket' in resp.data
+        assert b'java/net/Socket' not in resp.data
+        assert resp.get_json()['error'] == (
+            "We couldn't accept this robot jar. "
+            'Please contact support for help.')
         mocked_repo.save.assert_not_called()
 
     @patch('robot_service.service.robot.Repository', autospec=Repository)
@@ -76,3 +79,25 @@ class TestUploadScanAtTheRoute:
         saved = tmp_path / resp.get_json()['file_name']
         assert saved.exists()
         assert saved.read_bytes() == jar
+
+
+    @patch('robot_service.service.robot.Repository', autospec=Repository)
+    def test_admin_sees_scanner_details(self, mocked_repo, client):
+        test_client, _tmp_path, _headers = client
+        app = test_client.application
+        with app.app_context():
+            admin = User(username='admin1', role='admin',
+                         password_hash=generate_password_hash('password-123'))
+            db.session.add(admin)
+            db.session.commit()
+            token = issue_token({'sub': str(admin.id)}, SECRET, 3600)
+        jar = (FIXTURES / 'NetworkRobot.jar').read_bytes()
+        resp = test_client.post(
+            '/robots/',
+            data=_upload_data('EvilNet', jar, 'evil.jar'),
+            content_type='multipart/form-data',
+            headers={'Authorization': 'Bearer ' + token},
+        )
+        assert resp.status_code == 400
+        assert b'java/net/Socket' in resp.data
+        mocked_repo.save.assert_not_called()
