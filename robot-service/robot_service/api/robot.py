@@ -1,7 +1,10 @@
 import logging
+from uuid import UUID
 
 from flask import Blueprint, g, jsonify, request
 
+from robot_service.domain.account import User
+from robot_service.infra.db import db
 from robot_service.infra.scanner import RejectedJarError, scan_robot_jar
 from robot_service.service import auth as auth_service
 from robot_service.service.robot import (
@@ -50,7 +53,7 @@ def create_robot():
         # and no RobotCreated event is emitted.
         _scan_robot_jar(request.files['file'])
         robot = add_robot(
-            g.current_user, request.form, request.files['file'])
+            _robot_owner(), request.form, request.files['file'])
     except RobotError:
         raise
     except Exception as e:
@@ -126,6 +129,28 @@ def json_response(data):
         serializer.dumps(data) + "\n",
         mimetype=current_app.json.mimetype,
     )
+
+
+def _robot_owner():
+    owner_id = request.form.get('owner_id')
+    if not owner_id:
+        return g.current_user
+    legacy_import = parse_bool(
+        request.form.get('legacy_import', 'false'), 'legacy_import')
+    if not legacy_import or getattr(g.current_user, 'role', None) != 'admin':
+        raise RobotError(
+            "We couldn't accept this robot jar. "
+            'Please contact support for help.', status=400)
+    try:
+        owner = db.session.get(User, UUID(str(owner_id)))
+    except (ValueError, AttributeError):
+        owner = None
+    if owner is None or not owner.is_active:
+        raise RobotError('owner_id does not name an active user', status=400)
+    logger.warning(
+        'admin legacy import assigning robot to user %s (%s)',
+        owner.id, owner.username)
+    return owner
 
 
 def _scan_robot_jar(file):

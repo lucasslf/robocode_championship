@@ -136,3 +136,42 @@ class TestUploadScanAtTheRoute:
             headers={'Authorization': 'Bearer ' + token})
         assert resp.status_code == 201, resp.data
         mocked_repo.save.assert_called_once()
+
+
+    @patch('robot_service.service.robot.Repository', autospec=Repository)
+    def test_admin_legacy_import_can_assign_owner(
+            self, mocked_repo, client):
+        test_client, _tmp_path, _headers = client
+        app = test_client.application
+        with app.app_context():
+            admin = User(username='admin3', role='admin',
+                         password_hash=generate_password_hash('password-123'))
+            owner = User(username='legacy-owner',
+                         password_hash=generate_password_hash('password-123'))
+            db.session.add_all([admin, owner])
+            db.session.commit()
+            token = issue_token({'sub': str(admin.id)}, SECRET, 3600)
+            owner_id = str(owner.id)
+        jar = (FIXTURES / 'FileAccessRobot.jar').read_bytes()
+        data = _upload_data('Legacy', jar, 'legacy.jar')
+        data['legacy_import'] = 'true'
+        data['owner_id'] = owner_id
+        resp = test_client.post(
+            '/robots/', data=data,
+            content_type='multipart/form-data',
+            headers={'Authorization': 'Bearer ' + token})
+        assert resp.status_code == 201, resp.data
+        assert resp.get_json()['owner_id'] == owner_id
+        mocked_repo.save.assert_called_once()
+
+    @patch('robot_service.service.robot.Repository', autospec=Repository)
+    def test_player_cannot_assign_owner(self, mocked_repo, client):
+        test_client, _tmp_path, headers = client
+        jar = (FIXTURES / 'BenignUtilRobot.jar').read_bytes()
+        data = _upload_data('Benign', jar, 'benign.jar')
+        data['owner_id'] = '00000000-0000-0000-0000-000000000001'
+        resp = test_client.post(
+            '/robots/', data=data,
+            content_type='multipart/form-data', headers=headers)
+        assert resp.status_code == 400
+        mocked_repo.save.assert_not_called()
