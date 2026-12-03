@@ -129,8 +129,23 @@ def json_response(data):
 
 
 def _scan_robot_jar(file):
+    legacy_import = False
+    if 'legacy_import' in request.form:
+        legacy_import = parse_bool(
+            request.form.get('legacy_import'), 'legacy_import')
+    if legacy_import and getattr(g.current_user, 'role', None) != 'admin':
+        logger.warning(
+            'non-admin user %s attempted legacy import of %s',
+            getattr(g.current_user, 'id', None), file.filename)
+        raise RobotError(
+            "We couldn't accept this robot jar. "
+            'Please contact support for help.', status=400)
+    if legacy_import:
+        logger.warning(
+            'admin legacy import by user %s (%s)',
+            getattr(g.current_user, 'id', None), file.filename)
     try:
-        scan_robot_jar(file)
+        scan_robot_jar(file, legacy_import=legacy_import)
     except RejectedJarError as e:
         logger.warning(
             'rejected robot jar upload by user %s (%s): %s',

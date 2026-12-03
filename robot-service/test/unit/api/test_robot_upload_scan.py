@@ -101,3 +101,38 @@ class TestUploadScanAtTheRoute:
         assert resp.status_code == 400
         assert b'java/net/Socket' in resp.data
         mocked_repo.save.assert_not_called()
+
+
+    @patch('robot_service.service.robot.Repository', autospec=Repository)
+    def test_player_cannot_use_legacy_import(self, mocked_repo, client):
+        test_client, _tmp_path, headers = client
+        jar = (FIXTURES / 'FileAccessRobot.jar').read_bytes()
+        data = _upload_data('Legacy', jar, 'legacy.jar')
+        data['legacy_import'] = 'true'
+        resp = test_client.post(
+            '/robots/', data=data,
+            content_type='multipart/form-data', headers=headers)
+        assert resp.status_code == 400
+        assert b'java/io/File' not in resp.data
+        mocked_repo.save.assert_not_called()
+
+    @patch('robot_service.service.robot.Repository', autospec=Repository)
+    def test_admin_legacy_import_allows_file_reference(
+            self, mocked_repo, client):
+        test_client, _tmp_path, _headers = client
+        app = test_client.application
+        with app.app_context():
+            admin = User(username='admin2', role='admin',
+                         password_hash=generate_password_hash('password-123'))
+            db.session.add(admin)
+            db.session.commit()
+            token = issue_token({'sub': str(admin.id)}, SECRET, 3600)
+        jar = (FIXTURES / 'FileAccessRobot.jar').read_bytes()
+        data = _upload_data('Legacy', jar, 'legacy.jar')
+        data['legacy_import'] = 'true'
+        resp = test_client.post(
+            '/robots/', data=data,
+            content_type='multipart/form-data',
+            headers={'Authorization': 'Bearer ' + token})
+        assert resp.status_code == 201, resp.data
+        mocked_repo.save.assert_called_once()

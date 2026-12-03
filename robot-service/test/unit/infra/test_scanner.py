@@ -142,6 +142,23 @@ class TestStructuralLimits:
         findings = scan_jar_bytes(data)
         assert any('exactly one .properties file' in f for f in findings), findings
 
+    def test_data_directory_properties_file_is_not_robot_properties(self):
+        cls, props = _benign_class_and_props()
+        data = _build_jar([
+            ('fixtures/BenignUtilRobot.class', cls),
+            ('fixtures/BenignUtilRobot.properties', props),
+            ('fixtures/BenignUtilRobot.data/DT.properties', b'foo=bar\n'),
+        ])
+        assert scan_jar_bytes(data) == []
+
+    def test_legacy_import_allows_file_reference_only(self):
+        data = _jar_bytes('FileAccessRobot.jar')
+        assert scan_jar_bytes(data) == ['references java/io/File']
+        assert scan_jar_bytes(data, legacy_import=True) == []
+        network = _jar_bytes('NetworkRobot.jar')
+        assert scan_jar_bytes(network, legacy_import=True) == [
+            'references java/net/Socket']
+
     def test_lying_properties(self):
         cls, _props = _benign_class_and_props()
         props = b'robot.classname=fixtures.NoSuchRobot\n'

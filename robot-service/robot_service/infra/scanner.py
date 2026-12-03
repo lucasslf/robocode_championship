@@ -270,7 +270,17 @@ def _parse_properties(data):
     return props
 
 
-def scan_jar_bytes(data):
+def _robot_properties_names(names):
+    # Robot data files live under <Robot>.data/ and may include
+    # .properties files; only the robot's own properties file counts.
+    return [
+        name for name in names
+        if name.endswith('.properties')
+        and not any(part.endswith('.data') for part in name.split('/')[:-1])
+    ]
+
+
+def scan_jar_bytes(data, legacy_import=False):
     """Scan jar bytes; return a list of rejection reasons (empty = pass).
 
     Never executes jar code. Only reads the bytes given.
@@ -314,7 +324,7 @@ def scan_jar_bytes(data):
                 f'{MAX_TOTAL_UNCOMPRESSED_BYTES} byte limit'
             ]
 
-        properties_names = [name for name in names if name.endswith('.properties')]
+        properties_names = _robot_properties_names(names)
         if len(properties_names) != 1:
             return [
                 'jar must contain exactly one .properties file, '
@@ -405,6 +415,11 @@ def scan_jar_bytes(data):
 
         for entry, info in sorted(parsed.items()):
             for cls in sorted(info.classes):
+                if legacy_import and cls == 'java/io/File':
+                    # Curated legacy bots use File for Robocode data
+                    # files (getDataFile returns one). Admin-only
+                    # exception; streams stay blocked.
+                    continue
                 if cls in _DENYLIST_CLASSES:
                     findings.append(f'references {cls}')
                 elif any(cls.startswith(prefix) for prefix in _DENYLIST_CLASS_PREFIXES):
@@ -419,7 +434,7 @@ def scan_jar_bytes(data):
         return findings
 
 
-def scan_robot_jar(file):
+def scan_robot_jar(file, legacy_import=False):
     """Scan an uploaded jar (a Werkzeug FileStorage); reject it on hits.
 
     Reads at most MAX_JAR_BYTES + 1 bytes, then rewinds the stream so
@@ -435,12 +450,16 @@ def scan_robot_jar(file):
         raise RejectedJarError(
             f'rejected: jar size exceeds the {MAX_JAR_BYTES} byte limit'
         )
-    findings = scan_jar_bytes(data)
+    findings = scan_jar_bytes(data, legacy_import=legacy_import)
     if findings:
         logger.warning(
             'rejected robot jar %s: %s', file.filename, '; '.join(findings)
         )
         raise RejectedJarError('rejected: ' + '; '.join(findings))
+    if legacy_import:
+        logger.warning(
+            'legacy import scan accepted %s with java/io/File exception',
+            file.filename)
 
 
 def extract_robot_metadata(file):
@@ -458,7 +477,7 @@ def extract_robot_metadata(file):
     except zipfile.BadZipFile:
         raise ValueError('not a valid jar file')
     with zf:
-        properties = [n for n in zf.namelist() if n.endswith('.properties')]
+        properties = _robot_properties_names(zf.namelist())
         if len(properties) != 1:
             raise ValueError(
                 'jar must contain exactly one .properties file')
