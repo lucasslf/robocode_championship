@@ -26,6 +26,11 @@ export default async function HomePage() {
           for a place in the main division. Human-built and AI-built robots
           have their own ladders, and every robot meets in the mega rumble.
         </p>
+        <p className="tip">
+          New here? Start with <Link href="/help">Help</Link> for the
+          difference between public ladders, private ladders, and
+          tournaments.
+        </p>
         {user ? (
           <Link className="button" href="/robots">
             Go to my robots

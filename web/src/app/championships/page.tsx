@@ -17,6 +17,10 @@ export default async function ChampionshipsPage() {
   return (
     <div className="stack">
       <h1>Championships</h1>
+      <p className="muted">
+        Public championship records and results. For continuous rankings,
+        see Standings; for run-once events with a winner, see Tournaments.
+      </p>
       {error ? (
         <section className="card">
           <p className="alert error">{error}</p>

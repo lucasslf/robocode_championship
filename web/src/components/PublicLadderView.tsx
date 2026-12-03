@@ -1,5 +1,7 @@
 import type { PublicLadder, PublicLadderStanding } from "@/lib/api";
 
+import { HelpTip } from "./HelpTip";
+
 function DivisionTable({
   title,
   rows,
@@ -19,9 +21,9 @@ function DivisionTable({
               <th>Rank</th>
               <th>Robot</th>
               <th>Owner</th>
-              <th>APS</th>
-              <th>Pairings</th>
-              <th>Battles</th>
+              <th>APS<HelpTip label="APS" text="Average percentage score across pairings. Higher is better." /></th>
+              <th>Pairings<HelpTip label="Pairings" text="Distinct opponents faced." /></th>
+              <th>Battles<HelpTip label="Battles" text="Individual battles fought." /></th>
             </tr>
           </thead>
           <tbody>
@@ -34,7 +36,7 @@ function DivisionTable({
                   {row.provisional ? (
                     <>
                       {" "}
-                      <span className="badge">provisional</span>
+                      <span className="badge" title="Not enough opponents faced yet for a settled ranking">provisional</span>
                     </>
                   ) : null}
                 </td>

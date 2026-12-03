@@ -23,13 +23,16 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
             Robocode Championship
           </Link>
           <nav>
-            <Link href="/">Standings</Link>
-            <Link href="/championships">Championships</Link>
-            <Link href="/tournaments">Tournaments</Link>
+            <Link href="/" title="Continuous public ladder standings">Standings</Link>
+            <Link href="/championships" title="Public championship records and results">Championships</Link>
+            <Link href="/tournaments" title="Run-once events with a declared winner">Tournaments</Link>
+            <Link href="/help" title="How ladders, tournaments, robots, and standings work">
+              Help
+            </Link>
             {user ? (
               <>
-                <Link href="/robots">My robots</Link>
-                <Link href="/ladders">My ladders</Link>
+                <Link href="/robots" title="Upload and manage your robot jars and versions">My robots</Link>
+                <Link href="/ladders" title="Private, finite comparisons only participants can see">My ladders</Link>
                 {user.role === "admin" ? (
                   <Link href="/admin">Admin</Link>
                 ) : null}
