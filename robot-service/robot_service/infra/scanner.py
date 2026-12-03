@@ -48,6 +48,17 @@ _ROBOT_BASE_CLASSES = frozenset({
 })
 
 # Exact class names whose mere reference is a rejection.
+# Legacy data-file classes waived only for admin legacy imports:
+# curated RoboRumble bots read/write their Robocode data directory
+# with these. Public uploads stay strict.
+_LEGACY_IMPORT_WAIVED_CLASSES = frozenset({
+    'java/io/File',
+    'java/io/FileInputStream',
+    'java/io/FileOutputStream',
+    'java/io/ObjectInputStream',
+    'java/io/ObjectOutputStream',
+})
+
 _DENYLIST_CLASSES = frozenset({
     'java/io/File',
     'java/io/FileInputStream',
@@ -415,10 +426,7 @@ def scan_jar_bytes(data, legacy_import=False):
 
         for entry, info in sorted(parsed.items()):
             for cls in sorted(info.classes):
-                if legacy_import and cls == 'java/io/File':
-                    # Curated legacy bots use File for Robocode data
-                    # files (getDataFile returns one). Admin-only
-                    # exception; streams stay blocked.
+                if legacy_import and cls in _LEGACY_IMPORT_WAIVED_CLASSES:
                     continue
                 if cls in _DENYLIST_CLASSES:
                     findings.append(f'references {cls}')
@@ -458,7 +466,7 @@ def scan_robot_jar(file, legacy_import=False):
         raise RejectedJarError('rejected: ' + '; '.join(findings))
     if legacy_import:
         logger.warning(
-            'legacy import scan accepted %s with java/io/File exception',
+            'legacy import scan accepted %s with data-file exception',
             file.filename)
 
 

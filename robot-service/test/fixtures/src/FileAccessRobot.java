@@ -1,6 +1,8 @@
 package fixtures;
 
 import java.io.File;
+import java.io.FileInputStream;
+import java.io.ObjectInputStream;
 import robocode.Robot;
 import robocode.ScannedRobotEvent;
 
@@ -10,6 +12,11 @@ public class FileAccessRobot extends Robot {
     public void run() {
         File f = new File("/tmp/stolen.txt");
         out.println(f.getAbsolutePath());
+        try (ObjectInputStream in = new ObjectInputStream(
+                new FileInputStream(f))) {
+            out.println(in.readObject());
+        } catch (Exception ignored) {
+        }
         while (true) {
             ahead(100);
         }

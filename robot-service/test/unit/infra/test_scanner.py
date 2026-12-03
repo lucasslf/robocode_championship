@@ -153,7 +153,10 @@ class TestStructuralLimits:
 
     def test_legacy_import_allows_file_reference_only(self):
         data = _jar_bytes('FileAccessRobot.jar')
-        assert scan_jar_bytes(data) == ['references java/io/File']
+        assert scan_jar_bytes(data) == [
+            'references java/io/File',
+            'references java/io/FileInputStream',
+            'references java/io/ObjectInputStream']
         assert scan_jar_bytes(data, legacy_import=True) == []
         network = _jar_bytes('NetworkRobot.jar')
         assert scan_jar_bytes(network, legacy_import=True) == [
