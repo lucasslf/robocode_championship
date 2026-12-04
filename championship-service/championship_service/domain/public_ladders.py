@@ -15,6 +15,7 @@ same pairing twice for two ladders.
 """
 
 import logging
+import math
 import os
 import threading
 import time
@@ -351,6 +352,136 @@ def all_standings(config=None):
         'last_promotion_at': _iso(state.last_promotion_at),
         'last_schedule_at': _iso(state.last_schedule_at),
         'ladders': [ladder_standings(ladder) for ladder in LADDERS],
+    }
+
+
+def _result_number(result, *keys):
+    for key in keys:
+        try:
+            return float((result or {}).get(key))
+        except (TypeError, ValueError):
+            continue
+    return 0.0
+
+
+def _share(own, opponent):
+    total = own + opponent
+    return round(100.0 * own / total, 2) if total > 0 else None
+
+
+def robot_details(ladder, robot_id):
+    """BotDetails-style breakdown for one robot in one public ladder.
+
+    Summary metrics plus one row per opponent, computed from the same
+    current-version counted battles as the standings. Survival and
+    bullet-damage shares come from the stored BattleResult payloads.
+    Returns None when the robot is not an active member of the ladder.
+    """
+    standings = ladder_standings(ladder)
+    rows = {}
+    for division_rows in standings['divisions'].values():
+        for row in division_rows:
+            rows[row['robot_id']] = row
+    standing = rows.get(str(robot_id))
+    if standing is None:
+        return None
+
+    all_entries = _entries(ladder, active_only=False)
+    by_robot = {entry.robot_id: entry for entry in all_entries}
+    battles = [battle for battle in _counted_battles(ladder, by_robot)
+               if str(robot_id) in (battle.robot_1, battle.robot_2)]
+
+    opponents = {}
+    latest_battle_at = None
+    for battle in battles:
+        if battle.robot_1 == str(robot_id):
+            opponent_id, own_score, opponent_score = (
+                battle.robot_2, battle.score_1, battle.score_2)
+            own_result, opponent_result = battle.result_1, battle.result_2
+        else:
+            opponent_id, own_score, opponent_score = (
+                battle.robot_1, battle.score_2, battle.score_1)
+            own_result, opponent_result = battle.result_2, battle.result_1
+        row = opponents.setdefault(opponent_id, {
+            'battles': 0, 'own_score': 0, 'opponent_score': 0,
+            'own_survival': 0.0, 'opponent_survival': 0.0,
+            'own_bullet_damage': 0.0, 'opponent_bullet_damage': 0.0,
+            'latest_battle_at': None,
+        })
+        row['battles'] += 1
+        row['own_score'] += own_score or 0
+        row['opponent_score'] += opponent_score or 0
+        for prefix, result in (('own', own_result),
+                               ('opponent', opponent_result)):
+            row[f'{prefix}_survival'] += (
+                _result_number(result, 'survival')
+                + _result_number(result, 'survival_bonus',
+                                 'survivalBonus'))
+            row[f'{prefix}_bullet_damage'] += _result_number(
+                result, 'bullet_damage', 'bulletDamage')
+        finished = battle.finished_at or battle.created_at
+        if finished and (row['latest_battle_at'] is None
+                         or finished > row['latest_battle_at']):
+            row['latest_battle_at'] = finished
+        if finished and (latest_battle_at is None
+                         or finished > latest_battle_at):
+            latest_battle_at = finished
+
+    opponent_rows = []
+    percents = []
+    for opponent_id, row in opponents.items():
+        opponent = rows.get(opponent_id, {})
+        entry = by_robot.get(opponent_id)
+        aps = _share(row['own_score'], row['opponent_score'])
+        if aps is not None:
+            percents.append(aps)
+        opponent_rows.append({
+            'robot_id': opponent_id,
+            'robot_name': opponent.get('robot_name')
+                          or (entry.robot_name if entry else None),
+            'version_label': opponent.get('version_label')
+                             or (entry.version_label if entry else None),
+            'owner_username': opponent.get('owner_username')
+                              or (entry.owner_username if entry else None),
+            'division': opponent.get('division'),
+            'aps': aps,
+            'survival': _share(row['own_survival'],
+                               row['opponent_survival']),
+            'bullet_damage': _share(row['own_bullet_damage'],
+                                    row['opponent_bullet_damage']),
+            'battles': row['battles'],
+            'latest_battle_at': _iso(row['latest_battle_at']),
+            'opponent_aps': opponent.get('aps'),
+            'opponent_rank': opponent.get('rank'),
+        })
+    opponent_rows.sort(key=lambda r: (r['robot_name'] or '').lower())
+
+    def mean_share(key):
+        values = [row[key] for row in opponent_rows
+                  if row[key] is not None]
+        return round(sum(values) / len(values), 2) if values else None
+
+    aps_ci = None
+    if len(percents) > 1:
+        mean = sum(percents) / len(percents)
+        variance = sum((value - mean) ** 2 for value in percents) \
+            / (len(percents) - 1)
+        aps_ci = round(1.96 * math.sqrt(variance / len(percents)), 2)
+
+    return {
+        'ladder': ladder,
+        'ladder_name': LADDER_NAMES[ladder],
+        'robot': standing,
+        'summary': {
+            'aps_ci': aps_ci,
+            'pwin': round(100.0 * sum(1 for value in percents
+                                      if value > 50) / len(percents), 2)
+                    if percents else None,
+            'survival': mean_share('survival'),
+            'bullet_damage': mean_share('bullet_damage'),
+            'latest_battle_at': _iso(latest_battle_at),
+        },
+        'opponents': opponent_rows,
     }
 
 

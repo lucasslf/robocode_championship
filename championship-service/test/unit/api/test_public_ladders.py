@@ -73,8 +73,12 @@ def _finish(battle, score_1=600, score_2=400):
         else battle.robot_1,
         robot_2=battle['robot_2'] if isinstance(battle, dict)
         else battle.robot_2,
-        battle_result_robot_1={'robot_name': 'A', 'score': str(score_1)},
-        battle_result_robot_2={'robot_name': 'B', 'score': str(score_2)},
+        battle_result_robot_1={'robot_name': 'A', 'score': str(score_1),
+                              'survival': '80', 'survival_bonus': '20',
+                              'bullet_damage': '300'},
+        battle_result_robot_2={'robot_name': 'B', 'score': str(score_2),
+                              'survival': '20', 'survival_bonus': '0',
+                              'bullet_damage': '100'},
         created_at=public_ladders._utcnow().replace(
             tzinfo=public_ladders.timezone.utc),
         event='BattleFinished')
@@ -204,6 +208,29 @@ class TestScheduler:
         assert rows[0]['pairings'] == 1 and rows[0]['battles'] == 1
         assert rows[0]['provisional'] is True  # has not faced everyone
         assert rows[-1]['aps'] is None
+
+    def test_robot_details_opponent_breakdown(self, app):
+        robots = [_robot('A'), _robot('B'), _robot('C')]
+        public_ladders.sync_memberships(robots)
+        producer = FakeProducer()
+        summary = public_ladders.schedule_battles(
+            producer, config=LadderConfig(battles_per_pairing=1),
+            limit=1, sync=False)
+        battle = summary['battles'][0]
+        _finish(battle, 750, 250)
+        details = public_ladders.robot_details(
+            'human', battle['robot_1'])
+        assert details['robot']['aps'] == 75.0
+        assert details['summary']['pwin'] == 100.0
+        assert details['summary']['survival'] == 83.33
+        assert details['summary']['bullet_damage'] == 75.0
+        assert len(details['opponents']) == 1
+        opponent = details['opponents'][0]
+        assert opponent['robot_id'] == battle['robot_2']
+        assert opponent['aps'] == 75.0
+        assert opponent['opponent_aps'] == 25.0
+        assert opponent['battles'] == 1
+        assert public_ladders.robot_details('ai', battle['robot_1']) is None
 
 
 class TestPromotion:

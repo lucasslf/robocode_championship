@@ -415,6 +415,45 @@ export function getPublicLadders() {
   });
 }
 
+export type PublicLadderOpponent = {
+  robot_id: string;
+  robot_name: string | null;
+  version_label: string | null;
+  owner_username: string | null;
+  division: string | null;
+  aps: number | null;
+  survival: number | null;
+  bullet_damage: number | null;
+  battles: number;
+  latest_battle_at: string | null;
+  opponent_aps: number | null;
+  opponent_rank: number | null;
+};
+
+export type PublicLadderRobotDetails = {
+  ladder: string;
+  ladder_name: string;
+  robot: PublicLadderStanding;
+  summary: {
+    aps_ci: number | null;
+    pwin: number | null;
+    survival: number | null;
+    bullet_damage: number | null;
+    latest_battle_at: string | null;
+  };
+  opponents: PublicLadderOpponent[];
+};
+
+export function getPublicLadderRobotDetails(
+  ladder: string,
+  robotId: string,
+) {
+  return request<PublicLadderRobotDetails>(
+    `/public-ladders/${encodeURIComponent(ladder)}/robots/${encodeURIComponent(robotId)}`,
+    { service: "championship" },
+  );
+}
+
 // --- Admin janitor (slice 8) -------------------------------------------
 
 export type AdminUser = User & {
