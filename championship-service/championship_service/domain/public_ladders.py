@@ -572,6 +572,20 @@ def schedule_battles(producer, config=None, limit=None, sync=True):
     config = config or LadderConfig.from_env()
     if sync:
         try_sync_memberships()
+    # Expire stale pending battles: a battle-service restart (e.g.
+    # auto-deploy) can lose in-flight battles, leaving records
+    # pending forever; with the max-pending cap a few deploys could
+    # stall scheduling completely. 30 minutes is far beyond any
+    # real battle duration.
+    stale_before = _utcnow() - timedelta(minutes=30)
+    expired = BattleResultRecord.query.filter(
+        BattleResultRecord.status == 'pending',
+        BattleResultRecord.created_at.isnot(None),
+        BattleResultRecord.created_at < stale_before).update(
+            {'status': 'failed'}, synchronize_session=False)
+    if expired:
+        db.session.commit()
+        logger.info('Expired %s stale pending battles', expired)
     if limit is None:
         limit = config.scheduler_batch_limit
     limit = max(0, min(int(limit), 1000))

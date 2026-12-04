@@ -212,6 +212,28 @@ class TestScheduler:
             producer, config=config, sync=False)
         assert third['scheduled'] == 1  # one slot freed
 
+    def test_stale_pending_expires_and_frees_cap(self, app):
+        from datetime import datetime, timedelta, timezone
+        from championship_service.domain.results import BattleResultRecord
+        from championship_service.infra.db import db
+        robots = [_robot(f'H{i}') for i in range(4)]
+        public_ladders.sync_memberships(robots)
+        producer = FakeProducer()
+        config = LadderConfig(battles_per_pairing=10,
+                              scheduler_max_pending=2)
+        first = public_ladders.schedule_battles(
+            producer, config=config, sync=False)
+        assert first['scheduled'] == 2
+        old = datetime.now(timezone.utc).replace(tzinfo=None) \
+            - timedelta(minutes=31)
+        BattleResultRecord.query.update({'created_at': old})
+        db.session.commit()
+        second = public_ladders.schedule_battles(
+            producer, config=config, sync=False)
+        assert second['scheduled'] == 2  # stale ones expired, cap freed
+        statuses = [r.status for r in BattleResultRecord.query.all()]
+        assert statuses.count('failed') == 2
+
     def test_standings_aps_pairings_provisional(self, app):
         robots = [_robot('A'), _robot('B'), _robot('C')]
         public_ladders.sync_memberships(robots)
