@@ -96,7 +96,17 @@ export default async function PublicLadderRobotPage({
             </tr>
             <tr>
               <th>Latest battle</th>
-              <td>{dateTime(summary.latest_battle_at)}</td>
+              <td>
+                {dateTime(summary.latest_battle_at)}
+                {summary.latest_battle_id ? (
+                  <>
+                    {" "}
+                    <Link href={`/battles/${summary.latest_battle_id}`}>
+                      Watch
+                    </Link>
+                  </>
+                ) : null}
+              </td>
             </tr>
           </tbody>
         </table>
@@ -141,7 +151,17 @@ export default async function PublicLadderRobotPage({
                   <td>{percent(opponent.survival)}</td>
                   <td>{percent(opponent.bullet_damage)}</td>
                   <td>{opponent.battles}</td>
-                  <td>{dateTime(opponent.latest_battle_at)}</td>
+                  <td>
+                    {dateTime(opponent.latest_battle_at)}
+                    {opponent.latest_battle_id ? (
+                      <>
+                        {" "}
+                        <Link href={`/battles/${opponent.latest_battle_id}`}>
+                          Watch
+                        </Link>
+                      </>
+                    ) : null}
+                  </td>
                   <td>{percent(opponent.opponent_aps)}</td>
                   <td>
                     {opponent.opponent_rank

@@ -230,6 +230,8 @@ class TestScheduler:
         assert opponent['aps'] == 75.0
         assert opponent['opponent_aps'] == 25.0
         assert opponent['battles'] == 1
+        assert opponent['latest_battle_id'] == battle['battle_id']
+        assert details['summary']['latest_battle_id'] == battle['battle_id']
         assert public_ladders.robot_details('ai', battle['robot_1']) is None
 
 

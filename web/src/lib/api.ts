@@ -426,6 +426,7 @@ export type PublicLadderOpponent = {
   bullet_damage: number | null;
   battles: number;
   latest_battle_at: string | null;
+  latest_battle_id: string | null;
   opponent_aps: number | null;
   opponent_rank: number | null;
 };
@@ -440,6 +441,7 @@ export type PublicLadderRobotDetails = {
     survival: number | null;
     bullet_damage: number | null;
     latest_battle_at: string | null;
+    latest_battle_id: string | null;
   };
   opponents: PublicLadderOpponent[];
 };

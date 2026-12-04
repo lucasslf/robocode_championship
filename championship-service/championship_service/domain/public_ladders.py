@@ -393,6 +393,7 @@ def robot_details(ladder, robot_id):
 
     opponents = {}
     latest_battle_at = None
+    latest_battle_id = None
     for battle in battles:
         if battle.robot_1 == str(robot_id):
             opponent_id, own_score, opponent_score = (
@@ -406,7 +407,7 @@ def robot_details(ladder, robot_id):
             'battles': 0, 'own_score': 0, 'opponent_score': 0,
             'own_survival': 0.0, 'opponent_survival': 0.0,
             'own_bullet_damage': 0.0, 'opponent_bullet_damage': 0.0,
-            'latest_battle_at': None,
+            'latest_battle_at': None, 'latest_battle_id': None,
         })
         row['battles'] += 1
         row['own_score'] += own_score or 0
@@ -423,9 +424,11 @@ def robot_details(ladder, robot_id):
         if finished and (row['latest_battle_at'] is None
                          or finished > row['latest_battle_at']):
             row['latest_battle_at'] = finished
+            row['latest_battle_id'] = battle.battle_id
         if finished and (latest_battle_at is None
                          or finished > latest_battle_at):
             latest_battle_at = finished
+            latest_battle_id = battle.battle_id
 
     opponent_rows = []
     percents = []
@@ -451,6 +454,7 @@ def robot_details(ladder, robot_id):
                                     row['opponent_bullet_damage']),
             'battles': row['battles'],
             'latest_battle_at': _iso(row['latest_battle_at']),
+            'latest_battle_id': row['latest_battle_id'],
             'opponent_aps': opponent.get('aps'),
             'opponent_rank': opponent.get('rank'),
         })
@@ -480,6 +484,7 @@ def robot_details(ladder, robot_id):
             'survival': mean_share('survival'),
             'bullet_damage': mean_share('bullet_damage'),
             'latest_battle_at': _iso(latest_battle_at),
+            'latest_battle_id': latest_battle_id,
         },
         'opponents': opponent_rows,
     }
