@@ -305,8 +305,12 @@ def scan_jar_bytes(data, legacy_import=False):
 
     with zf:
         infos = zf.infolist()
-        if len(infos) > MAX_ENTRIES:
-            return [f'jar has {len(infos)} entries, over the {MAX_ENTRIES} limit']
+        # Legacy mega bots legitimately bundle many classes/data
+        # files (Hadur 316 entries, Saguaro 1489); the tight entry
+        # cap stays for public uploads.
+        max_entries = 5000 if legacy_import else MAX_ENTRIES
+        if len(infos) > max_entries:
+            return [f'jar has {len(infos)} entries, over the {max_entries} limit']
 
         names = [info.filename for info in infos]
         if len(set(names)) != len(names):
