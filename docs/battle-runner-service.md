@@ -1,0 +1,302 @@
+# Battle runner service — design
+
+Status: proposal, 2026-12-04, adversarially reviewed same day.
+Supersedes in-process battles in battle-service when implemented.
+
+**Hard gate**: strictly anti-cheating results are only achievable
+when the engine runs on the trusted side and each robot is its own
+sandbox process (Phase 2 protocol below). While engine + robots
+share a JVM (Phase 1), the runner *contains* robot code but cannot
+*guarantee* result integrity: in-JVM tampering can produce a fully
+legal-looking recording of a battle that never happened, and neither
+recording validation nor re-run audits can prove otherwise. Ranked
+public results that matter must wait for Phase 2, or explicitly
+accept that residual risk.
+
+## Why
+
+1. **Scale**: battles are the CPU bottleneck (host at ~78% steady,
+   pool of 2). A stateless runner scales horizontally: queue +
+   N workers (ECS/ASG), or Lambda per battle.
+2. **Anti-cheat / sandboxing**: today untrusted robot bytecode runs
+   in-process in battle-service, with its DB/Kafka credentials and
+   filesystem. That is the biggest known gap before public launch.
+   The runner isolates robot code so it cannot reach credentials,
+   other battles, or — critically — the result.
+
+## Threat model (strict)
+
+Assume the robot author is adversarial, including an AI agent
+optimizing win rate with code execution inside its robot and an API
+account. The robot must not be able to:
+
+- write, forge, or alter the battle result or recording;
+- read credentials, environment, other robots' jars/data, or the
+  filesystem outside its sandbox;
+- reach the network (no exfiltration, no calling home, no hitting
+  our APIs from inside a battle);
+- affect other battles or the host (CPU/memory/disk/process DoS,
+  fork bombs, native code);
+- learn the seed or opponent identity beyond what the game API
+  legitimately exposes, or adapt across battles via persisted state;
+- substitute a different jar than the one that was scanned/registered.
+
+Non-goals: preventing a robot from playing well, or from exploiting
+*game rules* through legitimate API calls (that is gameplay; engine
+bugs are fixed in the engine).
+
+## Core principle: the result is never produced by untrusted code
+
+There is no "result file" a robot could write. The result is computed
+by trusted code from a recording that trusted code produced or
+validated, and is accepted by the platform only over an authenticated
+channel from the runner supervisor — never from the sandbox.
+
+### Two trust zones
+
+```
+platform (championship/robot services)
+   |  signed battle request (queue)
+   v
++---------------- runner host / task ----------------+
+| SUPERVISOR (trusted)                               |
+|  - holds credentials (queue, object storage)       |
+|  - verifies jar hashes, writes jars read-only      |
+|  - spawns sandbox, enforces limits, kills on time  |
+|  - receives recording over a pipe it owns          |
+|  - validates recording, computes/signs result      |
+|        | spawn, no creds, no network               |
+|        v                                           |
+| SANDBOX (untrusted): engine + robot jars           |
+|  - read-only FS except small tmpfs scratch         |
+|  - no network namespace, no env secrets            |
+|  - CPU/memory/pids/wall-clock cgroup limits        |
+|  - stdout/stderr captured, size-capped, untrusted  |
++----------------------------------------------------+
+   |  signed result + recording (object storage)
+   v
+platform verifies signature + battleId + jar hashes
+```
+
+The supervisor is the only component with credentials. The sandbox
+process gets: the two robot jars (read-only), the battle config, and
+a pipe. It returns the recording stream on that pipe. Anything the
+sandbox prints or writes elsewhere is discarded.
+
+### The hard problem: engine and robots share a JVM
+
+In Phase 1 the engine loads robot classes in-process (that is how
+existing jars work). Untrusted bytecode in the same JVM as the engine
+can, in principle, use reflection/threads to tamper with engine
+state and fabricate a recording. A sandbox alone does not make the
+*result* trustworthy; it only contains the blast radius. So result
+integrity needs defense in depth:
+
+1. **Recording validation (trusted)**: the supervisor replays the
+   recording against engine rules — physics, energy accounting,
+   bullet damage, scoring — and rejects impossible battles. The
+   score is recomputed from validated events, never taken from the
+   sandbox's claim. A fabricated recording must be a fully
+   self-consistent legal battle to pass.
+2. **Re-run audits — with a determinism caveat**: battles are *not*
+   deterministic today. Robot-visible randomness (`Math.random`,
+   unseeded `Utils.getRandom()`) and the per-turn CPU/wall-clock
+   budget make outcomes host- and timing-dependent, so byte-for-byte
+   recording hashes will not reproduce and must not be used as an
+   audit criterion. Until determinism is real (seeded RNG for all
+   robot-visible randomness — only enforceable out-of-process — and
+   deterministic turn accounting instead of wall/CPU time), audits
+   are statistical similarity checks only: they can flag anomalies,
+   never prove tampering. Attackers can also hide inside expected
+   nondeterminism.
+3. **Structural fix (Phase 2 protocol)**: engine in the trusted
+   supervisor process; each robot in its own sandbox process,
+   communicating per-turn over a pipe (the language-agnostic robot
+   protocol already planned). Then robot code physically cannot
+   touch engine state, and the result is trustworthy by construction.
+   The runner contract below is designed so this swap changes
+   nothing outside the sandbox.
+
+Until (3), results are *contained, not trustworthy* (see hard gate
+above). Mitigations that raise the bar without closing it:
+- **Allowlist classloading**, not denylist scanning: a custom
+  classloader loads only the robot's own packages + the `robocode.*`
+  API surface; blocks `java.lang.invoke`, threads, IO, management,
+  scripting, deserialization gadgets at load time. The upload scanner
+  is a constant-pool denylist with known bypasses (invokedynamic
+  bootstraps, `VarHandle`, `ServiceLoader`, `SocketChannel` via
+  `java.nio.channels`, plain `Thread`) — layer one only.
+- Strip/ignore jar manifest `Class-Path:` (never load unscanned
+  code); reject duplicate jar entries at upload (scanner/loader
+  parser differential); `robot.classname` must be in the robot's
+  own package and extend a robot base class.
+- Engine invariant assertions each turn (energy deltas only from
+  known causes, etc.) as detection speed bumps.
+- Recording validation, statistical audits, anomaly monitoring,
+  takedown.
+
+## Contract
+
+Request (platform -> queue -> supervisor), signed by platform:
+
+```json
+{
+  "battleId": "uuid",
+  "robots": [
+    {"robotId": "uuid", "versionId": "uuid", "jarSha256": "hex"},
+    {"robotId": "uuid", "versionId": "uuid", "jarSha256": "hex"}
+  ],
+  "config": {"rounds": 10, "width": 800, "height": 600,
+             "gunCoolingRate": 0.1},
+  "deadlineSeconds": 120
+}
+```
+
+- Jars are fetched **by content hash only** from platform object
+  storage (`jars/<sha256>`), never from arbitrary URLs (SSRF: the
+  supervisor has network position + credentials). Size-capped
+  streaming download, hash-while-streaming, abort on cap. Local jar
+  cache is supervisor-writable only, files read-only, hash
+  re-verified on cache hit.
+- Seed: fresh high-entropy per battle, never reused, derived via
+  CSPRNG/HMAC per-round sub-seeds so observing start positions
+  reveals nothing about later rounds (a 48-bit `java.util.Random`
+  seed is recoverable from round-1 outputs). Seed never appears in
+  sandbox-visible args/env/files; not published with results until
+  the battle is final and the seed retired.
+- Requests are signed with expiry + unique request id (replay =
+  cost DoS); queue dedups on request id.
+- **Lease-bound results**: the platform issues a short-lived
+  single-use lease binding worker identity ↔ battleId ↔ jar hashes
+  ↔ config hash. A result is accepted only with a valid lease,
+  signed (KMS asymmetric, sign-only, per-worker identity) over the
+  canonical encoding of battleId, config hash, jar hashes,
+  recording hash, and scores. Expired/replayed leases and second
+  results for a battleId are rejected. `engineVersion` is pinned by
+  the platform to acceptable image digests, not self-asserted.
+
+Result (supervisor -> platform), signed by supervisor:
+
+```json
+{
+  "battleId": "uuid",
+  "status": "finished | failed | invalid",
+  "scores": [{"robotId": "uuid", "score": 1234, "...": "..."}],
+  "leaseId": "uuid",
+  "recordingSha256": "hex",
+  "jarSha256": ["hex", "hex"],
+  "engineVersion": "git-sha",
+  "validation": "passed"
+}
+```
+
+- Platform verifies signature, battleId, and jar hashes match what
+  it requested before recording standings. Unsigned/mismatched
+  results are dropped and alerted.
+- Recording goes to object storage (gzipped JSONL) under a
+  **content-addressed key** (`recordings/<sha256>.jsonl.gz`), not
+  Mongo documents: cheaper at ladder scale, no DB credentials in the
+  runner, and post-signing substitution is detectable. Workers get
+  write-once IAM (put to their battle prefix, never overwrite);
+  bucket versioning/Object Lock; replay verifies the hash.
+- Hard caps everywhere: recording bytes/events (pipe drained with a
+  cap, early abort), config bounds (rounds/arena) validated by
+  platform *and* supervisor, validator time/memory limits with
+  streaming validation. The validator shares engine rule code
+  (replay mode of the same library) and is fuzzed against the
+  engine with mutated recordings in CI; validation failure means
+  "untrusted", not proof of cheating.
+
+## Sandbox rules
+
+- One battle per sandbox process; fresh process/tmpfs/classloaders,
+  verified per battle even when workers are reused. No robot data
+  files until per-robot isolation exists (persistence = cross-battle
+  adaptation). In Phase 1 both jars are in one sandbox, so a robot
+  can read the opponent's classes via its classloader — code theft
+  is a known Phase 1 exposure, closed by per-robot processes in
+  Phase 2. Stdout/recording are covert channels; stdout is capped,
+  sanitized, and never parsed for results.
+- Distinct UID from supervisor, `no_new_privs`, hidepid=2, all
+  supervisor fds close-on-exec (robot code must not inherit queue/
+  storage sockets or a writable pipe it can forge frames into).
+- Separate network namespace with no routes (not just egress-deny:
+  DNS/metadata/IPv6 bypasses); startup self-test attempts
+  connect/DNS/metadata and fails the battle closed if reachable.
+  Mechanism specified per deployment target (ECS Fargate restricts
+  seccomp/namespace control — verify before choosing it).
+- Read-only root filesystem; tmpfs scratch `noexec,nosuid,nodev`
+  with size cap; jars mounted read-only; no writable path shared
+  with supervisor.
+- Environment scrubbed: no credentials, no platform URLs, no seed.
+- cgroup limits: CPU, memory, pids, fds, disk writes; wall-clock
+  deadline proportional to rounds with an absolute max, enforced by
+  supervisor kill. One battle per core (cpu.max/pinning) so host
+  contention and GC/thread pressure don't decide battles; per-robot
+  CPU accounting charges threads/GC to the robot.
+- No native code: scanner rejects native methods; seccomp allowlist
+  blocks exec/fork/ptrace/mount.
+
+## Scaling / deployment options
+
+Same container image, three ways to run it:
+
+1. **Queue + worker pool (recommended first)**: SQS (or existing
+   Kafka) + ECS service or ASG; autoscale on queue depth. Workers
+   are stateless; jar cache on local disk keyed by SHA-256.
+2. **Lambda per battle**: *not equivalent isolation* — supervisor
+   and sandbox would share a process/filesystem, `/tmp` persists
+   across invocations (cross-battle persistence), and AWS
+   credentials sit in the environment readable by robot code.
+   Dropped unless a Firecracker-level separation per robot is
+   available. The contract survives either way.
+3. **Current host, more workers**: no throughput gain (CPU-bound),
+   but the isolation boundary still improves security.
+
+Backpressure is explicit: queue depth is the signal; scheduler
+enqueues at its own cadence, workers drain as fast as hardware
+allows. Battle budgets/quotas per user (anti-abuse cost control)
+enforced at enqueue time, not in the runner.
+
+## Failure handling
+
+- **Crash after start = forfeit, never a reroll**: if the sandbox
+  dies after the battle starts (crash, OOM, deadline kill), the
+  robot that caused it loses; partial recording is kept for
+  attribution. Retry only for supervisor/host failure *before*
+  sandbox start, proven by supervisor attestation. Otherwise a
+  losing robot crashes its way to fresh dice rolls.
+- Poison battles: circuit breaker per robot version — first crash
+  flags it; no repeated full-deadline retries burning worker time.
+- Per-user battle budgets count *all* sources (public, private,
+  tournaments) at enqueue; private battles get the same sandbox +
+  validation as public (no tampering oracle), audits may sample
+  less, isolation never less.
+- Validation failure: result rejected, recording quarantined for
+  review, robot flagged for anti-cheat review. Never silently
+  counted.
+- Supervisor/host loss: queue visibility timeout redelivers;
+  idempotency by battleId prevents double-counting.
+- Poison battles (jar crashes every worker): dead-letter after N
+  attempts, alert; never blocks the queue.
+
+## Migration plan
+
+1. Extract runner: supervisor + sandbox entrypoint around the
+   existing engine; battle-service enqueues instead of running
+   in-process. Recording to object storage; replay reads it.
+2. Recording validator in supervisor; score recomputed from events.
+3. Signing: platform signs requests, supervisor signs results
+   (keys in SSM/KMS; sandbox never sees them).
+4. Re-run audit job: sample + suspicious results.
+5. Phase 2 protocol: robots out-of-process per turn; engine moves
+   to trusted side. Contract unchanged.
+
+## Open questions
+
+- Queue: SQS vs existing Kafka (operational simplicity vs new AWS
+  dependency; SQS + ECS autoscaling is the standard shape).
+- Recording retention in object storage (lifecycle rules vs current
+  newest-500 policy).
+- Whether private ladders/tournaments get the same validation/audit
+  rigor as public ladders (cost vs trust).
