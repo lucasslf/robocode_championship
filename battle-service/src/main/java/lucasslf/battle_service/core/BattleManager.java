@@ -23,6 +23,8 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 @Component
 public class BattleManager {
@@ -52,6 +54,22 @@ public class BattleManager {
      * the battle is failed. Package-visible so tests can shrink
      * the wait; the production defaults must stay as set here.
      */
+    /**
+     * Battles run on a bounded pool: the scheduler can emit many
+     * BattleCreated events at once, and one thread per battle let
+     * dozens run concurrently on the 2-vCPU host (load 22, GC
+     * thrashing, recording endpoint starved). Extra battles queue.
+     * BATTLE_CONCURRENCY overrides the default of 2.
+     */
+    private final ExecutorService battleExecutor = Executors.newFixedThreadPool(
+            Math.max(1, Integer.parseInt(
+                    System.getenv().getOrDefault("BATTLE_CONCURRENCY", "2"))),
+            runnable -> {
+                Thread thread = new Thread(runnable, "battle-worker");
+                thread.setDaemon(true);
+                return thread;
+            });
+
     int robotLookupMaxAttempts = 5;
     long robotLookupRetryDelayMillis = 2000;
 
@@ -140,8 +158,7 @@ public class BattleManager {
             System.out.println("BATTLE " + battle + " FAILED! " + e.getMessage());
             return;
         }
-        Thread battleThread = new Thread(() -> runBattleInProcess(battle, robot1, robot2));
-        battleThread.start();
+        battleExecutor.submit(() -> runBattleInProcess(battle, robot1, robot2));
     }
 
     /**
