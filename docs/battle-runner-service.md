@@ -237,6 +237,13 @@ Result (supervisor -> platform), signed by supervisor:
 - No native code: scanner rejects native methods; seccomp allowlist
   blocks exec/fork/ptrace/mount.
 
+- **Data-file APIs decision (2026-12-04)**: `java/io/File*` stays
+  denied for public uploads (waived only for admin legacy imports)
+  until this sandbox exists. ~18 of 56 top legacy bots use data
+  files; once the sandbox confines file access to a per-robot data
+  directory, the scanner allows them publicly. Uploadability is
+  gated on isolation, not on relaxing the scanner first.
+
 ## Scaling / deployment options
 
 Same container image, three ways to run it:
