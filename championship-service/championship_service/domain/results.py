@@ -18,6 +18,8 @@ final standings when the last pairing battle finishes.
 import logging
 from datetime import datetime, timezone
 
+from sqlalchemy.exc import IntegrityError
+
 from championship_service.data.events import BattleEvent, ChampionshipEvent
 from championship_service.infra.db import db
 
@@ -156,6 +158,11 @@ class BattleResultRecord(db.Model):
 
 # --- projection writes -------------------------------------------------
 
+_STATUS_RANK = {
+    'pending': 0, 'ready': 1, 'invalid': 1,
+    'started': 2, 'finished': 3, 'deleted': 3,
+}
+
 _CHAMPIONSHIP_STATUS = {
     'ChampionshipCreated': 'pending',
     'ChampionshipValidated': 'ready',
@@ -176,7 +183,7 @@ def _get_or_create_championship(championship_id):
     return projection
 
 
-def record_championship_event(event: ChampionshipEvent, owner_id=None,
+def _record_championship_event_once(event: ChampionshipEvent, owner_id=None,
                               visibility=None, entries=None,
                               participant_owner_ids=None,
                               battles_per_pairing=None, kind=None,
@@ -188,11 +195,11 @@ def record_championship_event(event: ChampionshipEvent, owner_id=None,
     if event.robots:
         projection.robots = [str(robot_id) for robot_id in event.robots]
     status = _CHAMPIONSHIP_STATUS.get(event.event)
-    # A late validation event must not resurrect a started/finished/
-    # deleted championship (events can be replayed out of order).
-    if status and projection.status not in ('started', 'finished', 'deleted'):
-        projection.status = status
-    elif status in ('started', 'finished', 'deleted'):
+    # Status is monotonic: events can be replayed or projected twice
+    # (API handler + Kafka listener race on create), and a late
+    # Created/Validated must not downgrade ready/started/finished.
+    if status and _STATUS_RANK.get(status, 0) >= \
+            _STATUS_RANK.get(projection.status, 0):
         projection.status = status
     # Explicit arguments (API create) win; otherwise fall back to the
     # additive event fields so Kafka replay keeps private ladders
@@ -230,7 +237,7 @@ def record_championship_event(event: ChampionshipEvent, owner_id=None,
     return projection
 
 
-def record_battle_event(event: BattleEvent):
+def _record_battle_event_once(event: BattleEvent):
     """Persist BattleCreated (pending) / BattleFinished (result).
 
     Idempotent on battle_id: a redelivered BattleFinished updates the
@@ -522,3 +529,27 @@ def championship_results(championship_id):
         'battles': [battle.to_dict() for battle in battles],
         'standings': standings,
     }
+
+
+def _with_insert_race_retry(fn, *args, **kwargs):
+    """Run a projection write; on a concurrent-insert UNIQUE clash,
+    roll back and retry once against the row the other writer made.
+
+    The API create handler projects immediately while the Kafka
+    listener projects the same event; whichever commits second used
+    to 400 the create request (the recurring smoke-test flake).
+    """
+    try:
+        return fn(*args, **kwargs)
+    except IntegrityError:
+        db.session.rollback()
+        return fn(*args, **kwargs)
+
+
+def record_championship_event(event, **kwargs):
+    return _with_insert_race_retry(
+        _record_championship_event_once, event, **kwargs)
+
+
+def record_battle_event(event):
+    return _with_insert_race_retry(_record_battle_event_once, event)
