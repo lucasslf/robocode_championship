@@ -39,6 +39,23 @@ class RecordingControllerTest {
     }
 
     @Test
+    void duplicateRecordingsInterleavedStillReplayInTurnOrder() {
+        // Two executions of the same battle stored under one id:
+        // frames arrive interleaved and out of order.
+        List<String> events = List.of(
+                "{\"type\":\"battle_started\",\"battleId\":\"b1\","
+                        + "\"config\":{},\"participants\":[\"A\",\"B\"]}",
+                turn(1, 0), turn(1, 0), turn(1, 2), turn(1, 1),
+                turn(1, 4), turn(1, 3), turn(1, 6), turn(1, 5));
+        JsonNode replay = RecordingController.buildReplay("b1", events, 1, 2);
+        assertEquals(4, replay.path("frames").size());
+        assertEquals(0, replay.path("frames").get(0).path("turn").asInt());
+        assertEquals(2, replay.path("frames").get(1).path("turn").asInt());
+        assertEquals(4, replay.path("frames").get(2).path("turn").asInt());
+        assertEquals(6, replay.path("frames").get(3).path("turn").asInt());
+    }
+
+    @Test
     void missingRecordingIsNull() {
         assertNull(RecordingController.buildReplay(
                 "b1", List.of(turn(1, 0)), 1, 2));

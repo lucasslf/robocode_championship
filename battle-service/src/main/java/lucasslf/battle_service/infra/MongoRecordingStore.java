@@ -6,6 +6,8 @@ import org.springframework.data.mongodb.core.MongoTemplate;
 import jakarta.annotation.PostConstruct;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.mongodb.core.index.Index;
+import org.springframework.data.mongodb.core.query.Criteria;
+import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.stereotype.Component;
 
 import java.time.Instant;
@@ -77,6 +79,13 @@ public class MongoRecordingStore implements RecordingStore {
     @Override
     public void store(UUID battleId, List<String> events) {
         try {
+            // Idempotent: a re-executed battle replaces its previous
+            // recording instead of interleaving two timelines under
+            // overlapping seq numbers.
+            mongoTemplate.remove(
+                    new Query(Criteria.where("battleId")
+                            .is(battleId.toString())),
+                    COLLECTION);
             List<Document> batch = new ArrayList<>(BATCH_SIZE);
             // One timestamp per recording: retention pruning keys off
             // it (see RecordingRetentionService).

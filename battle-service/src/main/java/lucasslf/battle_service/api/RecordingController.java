@@ -21,6 +21,7 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.util.List;
+import java.util.TreeMap;
 import java.util.UUID;
 
 /**
@@ -97,9 +98,12 @@ public class RecordingController {
             String battleId, List<String> events, int round, int stride) {
         ObjectNode started = null;
         int rounds = 0;
-        ArrayNode frames = MAPPER.createArrayNode();
-        JsonNode lastFrame = null;
-        long frameIndex = 0;
+        // One frame per turn, in turn order. A battle executed twice
+        // (duplicate BattleCreated delivery) stores two recordings
+        // under the same battleId with overlapping seq numbers;
+        // interleaving them made the replay flicker between two
+        // timelines. First frame per turn wins.
+        TreeMap<Integer, JsonNode> byTurn = new TreeMap<>();
         for (String event : events) {
             JsonNode node;
             try {
@@ -116,11 +120,7 @@ public class RecordingController {
                     if (node.path("round").asInt(0) != round) {
                         break;
                     }
-                    if (frameIndex % stride == 0) {
-                        frames.add(node);
-                    }
-                    lastFrame = node;
-                    frameIndex++;
+                    byTurn.putIfAbsent(node.path("turn").asInt(0), node);
                 }
                 default -> {
                     // shots/hits/errors are not visualizer frames
@@ -130,9 +130,20 @@ public class RecordingController {
         if (started == null) {
             return null;
         }
-        if (lastFrame != null && (frames.isEmpty()
-                || frames.get(frames.size() - 1) != lastFrame)) {
-            frames.add(lastFrame);
+        ArrayNode frames = MAPPER.createArrayNode();
+        long frameIndex = 0;
+        for (JsonNode node : byTurn.values()) {
+            if (frameIndex % stride == 0) {
+                frames.add(node);
+            }
+            frameIndex++;
+        }
+        if (!byTurn.isEmpty()) {
+            JsonNode lastFrame = byTurn.lastEntry().getValue();
+            if (frames.isEmpty()
+                    || frames.get(frames.size() - 1) != lastFrame) {
+                frames.add(lastFrame);
+            }
         }
         ObjectNode replay = MAPPER.createObjectNode();
         replay.put("battle_id", battleId);
