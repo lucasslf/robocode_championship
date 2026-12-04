@@ -1,7 +1,8 @@
 # Battle runner service — design
 
 Status: proposal, 2026-12-04, adversarially reviewed same day.
-Supersedes in-process battles in battle-service when implemented.
+Slice 1 (sandbox process per battle, below) implemented 2026-12-04;
+the rest is still proposal.
 
 **Hard gate**: strictly anti-cheating results are only achievable
 when the engine runs on the trusted side and each robot is its own
@@ -292,6 +293,21 @@ enforced at enqueue time, not in the runner.
 1. Extract runner: supervisor + sandbox entrypoint around the
    existing engine; battle-service enqueues instead of running
    in-process. Recording to object storage; replay reads it.
+   - Slice 1 (done 2026-12-04, in battle-service): each battle
+     spawns a sandbox JVM running the engine jar (DemoBattle)
+     with scrubbed environment, heap cap
+     (`BATTLE_SANDBOX_XMX`, default 512m), wall-clock deadline
+     (`BATTLE_DEADLINE_SECONDS`, default 180, destroyForcibly),
+     stdout/stderr/recording temp files with size caps, results
+     parsed from BattleResult lines (exactly 2, battleId checked),
+     recording stored via the existing RecordingStore. Engine jar
+     at `BATTLE_ENGINE_JAR` (default `/battle-engine.jar`, copied
+     into the runtime image); missing jar falls back to in-process
+     with a loud log (dev/tests only). Still missing from the
+     design: separate runner service/queue, network namespace,
+     distinct UID/seccomp, jar hash verification, recording to
+     object storage, forfeit semantics (timeout/crash currently
+     just fails the battle, no BattleFinished).
 2. Recording validator in supervisor; score recomputed from events.
 3. Signing: platform signs requests, supervisor signs results
    (keys in SSM/KMS; sandbox never sees them).
