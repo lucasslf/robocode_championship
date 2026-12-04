@@ -35,6 +35,17 @@ def ladder_standings(ladder):
     return jsonify(public_ladders.ladder_standings(ladder))
 
 
+@bp.route('/<ladder>/robots/<robot_id>', methods=['GET'])
+def robot_details(ladder, robot_id):
+    if ladder not in public_ladders.LADDERS:
+        return jsonify(error='ladder not found'), 404
+    public_ladders.try_sync_memberships()
+    details = public_ladders.robot_details(ladder, robot_id)
+    if details is None:
+        return jsonify(error='robot not found in ladder'), 404
+    return jsonify(details)
+
+
 @bp.route('/sync', methods=['POST'])
 @require_admin
 def sync():
