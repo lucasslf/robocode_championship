@@ -24,6 +24,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 
 @Component
@@ -70,10 +71,20 @@ public class BattleManager {
                 return thread;
             });
 
+    // Battle ids already accepted by this process: a duplicate
+    // BattleCreated delivery must not run (and record) the same
+    // battle twice.
+    private final java.util.Set<UUID> seenBattles =
+            ConcurrentHashMap.newKeySet();
+
     int robotLookupMaxAttempts = 5;
     long robotLookupRetryDelayMillis = 2000;
 
     public void runBattle(Battle battle){
+        if (!seenBattles.add(battle.getId())) {
+            System.out.println("Ignoring duplicate battle " + battle.getId());
+            return;
+        }
         System.out.println("Preparing battle "+battle);
         List<UUID> robot_ids = new ArrayList<UUID>(){{
             add(battle.getRobot1()); add(battle.getRobot2());}};
