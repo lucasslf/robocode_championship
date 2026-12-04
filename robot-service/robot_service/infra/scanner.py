@@ -36,7 +36,7 @@ logger = logging.getLogger(__name__)
 
 MAX_JAR_BYTES = 1_048_576
 MAX_TOTAL_UNCOMPRESSED_BYTES = 10 * 1_048_576
-MAX_ENTRIES = 200
+MAX_ENTRIES = 5000
 
 _ROBOT_BASE_CLASSES = frozenset({
     'robocode/Robot',
@@ -65,7 +65,6 @@ _DENYLIST_CLASSES = frozenset({
     'java/io/FileOutputStream',
     'java/io/RandomAccessFile',
     'java/io/ObjectInputStream',
-    'java/lang/Runtime',
     'java/lang/ProcessBuilder',
     'java/lang/ClassLoader',
     'sun/misc/Unsafe',
@@ -97,7 +96,18 @@ _DENYLIST_MEMBERS = frozenset({
     ('java/lang/invoke/MethodHandles', 'lookup'),
     ('java/lang/invoke/MethodHandles', 'publicLookup'),
     ('java/lang/invoke/MethodHandles', 'privateLookupIn'),
+    # Runtime is member-level: legit bots query freeMemory() etc.
+    # (SilverSurfer, X2); only process/native/shutdown hooks are out.
+    ('java/lang/Runtime', 'exec'),
+    ('java/lang/Runtime', 'halt'),
+    ('java/lang/Runtime', 'load'),
+    ('java/lang/Runtime', 'loadLibrary'),
+    ('java/lang/Runtime', 'addShutdownHook'),
 })
+
+# reflect/Array is a benign dynamic-array utility (PulsarMax);
+# the rest of java/lang/reflect/ stays denied.
+_ALLOWED_REFLECT_CLASSES = frozenset({'java/lang/reflect/Array'})
 
 _NATIVE_FLAG = 0x0100
 _READ_CHUNK = 65536
@@ -291,6 +301,30 @@ def _robot_properties_names(names):
     ]
 
 
+def _find_robot_properties(zf, infos_by_name=None, budget=None):
+    """(name, props, bytes_read) of the one .properties declaring
+    robot.classname, else (None, count, bytes_read).
+
+    Jars legitimately carry other .properties files (Tomcat bundles
+    a Gradle cache.properties); only robot declarations count.
+    """
+    found = []
+    used_total = 0
+    for name in _robot_properties_names(zf.namelist()):
+        if infos_by_name is not None:
+            data, used = _read_entry_capped(
+                zf, infos_by_name[name], budget - used_total)
+            used_total += used
+        else:
+            data = zf.read(name)
+        props = _parse_properties(data)
+        if props.get('robot.classname'):
+            found.append((name, props))
+    if len(found) != 1:
+        return None, len(found), used_total
+    return found[0][0], found[0][1], used_total
+
+
 def scan_jar_bytes(data, legacy_import=False):
     """Scan jar bytes; return a list of rejection reasons (empty = pass).
 
@@ -305,10 +339,10 @@ def scan_jar_bytes(data, legacy_import=False):
 
     with zf:
         infos = zf.infolist()
-        # Legacy mega bots legitimately bundle many classes/data
-        # files (Hadur 316 entries, Saguaro 1489); the tight entry
-        # cap stays for public uploads.
-        max_entries = 5000 if legacy_import else MAX_ENTRIES
+        # Mega bots legitimately bundle many classes/data files
+        # (Hadur 316 entries, Saguaro 1489); size caps below are
+        # the real zip-bomb guard, entry count is just sanity.
+        max_entries = MAX_ENTRIES
         if len(infos) > max_entries:
             return [f'jar has {len(infos)} entries, over the {max_entries} limit']
 
@@ -339,26 +373,21 @@ def scan_jar_bytes(data, legacy_import=False):
                 f'{MAX_TOTAL_UNCOMPRESSED_BYTES} byte limit'
             ]
 
-        properties_names = _robot_properties_names(names)
-        if len(properties_names) != 1:
-            return [
-                'jar must contain exactly one .properties file, '
-                f'found {len(properties_names)}'
-            ]
-
         budget = MAX_TOTAL_UNCOMPRESSED_BYTES
         infos_by_name = {info.filename: info for info in infos}
         try:
-            props_data, used = _read_entry_capped(
-                zf, infos_by_name[properties_names[0]], budget
-            )
+            _, props, used = _find_robot_properties(
+                zf, infos_by_name, budget)
         except _OverBudget:
             return ['total uncompressed size exceeds the '
                     f'{MAX_TOTAL_UNCOMPRESSED_BYTES} byte limit']
         budget -= used
-        classname = _parse_properties(props_data).get('robot.classname')
-        if not classname:
-            return ['the .properties file has no robot.classname']
+        if props is None or isinstance(props, int):
+            return [
+                'jar must contain exactly one .properties file with '
+                f'robot.classname, found {props}'
+            ]
+        classname = props.get('robot.classname')
 
         class_names = {
             name for name in names
@@ -434,6 +463,8 @@ def scan_jar_bytes(data, legacy_import=False):
                     continue
                 if cls in _DENYLIST_CLASSES:
                     findings.append(f'references {cls}')
+                elif cls in _ALLOWED_REFLECT_CLASSES:
+                    continue
                 elif any(cls.startswith(prefix) for prefix in _DENYLIST_CLASS_PREFIXES):
                     findings.append(f'references {cls}')
             for cls, member in sorted(info.members):
@@ -489,11 +520,11 @@ def extract_robot_metadata(file):
     except zipfile.BadZipFile:
         raise ValueError('not a valid jar file')
     with zf:
-        properties = _robot_properties_names(zf.namelist())
-        if len(properties) != 1:
+        _, props, _ = _find_robot_properties(zf)
+        if props is None or isinstance(props, int):
             raise ValueError(
-                'jar must contain exactly one .properties file')
-        props = _parse_properties(zf.read(properties[0]))
+                'jar must contain exactly one .properties file with '
+                'robot.classname')
     classname = props.get('robot.classname')
     if not classname:
         raise ValueError('the .properties file has no robot.classname')

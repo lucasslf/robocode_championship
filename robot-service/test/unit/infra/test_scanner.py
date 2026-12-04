@@ -132,12 +132,23 @@ class TestStructuralLimits:
         findings = scan_jar_bytes(data)
         assert any('exactly one .properties file' in f for f in findings), findings
 
-    def test_two_properties_files(self):
+    def test_extra_non_robot_properties_file_is_ignored(self):
+        # Tomcat bundles a Gradle cache.properties; only files
+        # declaring robot.classname count.
         cls, props = _benign_class_and_props()
         data = _build_jar([
             ('fixtures/BenignUtilRobot.class', cls),
             ('fixtures/BenignUtilRobot.properties', props),
             ('extra.properties', b'foo=bar\n'),
+        ])
+        assert scan_jar_bytes(data) == []
+
+    def test_two_robot_properties_files(self):
+        cls, props = _benign_class_and_props()
+        data = _build_jar([
+            ('fixtures/BenignUtilRobot.class', cls),
+            ('fixtures/BenignUtilRobot.properties', props),
+            ('other.properties', props),
         ])
         findings = scan_jar_bytes(data)
         assert any('exactly one .properties file' in f for f in findings), findings
@@ -179,7 +190,7 @@ class TestStructuralLimits:
             ('fixtures/BenignUtilRobot.properties', b'robot.version=1.0\n'),
         ])
         findings = scan_jar_bytes(data)
-        assert any('no robot.classname' in f for f in findings), findings
+        assert any('robot.classname' in f for f in findings), findings
 
     def test_duplicate_entries(self):
         cls, props = _benign_class_and_props()
@@ -258,7 +269,7 @@ class TestStructuralLimits:
             ('fixtures/BenignUtilRobot.properties', b'robot.classname\n'),
         ])
         findings = scan_jar_bytes(data)
-        assert any('no robot.classname' in f for f in findings), findings
+        assert any('robot.classname' in f for f in findings), findings
 
 
 class TestScanRobotJar:
@@ -294,12 +305,12 @@ class TestScanRobotJar:
 
 class TestLegacyImportEntryLimit:
 
-    def test_many_entries_rejected_publicly_allowed_for_legacy(self):
+    def test_mega_bot_entry_count_passes_publicly(self):
+        # Hadur has 316 entries, Saguaro 1489; entry cap must not
+        # reject the best legacy bots on public upload.
         cls, props = _benign_class_and_props()
         entries = [
             ('fixtures/BenignUtilRobot.class', cls),
             ('fixtures/BenignUtilRobot.properties', props),
-        ] + [(f'fixtures/data{i}.txt', b'x') for i in range(MAX_ENTRIES)]
-        data = _build_jar(entries)
-        assert scan_jar_bytes(data)
-        assert scan_jar_bytes(data, legacy_import=True) == []
+        ] + [(f'fixtures/data{i}.txt', b'x') for i in range(1500)]
+        assert scan_jar_bytes(_build_jar(entries)) == []
