@@ -2276,7 +2276,7 @@ public final class EngineSelfTest {
                 SkipFreezeRobot.endY - SkipFreezeRobot.startY);
         double remainingDrop = 1000 - SkipFreezeRobot.distRemainingAfter;
         check("skip-freeze: turns were skipped", SkipFreezeRobot.skipped > 0);
-        check("skip-freeze: displacement exceeds remaining drop (freeze)",
+        check("skip-freeze: displacement exceeds remaining drop (freeze) disp=" + displacement + " drop=" + remainingDrop + " skipped=" + SkipFreezeRobot.skipped,
                 displacement > remainingDrop + 10);
         check("skip-freeze: gun overshoots commanded 180 deg",
                 SkipFreezeRobot.gunTurned > 190);
