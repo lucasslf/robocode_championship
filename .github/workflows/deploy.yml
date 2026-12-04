@@ -1,0 +1,80 @@
+name: Deploy
+
+# Auto-deploy on merge to master: GitHub OIDC -> AWS role ->
+# SSM Run Command on the robocode host (no SSH, no stored AWS keys).
+# Setup: docs/aws-auto-deploy.md
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy to robocode host
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: production
+    steps:
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ca-central-1
+
+      - name: Deploy via SSM
+        env:
+          INSTANCE_ID: ${{ vars.ROBOCODE_INSTANCE_ID }}
+          SHA: ${{ github.sha }}
+        run: |
+          cat > /tmp/params.json <<JSON
+          {"commands":[
+            "set -e",
+            "cd /opt/robocode",
+            "sudo -u ubuntu git fetch origin master",
+            "sudo -u ubuntu git checkout -f $SHA",
+            "sudo -u ubuntu docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build",
+            "sleep 20",
+            "sudo -u ubuntu docker compose -f docker-compose.yml -f docker-compose.prod.yml ps"
+          ]}
+          JSON
+          CMD_ID=$(aws ssm send-command \
+            --instance-ids "$INSTANCE_ID" \
+            --document-name AWS-RunShellScript \
+            --comment "Deploy $SHA" \
+            --parameters file:///tmp/params.json \
+            --query 'Command.CommandId' --output text)
+          echo "SSM command: $CMD_ID"
+          for i in $(seq 1 120); do
+            STATUS=$(aws ssm get-command-invocation \
+              --command-id "$CMD_ID" --instance-id "$INSTANCE_ID" \
+              --query Status --output text 2>/dev/null || echo Pending)
+            echo "status: $STATUS"
+            case "$STATUS" in
+              Success) break ;;
+              Failed|Cancelled|TimedOut)
+                aws ssm get-command-invocation \
+                  --command-id "$CMD_ID" --instance-id "$INSTANCE_ID" \
+                  --query StandardErrorContent --output text
+                exit 1 ;;
+            esac
+            sleep 10
+          done
+          [ "$STATUS" = "Success" ]
+
+      - name: Health check
+        run: |
+          for i in $(seq 1 12); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' \
+              --max-time 15 https://15-157-82-230.sslip.io/ || echo 000)
+            echo "health: $code"
+            [ "$code" = "200" ] && exit 0
+            sleep 10
+          done
+          exit 1
