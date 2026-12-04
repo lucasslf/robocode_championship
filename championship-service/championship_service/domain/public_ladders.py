@@ -67,8 +67,9 @@ class LadderConfig:
     promotion_interval_days: int = 7
     access_rounds: int = 10
     main_rounds: int = 35
-    battles_per_pairing: int = 3
+    battles_per_pairing: int = 10
     scheduler_batch_limit: int = 100
+    scheduler_max_pending: int = 8
     scheduler_interval_seconds: int = 0
 
     @classmethod
@@ -81,9 +82,11 @@ class LadderConfig:
             access_rounds=_env_int('PUBLIC_LADDER_ACCESS_ROUNDS', 10),
             main_rounds=_env_int('PUBLIC_LADDER_MAIN_ROUNDS', 35),
             battles_per_pairing=_env_int(
-                'PUBLIC_LADDER_BATTLES_PER_PAIRING', 3),
+                'PUBLIC_LADDER_BATTLES_PER_PAIRING', 10),
             scheduler_batch_limit=_env_int(
                 'PUBLIC_LADDER_SCHEDULER_BATCH_LIMIT', 100),
+            scheduler_max_pending=_env_int(
+                'PUBLIC_LADDER_SCHEDULER_MAX_PENDING', 8),
             scheduler_interval_seconds=_env_int(
                 'PUBLIC_LADDER_SCHEDULER_INTERVAL_SECONDS', 0, minimum=0),
         )
@@ -101,6 +104,7 @@ class LadderConfig:
             'main_rounds': self.main_rounds,
             'battles_per_pairing': self.battles_per_pairing,
             'scheduler_batch_limit': self.scheduler_batch_limit,
+            'scheduler_max_pending': self.scheduler_max_pending,
             'scheduler_interval_seconds': self.scheduler_interval_seconds,
         }
 
@@ -571,6 +575,13 @@ def schedule_battles(producer, config=None, limit=None, sync=True):
     if limit is None:
         limit = config.scheduler_batch_limit
     limit = max(0, min(int(limit), 1000))
+    # Keep only a small queue ahead of the battle pool: with the
+    # scheduler ticking every minute, topping up to max_pending
+    # keeps workers busy back-to-back without flooding Kafka/the
+    # executor queue (the overload mode bounded in PR #59).
+    pending = BattleResultRecord.query.filter_by(
+        status='pending').count()
+    limit = min(limit, max(0, config.scheduler_max_pending - pending))
     plan = plan_battles(config, limit)
 
     scheduled = []
@@ -718,13 +729,13 @@ def init_scheduler_loop(app, producer):
 
     def loop():
         while True:
-            time.sleep(interval)
             try:
                 with app.app_context():
                     run_promotion(config=config)
                     schedule_battles(producer, config=config)
             except Exception:
                 logger.exception('Public ladder scheduler tick failed')
+            time.sleep(interval)
 
     thread = threading.Thread(
         target=loop, name='public-ladder-scheduler', daemon=True)

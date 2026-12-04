@@ -184,7 +184,7 @@ class TestScheduler:
         robots = [_robot(f'H{i}') for i in range(4)]
         public_ladders.sync_memberships(robots)
         producer = FakeProducer()
-        config = LadderConfig(battles_per_pairing=3)
+        config = LadderConfig(battles_per_pairing=3, scheduler_max_pending=100)
         first = public_ladders.schedule_battles(
             producer, config=config, limit=6, sync=False)
         assert first['scheduled'] == 6  # every pairing once
@@ -194,6 +194,23 @@ class TestScheduler:
         pairings = [tuple(sorted((b['robot_1'], b['robot_2'])))
                     for b in first['battles'] + second['battles']]
         assert len(set(pairings)) == 6
+
+    def test_scheduler_tops_up_only_to_max_pending(self, app):
+        robots = [_robot(f'H{i}') for i in range(4)]
+        public_ladders.sync_memberships(robots)
+        producer = FakeProducer()
+        config = LadderConfig(battles_per_pairing=10,
+                              scheduler_max_pending=3)
+        first = public_ladders.schedule_battles(
+            producer, config=config, sync=False)
+        assert first['scheduled'] == 3
+        second = public_ladders.schedule_battles(
+            producer, config=config, sync=False)
+        assert second['scheduled'] == 0  # queue already full
+        _finish(first['battles'][0], 500, 500)
+        third = public_ladders.schedule_battles(
+            producer, config=config, sync=False)
+        assert third['scheduled'] == 1  # one slot freed
 
     def test_standings_aps_pairings_provisional(self, app):
         robots = [_robot('A'), _robot('B'), _robot('C')]
