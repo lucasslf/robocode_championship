@@ -518,9 +518,12 @@ def _pairing_counts(ladder, entries_by_robot):
 
 def plan_battles(config, limit):
     """Deterministic schedule plan: missing pairings first, then the
-    lowest battle counts, across all ladders/divisions. Simulated
-    dual counting means a planned human battle also fills the mega
-    pairing, so it is not planned again there."""
+    lowest battle counts, across all ladders/divisions. Ties break
+    toward the division with the lowest mean pairing count, so a
+    small/new ladder (e.g. AI with two robots) is not starved behind
+    every missing pairing of a large ladder. Simulated dual counting
+    means a planned human battle also fills the mega pairing, so it
+    is not planned again there."""
     memberships = {}
     counts = {}
     for ladder in LADDERS:
@@ -532,18 +535,25 @@ def plan_battles(config, limit):
     plan = []
     while len(plan) < limit:
         best = None
-        for ladder_index, ladder in enumerate(LADDERS):
+        for ladder in LADDERS:
             active = [e for e in memberships[ladder].values() if e.active]
             for division_index, division in enumerate(DIVISIONS):
                 members = sorted(
                     (e for e in active if e.division == division),
                     key=lambda e: e.robot_id)
+                possible = len(members) * (len(members) - 1) // 2
+                if not possible:
+                    continue
+                load = sum(
+                    counts[ladder].get(
+                        tuple(sorted((a.robot_id, b.robot_id))), 0)
+                    for a, b in combinations(members, 2)) / possible
                 for entry_1, entry_2 in combinations(members, 2):
                     pairing = (entry_1.robot_id, entry_2.robot_id)
                     count = counts[ladder].get(pairing, 0)
                     if count >= config.battles_per_pairing:
                         continue
-                    key = (count, ladder_index, division_index, pairing)
+                    key = (count, load, division_index, pairing)
                     if best is None or key < best[0]:
                         best = (key, ladder, division, entry_1, entry_2)
         if best is None:

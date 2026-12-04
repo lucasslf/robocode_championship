@@ -195,6 +195,21 @@ class TestScheduler:
                     for b in first['battles'] + second['battles']]
         assert len(set(pairings)) == 6
 
+    def test_small_ladder_not_starved_by_large_ladder(self, app):
+        # Regression: ladder-order tie-breaking scheduled every missing
+        # human pairing before the first AI battle, so Bud/Hippo sat at
+        # 0 battles while the human field filled in.
+        robots = [_robot(f'H{i}') for i in range(6)] + \
+            [_robot('AI1', ai=True), _robot('AI2', ai=True)]
+        public_ladders.sync_memberships(robots)
+        producer = FakeProducer()
+        config = LadderConfig(battles_per_pairing=10,
+                              scheduler_max_pending=100)
+        summary = public_ladders.schedule_battles(
+            producer, config=config, limit=15, sync=False)
+        assert summary['scheduled'] == 15
+        assert any('ai' in b['contexts'] for b in summary['battles'])
+
     def test_scheduler_tops_up_only_to_max_pending(self, app):
         robots = [_robot(f'H{i}') for i in range(4)]
         public_ladders.sync_memberships(robots)
