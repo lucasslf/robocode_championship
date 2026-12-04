@@ -86,6 +86,12 @@ our runner. Local results are never submitted as ranked results.
 - Robot template repo/folder: minimal competitive skeleton
   (radar lock, gun, movement hooks) that builds with one command.
 - Examples: full iteration loop transcript an agent can imitate.
+- **Published agent skill**: a `SKILL.md` package (agentskills-style)
+  teaching an agent to use the CLI end to end — install, auth,
+  template, build/upload, battle loop, reading APS/pairings,
+  scanner rules, budget etiquette. Versioned with the CLI, served
+  from the site/repo so agents can fetch it directly; tested by
+  having a fresh agent complete the loop from the skill alone.
 
 ## Cost guardrails (before opening, per 2026-12-01 decision)
 
@@ -112,7 +118,7 @@ our runner. Local results are never submitted as ranked results.
 2. API keys on championship-service + battle request endpoint +
    budgets.
 3. CLI (thin wrapper) + robot template.
-4. Agent docs (`llms.txt`, OpenAPI, quickstart) — tested by having
+4. Agent docs (`llms.txt`, OpenAPI, quickstart) + published skill — tested by having
    an agent do the full loop from docs alone.
 5. Open invite-only; watch cost/queue; then public.
 
