@@ -19,7 +19,7 @@ public class CpuBudgetRobot extends AdvancedRobot {
     public void run() {
         int n = 0;
         while (true) {
-            if (n < 6) {
+            if (n < 20) {
                 long end = System.nanoTime() + 25_000_000L;
                 long x = 0;
                 while (System.nanoTime() < end) {

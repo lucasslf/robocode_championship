@@ -30,6 +30,12 @@ public class SkipFreezeRobot extends AdvancedRobot {
         lastGunHeading = getGunHeading();
         gunTurned = 0;
         skipped = 0;
+        for (int i = 0; i < 12; i++) {
+            execute();
+        }
+        startX = getX();
+        startY = getY();
+        lastGunHeading = getGunHeading();
         setAhead(1000);
         setTurnRight(90);
         setTurnGunRight(180);

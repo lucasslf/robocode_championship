@@ -380,8 +380,12 @@ public final class BattleEngine {
      * Waits until every live, non-done robot is parked for this
      * turn or has exhausted its per-robot CPU budget (pass 3).
      * Each host is charged its own thread CPU time against
-     * {@code maxTurnWaitMillis} (ten times that on the first turn,
-     * the old engine's slice — probe-proven 2026-12-02), so a
+     * {@code maxTurnWaitMillis} (100x that on the first 10 turns of a
+     * round: class loading/JIT/static init for a fresh robot
+     * instance regularly exceeds the old engine's calibrated 10x
+     * slice on a contended host, and the resulting skipped-turn
+     * notices dispatched before the first scan crash real bots —
+     * BeepBoop NPE'd in round 1 of every live battle), so a
      * heavy opponent cannot starve a light robot the way the
      * earlier shared wall-clock deadline did: a starved robot
      * consumes little CPU, so the engine keeps waiting for it to
@@ -417,7 +421,7 @@ public final class BattleEngine {
                     continue;
                 }
                 long budgetMillis = config.maxTurnWaitMillis()
-                        * (host.cpuPhaseStartTurn == 0 ? 10L : 1L);
+                        * (host.cpuPhaseStartTurn < 10 ? 100L : 1L);
                 boolean overCpu = host.cpuBudgetExceeded(budgetMillis * 1_000_000L);
                 Thread.State threadState = host.threadState();
                 // BLOCKED is excluded: a light robot blocked on the
@@ -425,8 +429,10 @@ public final class BattleEngine {
                 // starved, not sleeping, and must not be skipped.
                 boolean sleepingOrBlocked = threadState == Thread.State.TIMED_WAITING
                         || threadState == Thread.State.WAITING;
+                long wallLimitMillis = config.maxTurnWallMillis()
+                        * (host.cpuPhaseStartTurn < 10 ? 10L : 1L);
                 boolean over = overCpu
-                        || wallMillis >= config.maxTurnWallMillis()
+                        || wallMillis >= wallLimitMillis
                         || (sleepingOrBlocked && wallMillis >= budgetMillis);
                 if (!over) {
                     allReady = false;
@@ -435,7 +441,7 @@ public final class BattleEngine {
                 // Pace skipped turns at the budget (capped by the
                 // wall safety bound): do not advance faster than
                 // one budget of wall time per skipped turn.
-                long paceMillis = Math.min(budgetMillis, config.maxTurnWallMillis());
+                long paceMillis = Math.min(budgetMillis, wallLimitMillis);
                 if (wallMillis < paceMillis) {
                     allReady = false;
                     break;
