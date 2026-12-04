@@ -290,3 +290,16 @@ class TestScanRobotJar:
 
         with pytest.raises(ValueError, match='could not be re-read'):
             scan_robot_jar(Unseekable())
+
+
+class TestLegacyImportEntryLimit:
+
+    def test_many_entries_rejected_publicly_allowed_for_legacy(self):
+        cls, props = _benign_class_and_props()
+        entries = [
+            ('fixtures/BenignUtilRobot.class', cls),
+            ('fixtures/BenignUtilRobot.properties', props),
+        ] + [(f'fixtures/data{i}.txt', b'x') for i in range(MAX_ENTRIES)]
+        data = _build_jar(entries)
+        assert scan_jar_bytes(data)
+        assert scan_jar_bytes(data, legacy_import=True) == []
