@@ -22,7 +22,6 @@ import org.springframework.web.server.ResponseStatusException;
 
 import java.util.List;
 import java.util.UUID;
-import java.util.regex.Pattern;
 
 /**
  * Replay data for the web visualizer (app slice 10).
@@ -58,19 +57,17 @@ public class RecordingController {
                     HttpStatus.BAD_REQUEST, "stride must be between 1 and 10");
         }
         String id = battleId.toString();
-        // Event JSON is written by the engine with a fixed field
-        // order, so anchored regexes select exactly the events the
-        // visualizer needs without loading the whole recording.
-        String turnPrefix = "^\\{\"type\":\"turn\",\"battleId\":\""
-                + Pattern.quote(id) + "\",\"round\":" + round + ",";
+        // Indexed type/round fields (see MongoRecordingStore) select
+        // exactly the events the visualizer needs; regexing the event
+        // JSON over a whole recording is far too slow.
         Criteria wanted = new Criteria().andOperator(
                 Criteria.where("battleId").is(id),
                 new Criteria().orOperator(
-                        Criteria.where("event").regex(
-                                "^\\{\"type\":\"battle_started\","),
-                        Criteria.where("event").regex(
-                                "^\\{\"type\":\"round_started\","),
-                        Criteria.where("event").regex(turnPrefix)));
+                        Criteria.where("type").is("battle_started"),
+                        Criteria.where("type").is("round_started"),
+                        new Criteria().andOperator(
+                                Criteria.where("type").is("turn"),
+                                Criteria.where("round").is(round))));
         Query query = new Query(wanted)
                 .with(Sort.by(Sort.Direction.ASC, "seq"));
         query.fields().include("event").exclude("_id");
