@@ -1,11 +1,15 @@
+import Link from "next/link";
+
 import type { PublicLadder, PublicLadderStanding } from "@/lib/api";
 
 import { HelpTip } from "./HelpTip";
 
 function DivisionTable({
+  ladder,
   title,
   rows,
 }: {
+  ladder: string;
   title: string;
   rows: PublicLadderStanding[];
 }) {
@@ -31,8 +35,12 @@ function DivisionTable({
               <tr key={row.robot_id}>
                 <td>{row.rank}</td>
                 <td>
-                  {row.robot_name ?? row.robot_id.slice(0, 8)}
-                  {row.version_label ? ` ${row.version_label}` : ""}
+                  <Link
+                    href={`/public-ladders/${ladder}/robots/${row.robot_id}`}
+                  >
+                    {row.robot_name ?? row.robot_id.slice(0, 8)}
+                    {row.version_label ? ` ${row.version_label}` : ""}
+                  </Link>
                   {row.provisional ? (
                     <>
                       {" "}
@@ -57,8 +65,9 @@ export function PublicLadderView({ ladder }: { ladder: PublicLadder }) {
   return (
     <section className="card" aria-label={`${ladder.name} standings`}>
       <h2>{ladder.name}</h2>
-      <DivisionTable title="Main division" rows={ladder.divisions.main} />
+      <DivisionTable ladder={ladder.ladder} title="Main division" rows={ladder.divisions.main} />
       <DivisionTable
+        ladder={ladder.ladder}
         title="Access division"
         rows={ladder.divisions.access}
       />
