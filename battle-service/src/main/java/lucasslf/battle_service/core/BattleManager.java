@@ -17,7 +17,9 @@ import org.springframework.stereotype.Component;
 
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -79,6 +81,15 @@ public class BattleManager {
 
     int robotLookupMaxAttempts = 5;
     long robotLookupRetryDelayMillis = 2000;
+
+    /**
+     * Battle-runner slice 1: battles run in a sandbox JVM (see
+     * SandboxBattleRunner), not in this process. Package-visible so
+     * tests can point at a missing jar and exercise the fallback.
+     */
+    Path engineJar = SandboxBattleRunner.engineJarFromEnv(System.getenv());
+    Duration battleDeadline = SandboxBattleRunner.deadlineFromEnv(System.getenv());
+    String sandboxXmx = SandboxBattleRunner.xmxFromEnv(System.getenv());
 
     public void runBattle(Battle battle){
         if (!seenBattles.add(battle.getId())) {
@@ -155,10 +166,9 @@ public class BattleManager {
         }
 
         // Battles run on their own thread, as before: the Kafka consumer
-        // must not block for a whole battle. The old code spawned a
-        // runner process here; the new engine runs in-process instead
-        // (Phase 4 slice 9), so there is no process and no Robocode jar
-        // left to spawn.
+        // must not block for a whole battle. Each battle spawns a
+        // sandbox JVM (battle-runner slice 1); robot code no longer
+        // runs in this process.
         // Download entry jars that are not on disk yet (legacy robots
         // were downloaded on RobotCreated). Serialized so concurrent
         // battles sharing a version do not write the same file.
@@ -169,21 +179,63 @@ public class BattleManager {
             System.out.println("BATTLE " + battle + " FAILED! " + e.getMessage());
             return;
         }
-        battleExecutor.submit(() -> runBattleInProcess(battle, robot1, robot2));
+        battleExecutor.submit(() -> runBattleExecution(battle, robot1, robot2));
     }
 
     /**
-     * Runs one battle in-process on the lean engine and sends the
-     * BattleFinished event. The two robots' jars (already downloaded
-     * into {@code robots/} by RobotDownloader) load through the
-     * engine's RobotLoader, which reads the robot class from each
-     * jar's .properties file — existing jars run unchanged.
-     *
-     * <p>The recording is stored in Mongo through {@link RecordingStore}
-     * when one is wired in (production); without one (unit tests) the
-     * recording is discarded. Recording storage is best-effort and
-     * runs after the results are computed, so a recording failure can
-     * never lose the BattleFinished event.
+     * Runs one battle and sends the BattleFinished event. Normally
+     * the battle runs in a sandbox JVM (SandboxBattleRunner). Only
+     * when the engine jar is missing (dev/unit tests without the
+     * Docker image) does it fall back to running in-process, loudly:
+     * production images always carry the jar at BATTLE_ENGINE_JAR.
+     */
+    void runBattleExecution(Battle battle, Robot robot1, Robot robot2) {
+        if (!Files.isRegularFile(engineJar)) {
+            System.err.println("WARNING: engine jar " + engineJar
+                    + " not found; running battle " + battle.getId()
+                    + " IN-PROCESS (dev/test fallback only — robot code"
+                    + " shares the battle-service JVM)");
+            runBattleInProcess(battle, robot1, robot2);
+            return;
+        }
+        BattleConfig config = battle.getRounds() != null && battle.getRounds() > 0
+                ? battleConfig.withRounds(battle.getRounds())
+                : battleConfig;
+        SandboxBattleRunner runner = new SandboxBattleRunner(
+                engineJar, battleDeadline, sandboxXmx, recordingStore);
+        List<BattleResult> results;
+        try {
+            results = runner.run(battle.getId(),
+                    Paths.get(RobotDownloader.BASE_DIR, robot1.getFileName()),
+                    Paths.get(RobotDownloader.BASE_DIR, robot2.getFileName()),
+                    config);
+        } catch (IOException e) {
+            // Sandbox timeout/crash/bad output: the battle fails, no
+            // event is sent — same failure behavior as before.
+            // (Forfeit semantics are a later slice.)
+            System.out.println("BATTLE " + battle + " FAILED! " + e.getMessage());
+            return;
+        }
+        sendBattleFinished(battle, results.get(0), results.get(1));
+    }
+
+    private void sendBattleFinished(Battle battle, BattleResult result1,
+                                    BattleResult result2) {
+        BattleFinishedEvent event = new BattleFinishedEvent(
+                battle.getChampionshipId(), battle.getRobot1(), battle.getRobot2(),
+                result1, result2);
+        messageSender.sendBattleFinishedEvent(event);
+    }
+
+    /**
+     * Dev/test fallback: runs one battle in-process on the lean
+     * engine. The two robots' jars (already downloaded into
+     * {@code robots/} by RobotDownloader) load through the engine's
+     * RobotLoader — existing jars run unchanged. The recording is
+     * stored through {@link RecordingStore} when one is wired in;
+     * without one (unit tests) it is discarded. Recording storage
+     * is best-effort and runs after the results are computed, so a
+     * recording failure can never lose the BattleFinished event.
      */
     private static final Object JAR_DOWNLOAD_LOCK = new Object();
 
@@ -235,12 +287,8 @@ public class BattleManager {
         // map positionally — not by robot name, which the old code did
         // and which breaks when a jar's file name and its robot class
         // disagree.
-        BattleResult result1 = toBattleResult(results.get(0));
-        BattleResult result2 = toBattleResult(results.get(1));
-        BattleFinishedEvent event = new BattleFinishedEvent(
-                battle.getChampionshipId(), battle.getRobot1(), battle.getRobot2(),
-                result1, result2);
-        messageSender.sendBattleFinishedEvent(event);
+        sendBattleFinished(battle,
+                toBattleResult(results.get(0)), toBattleResult(results.get(1)));
     }
 
     /** Maps an engine result onto the BattleFinished payload (same fields, same meaning). */
