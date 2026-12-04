@@ -249,3 +249,38 @@ class TestResultsApi:
             headers={'Authorization': f'Bearer {_token()}'},
         )
         assert response.status_code == 400
+
+
+def test_projection_insert_race_retries_and_keeps_status(app, monkeypatch):
+    """API handler + Kafka listener project ChampionshipCreated at
+    once; the loser hit UNIQUE constraint and 400'd the create
+    (recurring smoke flake). Retry must succeed and a replayed
+    Created must not downgrade ready back to pending."""
+    from sqlalchemy.exc import IntegrityError
+
+    from championship_service.infra.db import db
+
+    championship_id = uuid4()
+    robots = [uuid4(), uuid4()]
+    created = ChampionshipEvent.championship_created(
+        championship_id, 'Race Cup', robots)
+    results.record_championship_event(created)
+    validated = ChampionshipEvent(
+        id=uuid4(), championship_id=championship_id,
+        championship_name=None, robots=None,
+        created_at=datetime.now(timezone.utc),
+        event='ChampionshipValidated')
+    results.record_championship_event(validated)
+
+    real_commit = db.session.commit
+    calls = {'n': 0}
+
+    def flaky_commit():
+        calls['n'] += 1
+        if calls['n'] == 1:
+            raise IntegrityError('INSERT', {}, Exception('UNIQUE'))
+        return real_commit()
+
+    monkeypatch.setattr(db.session, 'commit', flaky_commit)
+    projection = results.record_championship_event(created)
+    assert projection.status == 'ready'
