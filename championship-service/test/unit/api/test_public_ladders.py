@@ -293,10 +293,7 @@ class TestPromotion:
             config=config, force=True, sync=False)
         assert result['ran'] is True
         main = public_ladders.ladder_standings('human')['divisions']['main']
-        assert len(main) == 1  # promotion_count per cycle
-        public_ladders.run_promotion(config=config, force=True, sync=False)
-        main = public_ladders.ladder_standings('human')['divisions']['main']
-        assert len(main) == 2
+        assert len(main) == 2  # vacancies filled in one cycle
         # Full main: next cycle swaps one up, one down.
         result = public_ladders.run_promotion(
             config=config, force=True, sync=False)

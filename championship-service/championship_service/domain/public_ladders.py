@@ -663,7 +663,9 @@ def schedule_battles(producer, config=None, limit=None, sync=True):
 def run_promotion(config=None, force=False, now=None, sync=True):
     """Weekly cycle: top access robots swap with bottom main robots.
 
-    Vacancies in main (below cap) are filled without relegation.
+    Vacancies in main (below cap) are filled completely in one
+    cycle, without relegation; only once main is full does the
+    weekly promotion_count swap apply.
     Only access robots with at least one counted battle (APS known)
     can promote. Admin-triggerable with force=True; otherwise runs
     only when the configured interval has elapsed.
@@ -695,7 +697,7 @@ def run_promotion(config=None, force=False, now=None, sync=True):
                        if row['aps'] is not None]
         vacancies = config.main_cap - len(main_rows)
         if vacancies > 0:
-            promote = access_rows[:min(config.promotion_count, vacancies)]
+            promote = access_rows[:vacancies]
             relegate = []
         elif vacancies < 0:
             promote = []
