@@ -104,7 +104,7 @@ export async function createRobotAction(formData: FormData): Promise<void> {
     redirect(withError("/robots/new", error));
   }
   revalidatePath("/robots");
-  redirect(`/robots/${robotId}`);
+  redirect(`/robots/${robotId}?uploaded=1`);
 }
 
 export async function updateRobotAction(
@@ -144,17 +144,20 @@ export async function createVersionAction(
   formData: FormData,
 ): Promise<void> {
   const { token } = await requireUser();
+  let versionState = "inactive";
   try {
     const upload = new FormData();
     upload.set("file", jarFile(formData));
-    upload.set("activate", formData.get("activate") ? "true" : "false");
+    const activate = Boolean(formData.get("activate"));
+    upload.set("activate", activate ? "true" : "false");
     await createVersion(token, robotId, upload);
+    versionState = activate ? "activated" : "inactive";
   } catch (error) {
     redirect(withError(`/robots/${robotId}`, error));
   }
   revalidatePath("/robots");
   revalidatePath(`/robots/${robotId}`);
-  redirect(`/robots/${robotId}?saved=1`);
+  redirect(`/robots/${robotId}?version=${versionState}`);
 }
 
 export async function activateVersionAction(
@@ -169,7 +172,7 @@ export async function activateVersionAction(
   }
   revalidatePath("/robots");
   revalidatePath(`/robots/${robotId}`);
-  redirect(`/robots/${robotId}?saved=1`);
+  redirect(`/robots/${robotId}?version=activated`);
 }
 
 

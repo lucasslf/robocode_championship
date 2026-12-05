@@ -83,6 +83,10 @@ services:
             # AUTH_SECRET_KEY (32+ chars); ADMIN_* seed first admin.
             - AUTH_SECRET_KEY=${AUTH_SECRET_KEY:-}
             - AUTH_SIGNING_PRIVATE_KEY=${AUTH_SIGNING_PRIVATE_KEY:-}
+            # Kafka event signing (issue #83): dev-only default
+            # keys; production requires real ones via .env.
+            - EVENT_SIGNING_KEYS=${EVENT_SIGNING_KEYS:-championship-service=dev-championship-secret-change-me,battle-service=dev-battle-secret-change-me-0000,robot-service=dev-robot-secret-change-me-00000}
+            - EVENT_SIGNING_KEY_ID=robot-service
             - ADMIN_USERNAME=${ADMIN_USERNAME:-}
             - ADMIN_PASSWORD=${ADMIN_PASSWORD:-}
         volumes:
@@ -106,6 +110,10 @@ services:
             # Verify-only Ed25519 public key (#94): validates JWTs
             # but cannot mint them. Derive with scripts/auth-keys.py.
             - AUTH_VERIFY_PUBLIC_KEY=${AUTH_VERIFY_PUBLIC_KEY:-}
+            # Kafka event signing (issue #83): dev-only default
+            # keys; production requires real ones via .env.
+            - EVENT_SIGNING_KEYS=${EVENT_SIGNING_KEYS:-championship-service=dev-championship-secret-change-me,battle-service=dev-battle-secret-change-me-0000,robot-service=dev-robot-secret-change-me-00000}
+            - EVENT_SIGNING_KEY_ID=championship-service
             # Private-ladder permission checks ask robot-service
             # directly (app slice 5).
             - ROBOT_SERVICE_URL=http://robot-service:8080
@@ -186,6 +194,8 @@ services:
             dockerfile: battle-service/Dockerfile
         environment:
             - BATTLE_ROLE=runner
+            - EVENT_SIGNING_KEYS=${EVENT_SIGNING_KEYS:-championship-service=dev-championship-secret-change-me,battle-service=dev-battle-secret-change-me-0000,robot-service=dev-robot-secret-change-me-00000}
+            - EVENT_SIGNING_KEY_ID=battle-service
             # Slice 5 sandbox OS hardening: drop to uid 10001,
             # network namespace if the platform allows it (auto:
             # probed at startup, logged, never silently claimed).

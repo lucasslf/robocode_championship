@@ -80,9 +80,10 @@ Robot jars are JVM bytecode, so Java, Kotlin, Scala, and Groovy robots
 all work as long as the jar is self-contained (shade your runtime
 dependencies in).
 
-One placeholder: robot painting (`getGraphics()`) is a no-op until a
-visualizer exists. The API is present and safe to call; it draws
-nothing yet.
+Robot painting (`onPaint` / `getGraphics()`), console output, debug
+properties, and robot colors are captured into the recording
+(schema v2, bounded — see docs/recording-schema.md) and rendered
+by the replay visualizer.
 
 ## Security posture
 
@@ -175,6 +176,17 @@ Configuration via environment (compose passes these through from
   invite codes for everyone else. Remove `ADMIN_PASSWORD` from the
   environment after seeding.
 - `AUTH_TOKEN_TTL_HOURS` — optional token lifetime (default 24).
+- `EVENT_SIGNING_KEYS` — per-service Kafka event signing keys
+  (issue #83): comma-separated `key-id=secret` pairs, one per
+  service (`championship-service`, `battle-service`,
+  `robot-service`). Producers HMAC-sign event payloads; consumers
+  reject unsigned/forged events and events signed by the wrong
+  service. Compose carries dev-only defaults for local/smoke;
+  production requires real secrets in `.env` (source them from
+  SSM like `AUTH_SECRET_KEY`). Rotate by adding
+  `<service>/v2=<new secret>` everywhere, flipping that service's
+  `EVENT_SIGNING_KEY_ID` (set per-service in compose), then
+  dropping the old entry.
 
 ### Robots and ownership
 
@@ -272,6 +284,7 @@ docker compose -f docker-compose.yml -f docker-compose.prod.yml \
 
 Required `.env` values: `DOMAIN`, `AUTH_SECRET_KEY` (32+ chars,
 robot-service only), `AUTH_VERIFY_PUBLIC_KEY` (see `scripts/auth-keys.py`),
+`EVENT_SIGNING_KEYS` (per-service Kafka signing keys, see above),
 `MYSQL_ROOT_PASSWORD`, `MYSQL_DATABASE`, `MYSQL_USER`,
 `MYSQL_PASSWORD` (compose fails fast if one is missing). Optional:
 `ADMIN_USERNAME`/`ADMIN_PASSWORD` to seed the first admin (remove the

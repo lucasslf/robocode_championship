@@ -83,6 +83,10 @@ jobs:
         working-directory: web
         run: npm run typecheck
 
+      - name: Test web
+        working-directory: web
+        run: npm test
+
       - name: Build web
         working-directory: web
         run: npm run build
@@ -194,6 +198,7 @@ jobs:
           # (#94); derived from the smoke secret above via
           # scripts/auth-keys.py --from-secret.
           printf 'AUTH_VERIFY_PUBLIC_KEY=bxmXDDJcQIvfNgVIneD-ep3CtUvA1f0b_bNRia2GLtQ\n' >> .env
+          printf 'EVENT_SIGNING_KEYS=championship-service=smoke-championship-secret-000000,battle-service=smoke-battle-secret-0000000000,robot-service=smoke-robot-secret-00000000000\n' >> .env
           printf 'ADMIN_USERNAME=smoke-admin\n' >> .env
           printf 'ADMIN_PASSWORD=smoke-admin-password\n' >> .env
 
@@ -204,6 +209,7 @@ jobs:
         env:
           DOMAIN: robocode.example.com
           AUTH_VERIFY_PUBLIC_KEY: smoke-verify-public-key
+          EVENT_SIGNING_KEYS: championship-service=smoke-championship-secret-000000,battle-service=smoke-battle-secret-0000000000,robot-service=smoke-robot-secret-00000000000
           MYSQL_DATABASE: robot-service
           MYSQL_USER: robot-service
           MYSQL_PASSWORD: <redacted>

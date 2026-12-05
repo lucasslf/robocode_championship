@@ -123,8 +123,18 @@ class TestHandleChampionshipCreated:
 
 
 class _Msg:
-    def __init__(self, value):
+    def __init__(self, value, headers=None):
         self.value = value
+        self.headers = headers or []
+
+
+def _signed_msg(payload, key_id):
+    # Issue #83: the consumer verifies HMAC headers over the raw
+    # payload bytes before trusting it.
+    from robot_service.infra.event_signing import sign_headers
+    from robot_service.utils.serializer import dumps
+    raw = dumps(payload).encode('utf-8')
+    return _Msg(raw, sign_headers(raw, key_id=key_id))
 
 
 class TestSupervision:
@@ -133,10 +143,12 @@ class TestSupervision:
         app.app_context.return_value.__enter__ = MagicMock(return_value=None)
         app.app_context.return_value.__exit__ = MagicMock(return_value=False)
         consumer = ChampionshipKafkaConsumer(
-            [_Msg({'event': 'ChampionshipCreated',
-                   'championship_id': str(uuid4()),
-                   'robots': [str(uuid4()), str(uuid4())]}),
-             _Msg({'event': 'SomethingElse'})],
+            [_signed_msg({'event': 'ChampionshipCreated',
+                          'championship_id': str(uuid4()),
+                          'robots': [str(uuid4()), str(uuid4())]},
+                         'championship-service'),
+             _signed_msg({'event': 'SomethingElse'},
+                         'championship-service')],
             app, sleep_fn=lambda seconds: None)
         # Handler always raises: poison, skipped after retries; the
         # next message still processes.
