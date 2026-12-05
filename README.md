@@ -28,7 +28,11 @@ What works today:
 - Robot catalog with jar upload, including a malicious-code static scan
   at submission time.
 - Finite private ladders with round-robin pairings and
-  version-pinned entries, event-sourced on Kafka.
+  version-pinned entries, event-sourced on Kafka. A battle that
+  fails before it starts (transient infra) is retried a bounded
+  number of times with the attempt/reason visible on the ladder
+  page; a battle that started always finishes by result or
+  forfeit and is never rerolled.
 - Battle results persisted in championship-service (SQLite read model)
   with APS standings and battle/private-ladder result queries.
 - Battles run in-process on the new engine; every battle produces a

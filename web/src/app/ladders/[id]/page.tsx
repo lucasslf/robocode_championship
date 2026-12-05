@@ -68,6 +68,13 @@ export default async function LadderPage({
           </p>
         </>
       ) : null}
+      {championship.status === "failed" ? (
+        <p className="alert error" role="alert">
+          This ladder could not finish: at least one battle failed
+          before it started and exhausted its retries. Standings
+          below cover the battles that did finish.
+        </p>
+      ) : null}
       {canStart ? (
         <form action={startLadderAction.bind(null, id)}>
           <SubmitButton pendingLabel="Starting…">Start ladder</SubmitButton>
