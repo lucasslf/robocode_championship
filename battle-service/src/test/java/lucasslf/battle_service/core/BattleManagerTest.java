@@ -48,6 +48,9 @@ class BattleManagerTest {
         BattleManager manager = new BattleManager();
         manager.robotRepository = robotRepository;
         manager.messageSender = messageSender;
+        // Tests run without the sandbox engine jar: opt in to
+        // in-process mode explicitly (#105 fail-closed default).
+        manager.allowInProcessBattles = true;
         return manager;
     }
 
