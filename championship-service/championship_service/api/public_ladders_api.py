@@ -13,7 +13,7 @@ import time
 from flask import Blueprint, jsonify, make_response, request
 
 from championship_service.domain import public_ladders
-from championship_service.infra import robot_client
+from championship_service.infra import battle_client, robot_client
 from championship_service.infra.auth import require_admin
 from championship_service.infra.kafka import championship_message_sender
 
@@ -141,18 +141,70 @@ def ladder_standings(ladder):
     return _cached_json(f'ladder:{ladder}', build)
 
 
+def _hide_purged_watch_links(details):
+    """Drop latest_battle_id links whose recording is gone.
+
+    Retention protects linked recordings within its budget, but
+    one can still be purged (budget exceeded, manual purge); a
+    Watch link to a missing replay is dead UX, so hide it and
+    keep the latest-battle date. Fails open when battle-service
+    cannot answer (see battle_client.existing_recordings).
+    """
+    if details is None:
+        return None
+    linked = [details['summary'].get('latest_battle_id')]
+    linked += [opponent.get('latest_battle_id')
+               for opponent in details['opponents']]
+    existing = battle_client.existing_recordings(linked)
+    if existing is None:
+        return details
+    if details['summary'].get('latest_battle_id') not in existing:
+        details['summary']['latest_battle_id'] = None
+    for opponent in details['opponents']:
+        if opponent.get('latest_battle_id') not in existing:
+            opponent['latest_battle_id'] = None
+    return details
+
+
 @bp.route('/<ladder>/robots/<robot_id>', methods=['GET'])
 def robot_details(ladder, robot_id):
     if ladder not in public_ladders.LADDERS:
         return jsonify(error='ladder not found', code='not_found'), 404
     def build():
         public_ladders.try_sync_memberships()
-        return public_ladders.robot_details(ladder, robot_id)
+        return _hide_purged_watch_links(
+            public_ladders.robot_details(ladder, robot_id))
     response = _cached_json(f'robot:{ladder}:{robot_id}', build)
     if response is None:
         return jsonify(error='robot not found in ladder',
                        code='not_found'), 404
     return response
+
+
+@bp.route('/linked-recordings', methods=['GET'])
+def linked_recordings():
+    """Battle ids behind active ladder Watch links, newest first.
+
+    Battle-service retention polls this hourly and protects these
+    recordings from pruning (bounded by its own budget, passed as
+    ?limit=). The ids are already guest-visible on robot-details
+    pages, so this stays guest-readable like the standings.
+    """
+    raw_limit = request.args.get('limit')
+    if raw_limit is None:
+        limit = 10000
+    else:
+        try:
+            limit = int(raw_limit)
+        except ValueError:
+            limit = -1
+        if not 1 <= limit <= 10000:
+            return jsonify(
+                error='limit must be between 1 and 10000',
+                code='validation_error'), 400
+    public_ladders.try_sync_memberships()
+    return jsonify(battle_ids=public_ladders
+                   .linked_recording_battle_ids(limit=limit))
 
 
 @bp.route('/sync', methods=['POST'])

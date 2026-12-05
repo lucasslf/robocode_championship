@@ -56,6 +56,13 @@ battle:
       # battle results.
       keep-days: ${RECORDING_RETENTION_KEEP_DAYS:30}
       max-recordings: ${RECORDING_RETENTION_MAX_RECORDINGS:500}
+      # Recordings behind an active ladder Watch link (latest per
+      # pairing) are protected from pruning, newest links first,
+      # up to this budget; 0 disables protection. The linked set
+      # comes from championship-service; if it cannot be fetched
+      # the regular prune is skipped rather than risk a dead link.
+      max-protected-recordings: ${RECORDING_RETENTION_MAX_PROTECTED_RECORDINGS:2000}
+      championship-url: ${CHAMPIONSHIP_SERVICE_URL:http://championship-service:8081}
       # Quarantined (validator-rejected) recordings, #162.
       quarantine-keep-days: ${RECORDING_QUARANTINE_KEEP_DAYS:90}
       quarantine-max-recordings: ${RECORDING_QUARANTINE_MAX_RECORDINGS:100}

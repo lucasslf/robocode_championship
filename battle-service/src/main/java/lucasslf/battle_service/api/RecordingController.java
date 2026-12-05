@@ -13,6 +13,8 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -183,6 +185,51 @@ public class RecordingController {
                 envInt("RECORDING_CACHE_MAX_ENTRIES", 32),
                 envLong("RECORDING_CACHE_MAX_BYTES",
                         64L * 1024 * 1024));
+    }
+
+    /** Cap on one existence check: a robot-details page links at
+     * most one battle per opponent, far below this. */
+    static final int MAX_EXISTS_IDS = 256;
+
+    /**
+     * Which of these battles still have a recording.
+     * Championship-service uses it to hide ladder Watch links
+     * whose recording retention has purged (protection budget
+     * exceeded or manual purge) instead of serving a dead link.
+     * Internal-network only, like the recording endpoint; it
+     * reveals existence, never replay data.
+     */
+    @PostMapping(value = "/battles/recordings/exists",
+            consumes = MediaType.APPLICATION_JSON_VALUE,
+            produces = MediaType.APPLICATION_JSON_VALUE)
+    public ResponseEntity<String> recordingsExist(
+            @RequestBody JsonNode request) {
+        JsonNode battleIds = request == null
+                ? null : request.path("battle_ids");
+        if (battleIds == null || !battleIds.isArray()
+                || battleIds.size() > MAX_EXISTS_IDS) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "battle_ids must be an array of at most "
+                            + MAX_EXISTS_IDS + " ids");
+        }
+        ArrayNode existing = MAPPER.createArrayNode();
+        java.util.Set<UUID> seen = new java.util.LinkedHashSet<>();
+        for (JsonNode battleId : battleIds) {
+            UUID id;
+            try {
+                id = UUID.fromString(battleId.asText());
+            } catch (IllegalArgumentException e) {
+                throw new ResponseStatusException(
+                        HttpStatus.BAD_REQUEST,
+                        "battle_ids must be UUIDs");
+            }
+            if (seen.add(id) && recordingStore.exists(id)) {
+                existing.add(id.toString());
+            }
+        }
+        ObjectNode body = MAPPER.createObjectNode();
+        body.set("existing_battle_ids", existing);
+        return ResponseEntity.ok(body.toString());
     }
 
     @GetMapping(value = "/battles/{battleId}/recording",

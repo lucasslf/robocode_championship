@@ -719,3 +719,111 @@ class TestStandingsReadPath:
             'human', str(uuid4())) is None
         assert public_ladders.robot_details(
             'human', robot['id']) is not None
+
+
+class TestLinkedRecordings:
+    """Watch-link retention: latest per pairing is protected, and
+    a purged linked recording's Watch link is hidden."""
+
+    def _record(self, robot_1, robot_2, days_ago, version_1=None,
+                version_2=None):
+        battle_id = str(uuid4())
+        finished = public_ladders._utcnow() - timedelta(days=days_ago)
+        db.session.add(results.BattleResultRecord(
+            battle_id=battle_id, championship_id=str(uuid4()),
+            robot_1=robot_1['id'], robot_2=robot_2['id'],
+            status='finished', score_1=600, score_2=400,
+            result_1={'score': '600', 'survival': '80',
+                      'bullet_damage': '300'},
+            result_2={'score': '400', 'survival': '20',
+                      'bullet_damage': '100'},
+            ladder_contexts=['human', 'mega'],
+            robot_1_version_id=version_1
+            or robot_1['active_version_id'],
+            robot_2_version_id=version_2
+            or robot_2['active_version_id'],
+            created_at=finished, finished_at=finished))
+        db.session.commit()
+        return battle_id
+
+    def test_latest_per_pairing_newest_first_with_limit(self, app):
+        a, b, c = _robot('A'), _robot('B'), _robot('C')
+        public_ladders.sync_memberships([a, b, c])
+        self._record(a, b, days_ago=90)          # superseded
+        self._record(b, a, days_ago=50)          # same pairing, older
+        latest_ab = self._record(a, b, days_ago=40)
+        latest_ac = self._record(a, c, days_ago=60)
+        # Dual-counted human+mega battles appear once, newest
+        # first; only the latest battle per pairing is linked.
+        assert public_ladders.linked_recording_battle_ids() == [
+            latest_ab, latest_ac]
+        assert public_ladders.linked_recording_battle_ids(
+            limit=1) == [latest_ab]
+
+    def test_stale_version_and_inactive_memberships(self, app):
+        a, b, c = _robot('A'), _robot('B'), _robot('C')
+        public_ladders.sync_memberships([a, b, c])
+        linked = self._record(a, b, days_ago=40)
+        # Stale-version battle is not counted, so never linked.
+        self._record(a, c, days_ago=1, version_2=str(uuid4()))
+        assert public_ladders.linked_recording_battle_ids() == [linked]
+        # Opponent left: A's details page still links it.
+        for ladder in ('human', 'mega'):
+            entry = db.session.get(
+                public_ladders.PublicLadderEntry, (ladder, b['id']))
+            entry.active = False
+        db.session.commit()
+        assert public_ladders.linked_recording_battle_ids() == [linked]
+        # Both sides gone: no reachable Watch link remains.
+        for ladder in ('human', 'mega'):
+            entry = db.session.get(
+                public_ladders.PublicLadderEntry, (ladder, a['id']))
+            entry.active = False
+        db.session.commit()
+        assert public_ladders.linked_recording_battle_ids() == []
+
+    def test_endpoint_and_purged_link_hidden(self, app, client,
+                                             monkeypatch):
+        robots = [_robot('A'), _robot('B')]
+        public_ladders.sync_memberships(robots)
+        linked = self._record(robots[0], robots[1], days_ago=40)
+        monkeypatch.setattr(
+            public_ladders.robot_client, 'list_robots',
+            lambda: robots)
+
+        response = client.get('/public-ladders/linked-recordings')
+        assert response.status_code == 200
+        assert response.get_json()['battle_ids'] == [linked]
+        assert client.get(
+            '/public-ladders/linked-recordings?limit=0'
+        ).status_code == 400
+
+        details_url = (f"/public-ladders/human/robots/"
+                       f"{robots[0]['id']}")
+        # Recording purged: Watch links hidden, date kept.
+        monkeypatch.setattr(
+            public_ladders_api.battle_client, 'existing_recordings',
+            lambda ids: set())
+        public_ladders_api.clear_standings_cache()
+        details = client.get(details_url).get_json()
+        assert details['summary']['latest_battle_id'] is None
+        assert details['summary']['latest_battle_at'] is not None
+        assert details['opponents'][0]['latest_battle_id'] is None
+
+        # Recording present: links stay.
+        monkeypatch.setattr(
+            public_ladders_api.battle_client, 'existing_recordings',
+            lambda ids: {linked})
+        public_ladders_api.clear_standings_cache()
+        details = client.get(details_url).get_json()
+        assert details['summary']['latest_battle_id'] == linked
+        assert details['opponents'][0]['latest_battle_id'] == linked
+
+        # Battle-service unreachable: fail open, links stay.
+        monkeypatch.setattr(
+            public_ladders_api.battle_client, 'existing_recordings',
+            lambda ids: None)
+        public_ladders_api.clear_standings_cache()
+        details = client.get(details_url).get_json()
+        assert details['summary']['latest_battle_id'] == linked
+        public_ladders_api.clear_standings_cache()
