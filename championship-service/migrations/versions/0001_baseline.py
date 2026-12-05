@@ -30,6 +30,7 @@ def upgrade():
     bind = op.get_bind()
     from championship_service.infra.db import db
     from championship_service.domain import public_ladders, results  # noqa: F401
+    from championship_service.infra import leader_lock  # noqa: F401
     db.metadata.create_all(bind=bind)
     inspector = inspect(bind)
     tables = set(inspector.get_table_names())

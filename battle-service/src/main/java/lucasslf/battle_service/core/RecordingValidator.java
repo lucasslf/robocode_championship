@@ -4,11 +4,8 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lucasslf.battle_engine.BattleConfig;
 
-import java.io.BufferedInputStream;
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -182,13 +179,13 @@ final class RecordingValidator {
         State state = new State(battleId, config, expectedParticipants);
         long deadlineNanos = System.nanoTime()
                 + MAX_VALIDATION_MILLIS * 1_000_000L;
-        try (InputStream in = new BufferedInputStream(
-                Files.newInputStream(recordingFile))) {
-            String line;
+        try (InputStream in = Files.newInputStream(recordingFile)) {
+            BoundedLineReader reader = new BoundedLineReader(in);
             long lineNumber = 0;
-            while ((line = readBoundedLine(in)) != null) {
+            int lineLength;
+            while ((lineLength = reader.readLine()) >= 0) {
                 lineNumber++;
-                if (line.isBlank()) {
+                if (reader.isBlank(lineLength)) {
                     continue;
                 }
                 if (lineNumber > MAX_EVENTS) {
@@ -202,7 +199,10 @@ final class RecordingValidator {
                 }
                 JsonNode event;
                 try {
-                    event = MAPPER.readTree(line);
+                    // Parse the raw bytes: no String decode/re-encode
+                    // round trip per event.
+                    event = MAPPER.readTree(reader.lineBytes(), 0,
+                            lineLength);
                 } catch (IOException e) {
                     throw new IOException("recording line " + lineNumber
                             + " is not valid JSON: " + e.getMessage());
@@ -215,26 +215,92 @@ final class RecordingValidator {
         return validated;
     }
 
-    /** One line, capped: a single event must not allocate unboundedly. */
-    private static String readBoundedLine(InputStream in) throws IOException {
-        ByteArrayOutputStream buffer = new ByteArrayOutputStream();
-        int b;
-        boolean any = false;
-        while ((b = in.read()) != -1) {
-            any = true;
-            if (b == '\n') {
-                break;
+    /**
+     * Chunked bounded line reader (#104): scans 64 KB chunks for
+     * {@code '\n'} instead of reading byte-at-a-time, reusing one
+     * line buffer across events. A single event must not allocate
+     * unboundedly: lines over {@link #MAX_LINE_BYTES} are rejected
+     * as soon as the cap is crossed, without reading the rest.
+     */
+    static final class BoundedLineReader {
+        private static final int CHUNK_BYTES = 64 * 1024;
+
+        private final InputStream in;
+        private final byte[] chunk = new byte[CHUNK_BYTES];
+        private int chunkPos;
+        private int chunkLength;
+        private byte[] line = new byte[8192];
+
+        BoundedLineReader(InputStream in) {
+            this.in = in;
+        }
+
+        byte[] lineBytes() {
+            return line;
+        }
+
+        boolean isBlank(int length) {
+            for (int i = 0; i < length; i++) {
+                byte b = line[i];
+                if (b != ' ' && b != '\t' && b != '\r') {
+                    return false;
+                }
             }
-            buffer.write(b);
-            if (buffer.size() > MAX_LINE_BYTES) {
-                throw new IOException("recording line exceeds "
-                        + MAX_LINE_BYTES + " bytes");
+            return true;
+        }
+
+        /**
+         * Reads one line (without the {@code '\n'}) into
+         * {@link #lineBytes()} and returns its length, or -1 at
+         * end of stream with no bytes pending. A final line with
+         * no trailing newline is returned normally.
+         */
+        int readLine() throws IOException {
+            int length = 0;
+            boolean any = false;
+            while (true) {
+                if (chunkPos >= chunkLength) {
+                    chunkLength = in.read(chunk);
+                    chunkPos = 0;
+                    if (chunkLength < 0) {
+                        return any ? length : -1;
+                    }
+                }
+                int start = chunkPos;
+                while (chunkPos < chunkLength
+                        && chunk[chunkPos] != '\n') {
+                    chunkPos++;
+                }
+                int count = chunkPos - start;
+                if (count > 0) {
+                    any = true;
+                    if (length + count > MAX_LINE_BYTES) {
+                        throw new IOException("recording line exceeds "
+                                + MAX_LINE_BYTES + " bytes");
+                    }
+                    ensureCapacity(length + count);
+                    System.arraycopy(chunk, start, line, length, count);
+                    length += count;
+                }
+                if (chunkPos < chunkLength) {
+                    chunkPos++; // consume '\n'
+                    return length;
+                }
             }
         }
-        if (!any) {
-            return null;
+
+        private void ensureCapacity(int needed) {
+            if (needed <= line.length) {
+                return;
+            }
+            int capacity = line.length;
+            while (capacity < needed) {
+                capacity = Math.min(capacity * 2, MAX_LINE_BYTES);
+            }
+            byte[] grown = new byte[capacity];
+            System.arraycopy(line, 0, grown, 0, line.length);
+            line = grown;
         }
-        return buffer.toString(StandardCharsets.UTF_8);
     }
 
     private static void requireStdoutMatches(List<BattleResult> validated,

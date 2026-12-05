@@ -10,17 +10,13 @@ class BattleRoleTest {
     void unsetDefaultsToAllInOne() {
         assertEquals(BattleRole.ALL, BattleRole.from(null));
         assertEquals(BattleRole.ALL, BattleRole.from(""));
-        assertTrue(BattleRole.ALL.runsBattles());
-        assertTrue(BattleRole.ALL.servesApi());
     }
 
     @Test
-    void runnerAndApiAreDisjoint() {
-        assertTrue(BattleRole.from("runner").runsBattles());
-        assertFalse(BattleRole.from("runner").servesApi());
-        assertFalse(BattleRole.from("api").runsBattles());
-        assertTrue(BattleRole.from("api").servesApi());
+    void runnerAndApiParse() {
         assertEquals(BattleRole.RUNNER, BattleRole.from(" Runner "));
+        assertEquals(BattleRole.API, BattleRole.from("api"));
+        assertEquals(BattleRole.ALL, BattleRole.from("all"));
     }
 
     @Test

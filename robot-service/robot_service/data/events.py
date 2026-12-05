@@ -26,7 +26,7 @@ class RobotEvent:
 
     @classmethod
     def robot_created(cls, robot):
-        """robot is a Robot model (or RobotDomain wrapper)."""
+        """robot is a Robot model."""
         data = robot.serialize()
         active = data.get('active_version') or {}
         return cls(
