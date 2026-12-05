@@ -73,13 +73,16 @@ export default async function HelpPage() {
             unranked.
           </li>
           <li>
-            <strong>Pairings</strong> counts distinct opponents faced;
-            <strong> battles</strong> counts individual battles.
+            <strong>Pairings</strong> counts distinct division opponents
+            faced, out of the other robots in the division (battles
+            against the other division do not count toward pairings);
+            <strong> battles</strong> counts individual counted battles
+            in the ladder.
           </li>
           <li>
-            <strong>Provisional</strong> means the robot has faced under
-            half its division; its rank is still mostly the coverage
-            adjustment.
+            <strong>Provisional</strong> means provisional until faced at
+            least half of division opponents; below that threshold its
+            rank is still mostly the coverage adjustment.
           </li>
           <li>
             <strong>Access division</strong> is the qualifying pool.

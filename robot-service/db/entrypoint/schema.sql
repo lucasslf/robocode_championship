@@ -66,10 +66,16 @@ CREATE TABLE `robot_version` (
   `version_label` varchar(64) DEFAULT NULL,
   `classname` varchar(255) DEFAULT NULL,
   `file_name` varchar(128) NOT NULL,
+  `jar_sha256` varchar(64) DEFAULT NULL,
+  `upload_actor_id` varbinary(16) DEFAULT NULL,
+  `upload_idempotency_key` varchar(128) DEFAULT NULL,
+  `upload_fingerprint` varchar(64) DEFAULT NULL,
   `is_active` tinyint(1) NOT NULL DEFAULT 0,
   `created_at` datetime NOT NULL,
   PRIMARY KEY (`id`),
   KEY `ix_robot_version_robot_id` (`robot_id`),
+  UNIQUE KEY `uq_robot_version_upload_idempotency`
+    (`upload_actor_id`, `upload_idempotency_key`),
   CONSTRAINT `fk_robot_version_robot` FOREIGN KEY (`robot_id`) REFERENCES `robot` (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 

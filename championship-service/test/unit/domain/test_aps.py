@@ -59,3 +59,45 @@ class TestCoverageRanking:
         assert fields['aps'] is None
         assert fields['rank_score'] is None
         assert fields['provisional'] is True
+
+    def test_cross_division_opponents_do_not_inflate_pairings(self):
+        # APS covers all 5 counted opponents, but only 2 are in the
+        # current division of 5 (4 possible): pairings/coverage and
+        # the provisional flag must use 2/4, not 5/4.
+        fields = aps.standing_fields(
+            {f'o{i}': [750, 250] for i in range(5)}, 5, 3750,
+            possible=4, pairings=2)
+        assert fields['aps'] == 75.0
+        assert fields['pairings'] == 2
+        assert fields['pairings_possible'] == 4
+        assert fields['coverage'] == 0.5
+        assert fields['rank_score'] == 62.5
+        # Exactly half the division faced: no longer provisional.
+        assert fields['provisional'] is False
+
+    def test_provisional_threshold_boundary(self):
+        # Under half is provisional; at least half is not, including
+        # the odd-denominator boundary (4/9 vs 5/9).
+        vs = {'a': [750, 250]}
+        for pairings, possible, provisional in (
+                (1, 4, True), (2, 4, False),
+                (4, 9, True), (5, 9, False),
+                (0, 8, True), (4, 8, False)):
+            fields = aps.standing_fields(
+                vs, 1, 750, possible=possible, pairings=pairings)
+            assert fields['provisional'] is provisional, (
+                pairings, possible)
+
+    def test_pairings_never_exceed_denominator(self):
+        # Regression guard for the 10/8 display: even a caller that
+        # passes every opponent faced is clamped to the division.
+        fields = aps.standing_fields(
+            {f'o{i}': [750, 250] for i in range(10)}, 10, 7500,
+            possible=8, pairings=10)
+        assert fields['pairings'] == 8
+        assert fields['pairings_possible'] == 8
+        assert fields['coverage'] == 1.0
+        fields = aps.standing_fields(
+            {f'o{i}': [750, 250] for i in range(10)}, 10, 7500,
+            possible=8)
+        assert fields['pairings'] == 8

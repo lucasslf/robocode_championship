@@ -73,8 +73,12 @@ export function ChampionshipResultsView({
               {standings.map((row) => {
                 const possible =
                   row.pairings_possible || Math.max(0, entryCount - 1);
+                // Backend flag (coverage under half, or no defined
+                // APS); the recomputation is only a fallback for
+                // older payloads without it.
                 const provisional =
-                  possible > 0 && row.pairings * 2 < possible;
+                  row.provisional ??
+                  (possible > 0 && row.pairings * 2 < possible);
                 return (
                 <tr key={row.robot_id}>
                   <td>{row.battles === 0 ? "—" : row.rank}</td>
@@ -83,7 +87,15 @@ export function ChampionshipResultsView({
                     {provisional ? (
                       <>
                         {" "}
-                        <span className="badge">provisional</span>
+                        <span
+                          className="badge"
+                          title={`Provisional until faced at least half of opponents (${row.pairings}/${possible})`}
+                        >
+                          provisional
+                          <span className="visually-hidden">
+                            {`: provisional until faced at least half of opponents (${row.pairings}/${possible})`}
+                          </span>
+                        </span>
                       </>
                     ) : null}
                   </td>

@@ -12,11 +12,20 @@ disagree. Rules:
 - APS is the mean of the defined per-opponent percents, or None
   when no pairing is defined.
 - Ranking uses a coverage-adjusted score: APS shrunk toward 50 by
-  pairing coverage (opponents faced / opponents possible), so a
-  1-battle robot cannot outrank a proven one. Raw APS is still
-  reported unchanged.
+  pairing coverage (division opponents faced / division opponents
+  possible), so a 1-battle robot cannot outrank a proven one. Raw
+  APS is still reported unchanged.
 - Provisional means coverage below half the division: the adjusted
-  score is still dominated by the shrinkage prior.
+  score is still dominated by the shrinkage prior. Facing at least
+  half of the division opponents ends provisional status.
+- Pairings/coverage count only opponents in the robot's current
+  division. APS/battles/total score still cover every counted
+  battle in the ladder, including cross-division battles left by
+  dual counting or promotion/relegation, so a robot's APS does not
+  reset when it changes division; those battles just cannot inflate
+  its division pairing coverage (previously an access robot could
+  show e.g. 10/8 pairings and lose its provisional flag without
+  facing half its division).
 """
 
 PROVISIONAL_COVERAGE = 0.5
@@ -68,10 +77,21 @@ def is_provisional(aps, pairings, possible):
         coverage(pairings, possible) < PROVISIONAL_COVERAGE
 
 
-def standing_fields(vs, battles, total_score, possible):
-    """APS/coverage fields shared by every standings row."""
+def standing_fields(vs, battles, total_score, possible, pairings=None):
+    """APS/coverage fields shared by every standings row.
+
+    `vs` covers every counted opponent (it drives APS), while
+    `pairings` is the distinct current-division opponents faced and
+    `possible` the other robots in that division; callers with no
+    divisions (private ladders) omit `pairings` and every opponent
+    counts. Pairings are clamped to [0, possible] so the displayed
+    x/(n-1) can never exceed its denominator.
+    """
     aps = compute_aps(vs)
-    pairings = len(vs)
+    possible = max(0, possible)
+    if pairings is None:
+        pairings = len(vs)
+    pairings = max(0, min(pairings, possible))
     return {
         'aps': aps,
         'rank_score': rank_score(aps, pairings, possible),
