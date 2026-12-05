@@ -2,7 +2,13 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 
-import { ApiError, getRobot, listVersions } from "@/lib/api";
+import { RobotLadderStatus } from "@/components/RobotLadderStatus";
+import {
+  ApiError,
+  getPublicLadders,
+  getRobot,
+  listVersions,
+} from "@/lib/api";
 import { getCurrentUser } from "@/lib/session";
 
 import {
@@ -19,10 +25,15 @@ export default async function RobotPage({
   searchParams,
 }: {
   params: Promise<{ id: string }>;
-  searchParams: Promise<{ error?: string; saved?: string }>;
+  searchParams: Promise<{
+    error?: string;
+    saved?: string;
+    uploaded?: string;
+    version?: string;
+  }>;
 }) {
   const { id } = await params;
-  const { error, saved } = await searchParams;
+  const { error, saved, uploaded, version } = await searchParams;
   const user = await getCurrentUser().catch(() => null);
 
   let robot;
@@ -36,6 +47,7 @@ export default async function RobotPage({
     throw caught;
   }
 
+  const ladders = await getPublicLadders().catch(() => null);
   const canManage =
     user !== null && (user.role === "admin" || robot.owner_id === user.id);
 
@@ -67,6 +79,39 @@ export default async function RobotPage({
         </p>
         {error ? <p className="alert error">{error}</p> : null}
         {saved ? <p className="alert success">Saved.</p> : null}
+        {uploaded ? (
+          <p className="alert success">
+            Robot uploaded.{" "}
+            {robot.ladder_participation
+              ? "It starts in the access division with a provisional ranking; battles are scheduled automatically — watch its status below."
+              : "It is private only and will not enter the public ladders unless you enable ladder participation in Settings."}
+          </p>
+        ) : null}
+        {version === "activated" ? (
+          <p className="alert success">
+            New version active. Activating a version resets the robot to
+            the access division with a fresh record; battles are
+            scheduled automatically.
+          </p>
+        ) : null}
+        {version === "inactive" ? (
+          <p className="alert success">
+            Version uploaded but not active — the current version keeps
+            competing. Activating it later resets the robot to the access
+            division with a fresh record.
+          </p>
+        ) : null}
+      </section>
+
+      <section className="card">
+        <h2>Ladder status</h2>
+        <RobotLadderStatus ladders={ladders} robot={robot} />
+        {robot.ladder_participation ? (
+          <p className="muted">
+            Ranking stays provisional until the robot has faced every
+            other robot in its division.
+          </p>
+        ) : null}
       </section>
 
       <section className="card">
@@ -104,6 +149,10 @@ export default async function RobotPage({
                           <button className="button secondary" type="submit">
                             Activate
                           </button>
+                          <span className="muted">
+                            {" "}
+                            resets to access division, fresh record
+                          </span>
                         </form>
                       )}
                     </td>
@@ -117,6 +166,12 @@ export default async function RobotPage({
         {canManage ? (
           <>
             <h3>Upload new version</h3>
+            <p className="alert">
+              Warning: activating a new version vacates any main-division
+              spot and resets the robot to the access division with a
+              fresh record. Upload without activating to keep the current
+              version competing.
+            </p>
             <form
               action={createVersionAction.bind(null, robot.id)}
               className="stack"
@@ -163,6 +218,12 @@ export default async function RobotPage({
                 />
                 Participate in the public ladder system
               </label>
+              <p className="muted">
+                Turning this off removes the robot from the public
+                ladders; turning it back on starts again from the access
+                division. The AI-built declaration ({robot.ai_built ? "AI-built" : "human-built"})
+                cannot be changed here — only an admin can correct it.
+              </p>
               <label className="checkbox">
                 <input
                   defaultChecked={robot.private_ladder_allowed}
