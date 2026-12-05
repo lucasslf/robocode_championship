@@ -5,7 +5,9 @@ from datetime import datetime, timezone
 from uuid import UUID
 
 from robot_service.data.events import ChampionshipEvent
+from robot_service.infra.event_signing import verify_event
 from robot_service.infra.kafka import championship_message_sender
+from robot_service.utils.serializer import loads
 from robot_service.service import robot
 
 logger = logging.getLogger(__name__)
@@ -50,9 +52,11 @@ class ChampionshipKafkaConsumer(threading.Thread):
 
     def run(self):
         # Supervised loop (adversarial review 2026-12-04): one bad
-        # message must never kill this thread silently.
-        # Per-message failures retry bounded times then skip;
-        # loop-level failures restart with exponential backoff.
+        # message must never kill this thread silently. Per-message
+        # failures retry bounded times then skip; loop-level
+        # failures restart with exponential backoff. The whole
+        # record (not just .value) travels through, so handle_message
+        # can verify the signature headers (issue #83).
         self._health['started_at'] = _now_iso()
         backoff = self.INITIAL_BACKOFF_SECONDS
         while not self._stop_event.is_set():
@@ -60,9 +64,11 @@ class ChampionshipKafkaConsumer(threading.Thread):
                 for message in self._consumer:
                     if self._stop_event.is_set():
                         break
-                    self._process_with_retries(message.value)
+                    self._process_with_retries(message)
                     backoff = self.INITIAL_BACKOFF_SECONDS
                 if self._consumer_factory is None:
+                    # Finite iterable (tests) or no way to recreate:
+                    # iterator exhausted means we are done.
                     break
                 raise RuntimeError('consumer iterator exhausted')
             except Exception as ex:
@@ -87,11 +93,7 @@ class ChampionshipKafkaConsumer(threading.Thread):
         self._health['last_message_at'] = _now_iso()
         for attempt in range(1, self.MAX_MESSAGE_ATTEMPTS + 1):
             try:
-                logger.info(f'Championship event received {message}')
-                if isinstance(message, dict) and \
-                        message.get('event') == 'ChampionshipCreated':
-                    with self._app.app_context():
-                        self._handle_championship_created(message)
+                self.handle_message(message)
                 self._health['messages_processed'] += 1
                 return
             except Exception as ex:
@@ -108,7 +110,27 @@ class ChampionshipKafkaConsumer(threading.Thread):
                     logger.exception(
                         'Skipping poison championship message after '
                         '%d attempts: %r',
-                        self.MAX_MESSAGE_ATTEMPTS, message)
+                        self.MAX_MESSAGE_ATTEMPTS, message.value)
+
+    def handle_message(self, message):
+        # Verify signature before trusting the payload (#83).
+        try:
+            payload = loads(message.value.decode('utf-8'))
+        except Exception:
+            logger.warning('REJECTED championship event: '
+                           'undecodable payload')
+            return
+        if not isinstance(payload, dict):
+            logger.warning('REJECTED championship event: '
+                           'payload is not an object')
+            return
+        if not verify_event(payload.get('event'), message.value,
+                            message.headers):
+            return
+        logger.info(f'Championship event received {payload}')
+        if payload.get('event') == 'ChampionshipCreated':
+            with self._app.app_context():
+                self._handle_championship_created(payload)
 
     def _handle_championship_created(self, event):
         logger.info('Handling championship created')
