@@ -12,6 +12,7 @@
 # instead of starting with a dev default).
 #
 # Required in .env: DOMAIN, AUTH_SECRET_KEY (32+ chars),
+# EVENT_SIGNING_KEYS (per-service Kafka signing keys, issue #83;
 # MYSQL_ROOT_PASSWORD, MYSQL_DATABASE, MYSQL_USER, MYSQL_PASSWORD.
 # Optional: ADMIN_USERNAME/ADMIN_PASSWORD (first-admin seed; remove
 # the password after seeding), rate-limit and recording-retention
@@ -57,6 +58,7 @@ services:
         logging: *default-logging
         environment:
             - AUTH_SECRET_KEY=${AUTH_SECRET_KEY:?set AUTH_SECRET_KEY in .env}
+            - EVENT_SIGNING_KEYS=${EVENT_SIGNING_KEYS:?set EVENT_SIGNING_KEYS in .env}
             - DATABASE_URL=mysql+pymysql://${MYSQL_USER:?set MYSQL_USER in .env}:${MYSQL_PASSWORD:?set MYSQL_PASSWORD in .env}@robot-service-db:3306/${MYSQL_DATABASE:?set MYSQL_DATABASE in .env}
             # Web forwards the browser IP; this service is internal
             # only, so the header cannot be spoofed by clients.
@@ -74,6 +76,7 @@ services:
         logging: *default-logging
         environment:
             - AUTH_SECRET_KEY=${AUTH_SECRET_KEY:?set AUTH_SECRET_KEY in .env}
+            - EVENT_SIGNING_KEYS=${EVENT_SIGNING_KEYS:?set EVENT_SIGNING_KEYS in .env}
         ports: !override []
         volumes: !override
             - championship-data:/data
@@ -119,6 +122,7 @@ services:
             # Sandbox has no network: iptables OUTPUT DROP for
             # uid 10001, fail-closed (see docker-compose.yml).
             - BATTLE_SANDBOX_FIREWALL=required
+            - EVENT_SIGNING_KEYS=${EVENT_SIGNING_KEYS:?set EVENT_SIGNING_KEYS in .env}
             # Slice 6: same S3 recording store as the API role
             # (bucket from host .env; see battle-service above).
             - RECORDING_STORE=${RECORDING_STORE:-s3}

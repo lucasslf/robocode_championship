@@ -10,6 +10,10 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.apache.kafka.clients.producer.ProducerRecord;
+
+import java.util.Map;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -24,11 +28,33 @@ class KafkaConsumerTest {
     @Mock
     RobotService robotService;
 
+    private static final Map<String, String> KEYS = Map.of(
+            "championship-service", "championship-secret-000000000",
+            "battle-service", "battle-secret-000000000000000",
+            "robot-service", "robot-secret-0000000000000000");
+
     private KafkaConsumer consumer() {
         KafkaConsumer consumer = new KafkaConsumer();
         consumer.battleService = battleService;
         consumer.robotService = robotService;
+        consumer.signingKeys = KEYS;
         return consumer;
+    }
+
+    private ConsumerRecord<String, String> signed(
+            String topic, String json, String keyId) {
+        ProducerRecord<String, String> produced =
+                new ProducerRecord<>(topic, json);
+        EventSigning.sign(produced, keyId, KEYS);
+        ConsumerRecord<String, String> record =
+                new ConsumerRecord<>(topic, 0, 0L, null, json);
+        produced.headers().forEach(h -> record.headers().add(h));
+        return record;
+    }
+
+    private ConsumerRecord<String, String> unsigned(
+            String topic, String json) {
+        return new ConsumerRecord<>(topic, 0, 0L, null, json);
     }
 
     @Test
@@ -45,7 +71,9 @@ class KafkaConsumerTest {
                 + ",\"robot_2\":\"" + robot2 + "\""
                 + ",\"event\":\"BattleCreated\"}";
 
-        consumer().listenToChampionshipEvents(json);
+        consumer().listenToChampionshipEvents(signed(
+                "robot-championship.championships", json,
+                "championship-service"));
 
         ArgumentCaptor<BattleCreatedEvent> captor =
                 ArgumentCaptor.forClass(BattleCreatedEvent.class);
@@ -77,7 +105,9 @@ class KafkaConsumerTest {
                 + ",\"robot_2_jar_sha256\":\"" + "b".repeat(64) + "\""
                 + ",\"event\":\"BattleCreated\"}";
 
-        consumer().listenToChampionshipEvents(json);
+        consumer().listenToChampionshipEvents(signed(
+                "robot-championship.championships", json,
+                "championship-service"));
 
         ArgumentCaptor<BattleCreatedEvent> captor =
                 ArgumentCaptor.forClass(BattleCreatedEvent.class);
@@ -103,7 +133,8 @@ class KafkaConsumerTest {
                 + ",\"jar_sha256\":\"" + "c".repeat(64) + "\""
                 + ",\"event\":\"RobotCreated\"}";
 
-        consumer().listenToRobotsEvents(json);
+        consumer().listenToRobotsEvents(signed(
+                "robot-championship.robots", json, "robot-service"));
 
         ArgumentCaptor<RobotCreatedEvent> captor =
                 ArgumentCaptor.forClass(RobotCreatedEvent.class);
@@ -120,16 +151,59 @@ class KafkaConsumerTest {
 
     @Test
     void unknownChampionshipEventIsIgnored() throws Exception {
-        consumer().listenToChampionshipEvents(
-                "{\"id\":\"" + UUID.randomUUID() + "\",\"event\":\"BattleFinished\"}");
+        consumer().listenToChampionshipEvents(unsigned(
+                "robot-championship.championships",
+                "{\"id\":\"" + UUID.randomUUID()
+                        + "\",\"event\":\"BattleFinished\"}"));
 
         verifyNoInteractions(battleService, robotService);
     }
 
     @Test
     void unknownRobotEventIsIgnored() throws Exception {
-        consumer().listenToRobotsEvents(
-                "{\"id\":\"" + UUID.randomUUID() + "\",\"event\":\"RobotDeleted\"}");
+        consumer().listenToRobotsEvents(unsigned(
+                "robot-championship.robots",
+                "{\"id\":\"" + UUID.randomUUID()
+                        + "\",\"event\":\"RobotDeleted\"}"));
+
+        verifyNoInteractions(battleService, robotService);
+    }
+
+    @Test
+    void forgedBattleCreatedIsRejected() throws Exception {
+        String json = "{\"id\":\"" + UUID.randomUUID() + "\""
+                + ",\"battle_id\":\"" + UUID.randomUUID() + "\""
+                + ",\"championship_id\":\"" + UUID.randomUUID() + "\""
+                + ",\"robot_1\":\"" + UUID.randomUUID() + "\""
+                + ",\"robot_2\":\"" + UUID.randomUUID() + "\""
+                + ",\"robot_1_url\":\"http://evil.example/x.jar\""
+                + ",\"rounds\":100000"
+                + ",\"event\":\"BattleCreated\"}";
+
+        // Unsigned injection on the topic: rejected, never run.
+        consumer().listenToBattleEvents(unsigned(
+                "robot-championship.battles", json));
+        // Signed by the wrong service's key: also rejected.
+        consumer().listenToBattleEvents(signed(
+                "robot-championship.battles", json, "robot-service"));
+
+        verifyNoInteractions(battleService, robotService);
+    }
+
+    @Test
+    void signedBattleCreatedWithUnboundedRoundsIsRejected()
+            throws Exception {
+        String json = "{\"id\":\"" + UUID.randomUUID() + "\""
+                + ",\"battle_id\":\"" + UUID.randomUUID() + "\""
+                + ",\"championship_id\":\"" + UUID.randomUUID() + "\""
+                + ",\"robot_1\":\"" + UUID.randomUUID() + "\""
+                + ",\"robot_2\":\"" + UUID.randomUUID() + "\""
+                + ",\"rounds\":100000"
+                + ",\"event\":\"BattleCreated\"}";
+
+        consumer().listenToBattleEvents(signed(
+                "robot-championship.battles", json,
+                "championship-service"));
 
         verifyNoInteractions(battleService, robotService);
     }
@@ -137,6 +211,8 @@ class KafkaConsumerTest {
     @Test
     void malformedJsonThrows() {
         assertThrows(Exception.class,
-                () -> consumer().listenToChampionshipEvents("not json"));
+                () -> consumer().listenToChampionshipEvents(unsigned(
+                        "robot-championship.championships",
+                        "not json")));
     }
 }

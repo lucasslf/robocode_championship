@@ -9,7 +9,7 @@ import lucasslf.battle_service.service.BattleService;
 import lucasslf.battle_service.service.RobotService;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.kafka.annotation.KafkaListener;
-import org.springframework.messaging.handler.annotation.Payload;
+import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.springframework.stereotype.Component;
 
 import java.util.Map;
@@ -29,6 +29,9 @@ public class KafkaConsumer {
     @Autowired
     BattleService battleService;
 
+    // Test seam: null in production (keys from env).
+    Map<String, String> signingKeys;
+
 
 
     // BattleCreated moved to its own topic (slice 4) so it can be
@@ -38,21 +41,41 @@ public class KafkaConsumer {
     // championships listener stays so battles queued before the
     // switch still run; producers send BattleCreated to exactly
     // one of the two topics, never both.
+    // Consumer-side config bounds (issue #83), enforced regardless
+    // of producer: even a signed-but-compromised producer cannot
+    // queue unbounded-round battles.
+    static final int MAX_ROUNDS = 100;
+
     @KafkaListener(topics = "robot-championship.battles", groupId = "battle-service")
-    public void listenToBattleEvents(@Payload String event) throws Exception {
-        handleChampionshipEvent(event);
+    public void listenToBattleEvents(ConsumerRecord<String, String> record) throws Exception {
+        handleChampionshipEvent(record);
     }
 
     @KafkaListener(topics = "robot-championship.championships", groupId = "battle-service")
-    public void listenToChampionshipEvents(@Payload String event) throws Exception {
-        handleChampionshipEvent(event);
+    public void listenToChampionshipEvents(ConsumerRecord<String, String> record) throws Exception {
+        handleChampionshipEvent(record);
     }
 
-    private void handleChampionshipEvent(String event) throws Exception {
+    private void handleChampionshipEvent(ConsumerRecord<String, String> record) throws Exception {
+        String event = record.value();
         ObjectMapper mapper = new ObjectMapper();
         Map<String, Object> map = mapper.readValue(event, new TypeReference<Map<String, Object>>() {
         });
         if (BATTLE_CREATED_EVENT.equals(map.get("event"))) {
+            // Verify signature before trusting the payload (#83):
+            // forged BattleCreated (attacker jar URL, unbounded
+            // rounds) must never reach the runner.
+            if (!verify(BATTLE_CREATED_EVENT, event, record)) {
+                return;
+            }
+            Object roundsValue = map.get("rounds");
+            if (roundsValue != null && (!(roundsValue instanceof Number)
+                    || ((Number) roundsValue).intValue() < 1
+                    || ((Number) roundsValue).intValue() > MAX_ROUNDS)) {
+                System.out.println("REJECTED BattleCreated: rounds "
+                        + roundsValue + " out of bounds");
+                return;
+            }
             BattleCreatedEvent battleCreatedEvent = new BattleCreatedEvent(
                     UUID.fromString((String)map.get("id")),
                     UUID.fromString((String)map.get("battle_id")),
@@ -72,12 +95,25 @@ public class KafkaConsumer {
         }
     }
 
+    private boolean verify(String eventType, String event,
+                           ConsumerRecord<String, String> record) {
+        return signingKeys == null
+                ? EventSigning.verify(eventType, event,
+                        record.headers())
+                : EventSigning.verify(eventType, event,
+                        record.headers(), signingKeys);
+    }
+
     @KafkaListener(topics = "robot-championship.robots", groupId = "battle-service")
-    public void listenToRobotsEvents(@Payload String event) throws Exception {
+    public void listenToRobotsEvents(ConsumerRecord<String, String> record) throws Exception {
+        String event = record.value();
         ObjectMapper mapper = new ObjectMapper();
         Map<String, String> map = mapper.readValue(event, new TypeReference<Map<String, String>>() {
         });
         if (ROBOT_CREATED_EVENT.equals(map.get("event"))) {
+            if (!verify(ROBOT_CREATED_EVENT, event, record)) {
+                return;
+            }
             RobotCreatedEvent robotCreatedEvent = new RobotCreatedEvent(
                     UUID.fromString(map.get("id")),
                     UUID.fromString(map.get("robot_id")),

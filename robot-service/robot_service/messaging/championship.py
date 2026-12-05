@@ -3,7 +3,9 @@ import threading
 from uuid import UUID
 
 from robot_service.data.events import ChampionshipEvent
+from robot_service.infra.event_signing import verify_event
 from robot_service.infra.kafka import championship_message_sender
+from robot_service.utils.serializer import loads
 from robot_service.service import robot
 
 logger = logging.getLogger(__name__)
@@ -20,11 +22,23 @@ class ChampionshipKafkaConsumer(threading.Thread):
 
     def run(self):
         for message in self._consumer:
-            message = message.value
-            logger.info(f'Championship event received {message}')
-            if 'event' in message and message['event'] == 'ChampionshipCreated':
-                with self._app.app_context():
-                    self._handle_championship_created(message)
+            self.handle_message(message)
+
+    def handle_message(self, message):
+        # Verify signature before trusting the payload (#83).
+        try:
+            payload = loads(message.value.decode('utf-8'))
+        except Exception:
+            logger.warning('REJECTED championship event: '
+                           'undecodable payload')
+            return
+        if not verify_event(payload.get('event'), message.value,
+                            message.headers):
+            return
+        logger.info(f'Championship event received {payload}')
+        if payload.get('event') == 'ChampionshipCreated':
+            with self._app.app_context():
+                self._handle_championship_created(payload)
 
     def _handle_championship_created(self, event):
         logger.info('Handling championship created')

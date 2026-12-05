@@ -2,6 +2,14 @@ import logging
 import threading
 
 from championship_service.data.events import ChampionshipEvent, BattleEvent, decode_message
+from championship_service.infra.event_signing import verify_event
+from championship_service.utils.serializer import loads
+
+# Consumer-side config bounds (issue #83): enforced regardless of
+# producer, so even a signed-but-buggy/compromised producer cannot
+# inject unbounded rounds or scores into the standings.
+MAX_ROUNDS = 100
+MAX_SCORE = 100_000
 
 logger = logging.getLogger(__name__)
 
@@ -21,12 +29,30 @@ class ChampionshipKafkaListener(threading.Thread):
 
     def run(self):
         for message in self._consumer:
-            message = message.value
-            logger.info(f'Championship event received {message}')
-            event = decode_message(message)
-            if event:
-                with self._app.app_context():
-                    self._handle_event(event)
+            self.handle_message(message)
+
+    def handle_message(self, message):
+        # Verify the HMAC signature over the raw payload before
+        # trusting anything in it (issue #83): forged/unsigned
+        # BattleFinished must never reach the standings.
+        try:
+            payload = loads(message.value.decode('utf-8'))
+        except Exception:
+            logger.warning('REJECTED championship event: '
+                           'undecodable payload')
+            return
+        if not verify_event(payload.get('event'), message.value,
+                            message.headers):
+            return
+        if not _within_bounds(payload):
+            logger.warning('REJECTED %s: config/result out of '
+                           'bounds', payload.get('event'))
+            return
+        logger.info(f'Championship event received {payload}')
+        event = decode_message(payload)
+        if event:
+            with self._app.app_context():
+                self._handle_event(event)
     
     def _handle_event(self, event: ChampionshipEvent):
         logger.info(f'Handling {event}')
@@ -84,3 +110,28 @@ def _get_pairings(robots):
 def _entry_uuid(entry):
     from uuid import UUID
     return UUID(str(entry['entry_id']))
+
+
+def _within_bounds(payload):
+    rounds = payload.get('rounds')
+    if rounds is not None and not (
+            isinstance(rounds, int) and 1 <= rounds <= MAX_ROUNDS):
+        return False
+    if payload.get('event') == 'BattleFinished':
+        for key in ('battle_result_robot_1', 'battle_result_robot_2'):
+            result = payload.get(key)
+            if not isinstance(result, dict):
+                return False
+            for field in ('score', 'survival', 'survival_bonus',
+                          'bullet_damage', 'ram_damage', 'ram_bonus',
+                          'firsts', 'seconds'):
+                value = result.get(field)
+                if value is None:
+                    continue
+                try:
+                    number = float(value)
+                except (TypeError, ValueError):
+                    return False
+                if not 0 <= number <= MAX_SCORE:
+                    return False
+    return True
