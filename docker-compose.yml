@@ -90,7 +90,7 @@ services:
             # keys; production requires real ones via .env.
             - EVENT_SIGNING_KEYS=${EVENT_SIGNING_KEYS:-championship-service=dev-championship-secret-change-me,battle-service=dev-battle-secret-change-me-0000,robot-service=dev-robot-secret-change-me-00000}
             - EVENT_SIGNING_KEY_ID=robot-service
-            - DATABASE_URL=${DATABASE_URL:-mysql+pymysql://${MYSQL_USER:-robot-service}:${MYSQL_PASSWORD:-robotsarecool}@database:3306/${MYSQL_DATABASE:-robot-service}}
+            - DATABASE_URL=mysql+pymysql://${MYSQL_USER:-robot-service}:${MYSQL_PASSWORD:-robotsarecool}@database:3306/${MYSQL_DATABASE:-robot-service}
             - ADMIN_USERNAME=${ADMIN_USERNAME:-}
             - ADMIN_PASSWORD=${ADMIN_PASSWORD:-}
         volumes:
