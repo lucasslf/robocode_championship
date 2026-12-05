@@ -10,8 +10,12 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileStore;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.PosixFilePermission;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -19,11 +23,11 @@ import java.util.Arrays;
 import java.util.Comparator;
 import java.util.EnumSet;
 import java.util.Enumeration;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
-import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
@@ -49,20 +53,36 @@ import java.util.stream.Stream;
  * validated recording field for field, and the validated results
  * are what gets returned. An invalid recording fails the battle.
  *
- * <p>Slice 5: OS hardening. When the supervisor runs as root and
- * setpriv is available, the sandbox JVM drops to a distinct
- * unprivileged UID (default 10001, {@code BATTLE_SANDBOX_UID},
- * {@code off} disables) with no_new_privs and an empty capability
- * bounding set. A separate network namespace is attempted via
- * unshare ({@code BATTLE_SANDBOX_NETNS=auto|off|required}, default
- * auto): candidate wrapper chains are probed once at startup and
- * only a chain the probe verified (expected UID, different netns
- * than the supervisor) is ever used — isolation that is not in
- * effect is never claimed, degradation is logged loudly, and
- * {@code required} fails the battle instead of running without a
- * netns. prlimit adds CPU/file-size/process/fd limits when
- * available. Still missing: seccomp, hidepid, read-only rootfs
- * (design doc residuals).
+ * <p>Slice 5 + issue #85: OS hardening. When the supervisor runs
+ * as root and setpriv is available, each battle leases a distinct
+ * unprivileged UID from a pool (base {@code BATTLE_SANDBOX_UID},
+ * default 10001; {@code BATTLE_SANDBOX_UID_COUNT}, default 64;
+ * {@code off} disables the drop) with no_new_privs and an empty
+ * capability bounding set. The lease is held until the battle's
+ * process group and UID-owned files are cleaned up, so concurrent
+ * battles cannot read or write each other's temp dirs or jar
+ * copies; the shared jar cache is supervisor-only. A separate
+ * network namespace is attempted via unshare
+ * ({@code BATTLE_SANDBOX_NETNS=auto|off|required}, default auto):
+ * candidate wrapper chains are probed once at startup and only a
+ * chain the probe verified (expected UID, different netns than
+ * the supervisor, own process group when setsid is claimed) is
+ * ever used — isolation that is not in effect is never claimed,
+ * degradation is logged loudly, and {@code required} fails the
+ * battle instead of running without a netns. prlimit adds
+ * CPU/file-size/process/fd limits when available; the sandbox
+ * runs in its own session/process group so timeout, output-cap,
+ * and normal-exit cleanup reap descendants, not just the JVM.
+ * Disk use is bounded by a per-battle temp-dir quota plus the
+ * compose tmpfs cap on /tmp, and the inherited container seccomp
+ * filter is verified from /proc. With
+ * {@code BATTLE_SANDBOX_ISOLATION=required} (compose/prod), any
+ * missing required control — UID lease pool, process group,
+ * prlimit, tmpfs cap, seccomp filter — fails startup/battles
+ * closed instead of degrading. Still missing: hidepid (sandbox
+ * can see process metadata in /proc, though not other battles'
+ * files) and a custom seccomp allowlist beyond the container
+ * profile (design doc residuals).
  *
  * <p>Containment, not trust: engine and robots still share the
  * sandbox JVM, so a tampering robot could fabricate a result
@@ -85,7 +105,9 @@ final class SandboxBattleRunner {
             "BATTLE_DEADLINE_PER_ROUND_SECONDS";
     static final String XMX_ENV = "BATTLE_SANDBOX_XMX";
     static final String UID_ENV = "BATTLE_SANDBOX_UID";
+    static final String UID_COUNT_ENV = "BATTLE_SANDBOX_UID_COUNT";
     static final String NETNS_ENV = "BATTLE_SANDBOX_NETNS";
+    static final String ISOLATION_ENV = "BATTLE_SANDBOX_ISOLATION";
     static final String JVM_FLAGS_ENV = "BATTLE_SANDBOX_JVM_FLAGS";
 
     static final String DEFAULT_ENGINE_JAR = "/battle-engine.jar";
@@ -109,24 +131,51 @@ final class SandboxBattleRunner {
      */
     static final List<String> DEFAULT_JVM_FLAGS =
             List.of("-XX:TieredStopAtLevel=1");
-    /** Matches the sandbox user created in battle-service/Dockerfile. */
+    /** Base of the per-battle UID lease pool (Dockerfile user). */
     static final int DEFAULT_SANDBOX_UID = 10001;
+    /**
+     * Leased UIDs per runner process. Battles beyond the pool size
+     * wait for a lease instead of sharing a UID; the entrypoint
+     * firewalls the whole range, so pool size and firewall range
+     * must agree (both read the same env).
+     */
+    static final int DEFAULT_SANDBOX_UID_COUNT = 64;
+    static final int MAX_SANDBOX_UID_COUNT = 256;
+    /** Stay clear of nobody (65534) and systemd dynamic users. */
+    static final int MAX_SANDBOX_UID = 60000;
 
     // prlimit caps (slice 5), on top of heap + wall-clock deadline.
-    // NPROC counts tasks of the sandbox UID across concurrent
-    // battles, and a JVM has many threads (GC/compiler/robots), so
-    // it is generous; it still stops a fork bomb. NOFILE likewise.
+    // NPROC counts tasks of the leased sandbox UID (one battle),
+    // and a JVM has many threads (GC/compiler/robots), so it is
+    // generous; it still stops a fork bomb. NOFILE likewise.
     static final long LIMIT_NPROC = 1024;
     static final long LIMIT_NOFILE = 512;
 
     static final long MAX_STDOUT_BYTES = 16L * 1024 * 1024;
     static final long MAX_STDERR_BYTES = 16L * 1024 * 1024;
     static final long MAX_RECORDING_BYTES = 256L * 1024 * 1024;
+    /**
+     * Per-battle disk quota for the sandbox temp dir: recording +
+     * stdout + stderr caps plus 32 MiB for jar copies and robot
+     * scratch. Enforced while the battle runs and again at exit;
+     * the compose tmpfs cap on /tmp bounds writes outside the
+     * temp dir.
+     */
+    static final long MAX_BATTLE_DISK_BYTES = MAX_RECORDING_BYTES
+            + MAX_STDOUT_BYTES + MAX_STDERR_BYTES + 32L * 1024 * 1024;
+    static final int MAX_BATTLE_DISK_ENTRIES = 10_000;
     private static final int STDERR_LOG_CHARS = 8192;
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
     enum NetnsMode { AUTO, OFF, REQUIRED }
+
+    /**
+     * AUTO logs degraded isolation loudly and still runs battles
+     * (dev); REQUIRED fails startup and battles closed when a
+     * required control is missing (compose/prod).
+     */
+    enum IsolationMode { AUTO, REQUIRED }
 
     /**
      * How the sandbox gets its network namespace, if at all. The
@@ -147,24 +196,43 @@ final class SandboxBattleRunner {
         NETNS_NO_DROP
     }
 
+    /** Disk cap for the sandbox temp filesystem, if it is tmpfs. */
+    record DiskQuota(boolean tmpfs, long capBytes, Path mountPoint) {
+        boolean capped() {
+            return tmpfs && capBytes > 0;
+        }
+
+        static DiskQuota none() {
+            return new DiskQuota(false, 0, null);
+        }
+    }
+
     /**
      * The isolation actually in effect, as verified by the startup
      * probe — never merely the isolation that was requested.
-     * {@code sandboxUid} is null when the sandbox runs as the
-     * supervisor's own UID.
+     * {@code sandboxUidBase} is null when the sandbox runs as the
+     * supervisor's own UID; otherwise each battle leases one UID
+     * from {@code [base, base + count)}.
+     * {@code missingRequiredControls} names the controls
+     * {@code BATTLE_SANDBOX_ISOLATION=required} would fail on.
      */
-    record IsolationPlan(Integer sandboxUid, NetnsStrategy netnsStrategy,
-                         boolean usePrlimit, Path setpriv, Path unshare,
-                         Path prlimit, String summary) {
+    record IsolationPlan(Integer sandboxUidBase, int sandboxUidCount,
+                         NetnsStrategy netnsStrategy,
+                         boolean usePrlimit, boolean processGroup,
+                         boolean seccompFilter, DiskQuota diskQuota,
+                         Path setpriv, Path unshare, Path prlimit,
+                         Path setsid, String summary,
+                         List<String> missingRequiredControls) {
         boolean netns() {
             return netnsStrategy != NetnsStrategy.NONE;
         }
     }
 
     /** Result of probing one candidate wrapper chain. */
-    record ProbeResult(boolean ok, Integer uid, String netns) {
+    record ProbeResult(boolean ok, Integer uid, String netns,
+                       boolean processGroup) {
         static ProbeResult failed() {
-            return new ProbeResult(false, null, null);
+            return new ProbeResult(false, null, null, false);
         }
     }
 
@@ -174,7 +242,9 @@ final class SandboxBattleRunner {
     private final String xmx;
     private final RecordingStore recordingStore;
     private final Integer sandboxUid;
+    private final int sandboxUidCount;
     private final NetnsMode netnsMode;
+    private final IsolationMode isolationMode;
     private final List<String> jvmFlags;
 
     SandboxBattleRunner(Path engineJar, Duration baseDeadline,
@@ -198,13 +268,27 @@ final class SandboxBattleRunner {
                         RecordingStore recordingStore,
                         Integer sandboxUid, NetnsMode netnsMode,
                         List<String> jvmFlags) {
+        this(engineJar, baseDeadline, deadlinePerRound, xmx,
+                recordingStore, sandboxUid,
+                DEFAULT_SANDBOX_UID_COUNT, netnsMode,
+                IsolationMode.AUTO, jvmFlags);
+    }
+
+    SandboxBattleRunner(Path engineJar, Duration baseDeadline,
+                        Duration deadlinePerRound, String xmx,
+                        RecordingStore recordingStore,
+                        Integer sandboxUid, int sandboxUidCount,
+                        NetnsMode netnsMode, IsolationMode isolationMode,
+                        List<String> jvmFlags) {
         this.engineJar = engineJar;
         this.baseDeadline = baseDeadline;
         this.deadlinePerRound = deadlinePerRound;
         this.xmx = xmx;
         this.recordingStore = recordingStore;
         this.sandboxUid = sandboxUid;
+        this.sandboxUidCount = sandboxUidCount;
         this.netnsMode = netnsMode;
+        this.isolationMode = isolationMode;
         this.jvmFlags = jvmFlags;
     }
 
@@ -321,10 +405,11 @@ final class SandboxBattleRunner {
     }
 
     /**
-     * Sandbox UID from the environment: unset means the default
-     * unprivileged UID, {@code off} disables the drop (sandbox
-     * runs as the supervisor's UID — loud warning at startup),
-     * a positive number selects that UID (and GID). Invalid values
+     * Sandbox UID pool base from the environment: unset means the
+     * default unprivileged UID, {@code off} disables the drop
+     * (sandbox runs as the supervisor's UID — loud warning at
+     * startup), a number in [1, {@link #MAX_SANDBOX_UID}] selects
+     * the pool base (leased UIDs double as GIDs). Invalid values
      * fall back to the default rather than silently disabling
      * isolation.
      */
@@ -340,8 +425,12 @@ final class SandboxBattleRunner {
             return null;
         }
         try {
+            // Digits only, no sign/leading zeros: the entrypoint
+            // firewall parses the same env in shell and must agree
+            // on the range exactly.
             int uid = Integer.parseInt(trimmed);
-            if (uid > 0) {
+            if (trimmed.matches("[1-9][0-9]*")
+                    && uid <= MAX_SANDBOX_UID) {
                 return uid;
             }
         } catch (NumberFormatException ignored) {
@@ -370,6 +459,62 @@ final class SandboxBattleRunner {
                 System.err.println("WARNING: ignoring invalid " + NETNS_ENV
                         + "=" + value + ", using auto");
                 return NetnsMode.AUTO;
+        }
+    }
+
+    /**
+     * Per-battle UID pool size: unset means
+     * {@link #DEFAULT_SANDBOX_UID_COUNT}; valid values are
+     * 1..{@link #MAX_SANDBOX_UID_COUNT} (1 = legacy shared UID,
+     * which required isolation rejects). Invalid values fall back
+     * to the default.
+     */
+    static int sandboxUidCountFromEnv(Map<String, String> env) {
+        String value = env.get(UID_COUNT_ENV);
+        if (value == null || value.isBlank()) {
+            return DEFAULT_SANDBOX_UID_COUNT;
+        }
+        try {
+            String trimmed = value.trim();
+            int count = Integer.parseInt(trimmed);
+            if (trimmed.matches("[1-9][0-9]*")
+                    && count <= MAX_SANDBOX_UID_COUNT) {
+                return count;
+            }
+        } catch (NumberFormatException ignored) {
+            // fall through to the warning + default
+        }
+        System.err.println("WARNING: ignoring invalid " + UID_COUNT_ENV
+                + "=" + value + ", using " + DEFAULT_SANDBOX_UID_COUNT);
+        return DEFAULT_SANDBOX_UID_COUNT;
+    }
+
+    /**
+     * Pool size clamped so the leased range stays within
+     * [1, {@link #MAX_SANDBOX_UID}]. The entrypoint firewall
+     * applies the same clamp to its owner-match range.
+     */
+    static int effectiveSandboxUidCount(Integer base, int count) {
+        if (base == null) {
+            return 0;
+        }
+        return Math.max(0, Math.min(count, MAX_SANDBOX_UID - base + 1));
+    }
+
+    static IsolationMode isolationModeFromEnv(Map<String, String> env) {
+        String value = env.get(ISOLATION_ENV);
+        if (value == null || value.isBlank()) {
+            return IsolationMode.AUTO;
+        }
+        switch (value.trim().toLowerCase()) {
+            case "auto":
+                return IsolationMode.AUTO;
+            case "required":
+                return IsolationMode.REQUIRED;
+            default:
+                System.err.println("WARNING: ignoring invalid "
+                        + ISOLATION_ENV + "=" + value + ", using auto");
+                return IsolationMode.AUTO;
         }
     }
 
@@ -417,23 +562,29 @@ final class SandboxBattleRunner {
 
     /**
      * Wraps the sandbox command in the isolation chain the startup
-     * probe verified: UID drop via setpriv (no_new_privs, empty
-     * capability bounding set), network namespace via unshare,
-     * and prlimit resource caps, in the order the strategy names.
+     * probe verified: own session/process group via setsid
+     * (outermost, so descendant kill can signal the whole group),
+     * leased-UID drop via setpriv (no_new_privs, empty capability
+     * bounding set), network namespace via unshare, and prlimit
+     * resource caps, in the order the strategy names.
+     * {@code leasedUid} is this battle's UID from the pool (the
+     * pool base during the startup probe); null means no drop.
      */
     static List<String> wrapCommand(List<String> command, IsolationPlan plan,
-                                    Duration deadline) {
+                                    Duration deadline, Integer leasedUid) {
         List<String> wrapped = new ArrayList<>();
-        Integer uid = plan.sandboxUid();
+        if (plan.processGroup()) {
+            wrapped.add(plan.setsid().toString());
+        }
         switch (plan.netnsStrategy()) {
             case DROP_THEN_USERNS -> {
-                wrapped.addAll(setprivDrop(plan.setpriv(), uid));
+                wrapped.addAll(setprivDrop(plan.setpriv(), leasedUid));
                 wrapped.addAll(List.of(plan.unshare().toString(),
                         "--user", "--map-root-user", "--net"));
             }
             case NETNS_THEN_DROP -> {
                 wrapped.addAll(List.of(plan.unshare().toString(), "--net"));
-                wrapped.addAll(setprivDrop(plan.setpriv(), uid));
+                wrapped.addAll(setprivDrop(plan.setpriv(), leasedUid));
             }
             case USERNS_NO_DROP -> wrapped.addAll(List.of(
                     plan.unshare().toString(),
@@ -441,8 +592,8 @@ final class SandboxBattleRunner {
             case NETNS_NO_DROP -> wrapped.addAll(List.of(
                     plan.unshare().toString(), "--net"));
             case NONE -> {
-                if (uid != null) {
-                    wrapped.addAll(setprivDrop(plan.setpriv(), uid));
+                if (leasedUid != null) {
+                    wrapped.addAll(setprivDrop(plan.setpriv(), leasedUid));
                 }
             }
         }
@@ -481,18 +632,22 @@ final class SandboxBattleRunner {
     private static String cachedPlanKey;
 
     static synchronized IsolationPlan isolationPlan(Integer sandboxUid,
+                                                    int sandboxUidCount,
                                                     NetnsMode netnsMode,
                                                     Duration deadline) {
         // The plan itself does not depend on the deadline (only the
         // prlimit CPU cap in wrapCommand does, computed per battle
         // from the effective deadline), so cache per uid/mode only:
         // rounds-scaled deadlines must not re-probe per battle size.
-        String key = sandboxUid + "/" + netnsMode;
+        String key = sandboxUid + "/" + sandboxUidCount + "/" + netnsMode;
         if (cachedPlan == null || !key.equals(cachedPlanKey)) {
-            cachedPlan = resolveIsolation(sandboxUid, netnsMode, deadline,
+            cachedPlan = resolveIsolation(sandboxUid, sandboxUidCount,
+                    netnsMode, deadline,
                     supervisorUid(),
                     findExecutable("setpriv"), findExecutable("unshare"),
-                    findExecutable("prlimit"), supervisorNetns(),
+                    findExecutable("prlimit"), findExecutable("setsid"),
+                    supervisorNetns(), seccompFilterEnabled(),
+                    diskQuotaFor(sandboxTempRoot()),
                     SandboxBattleRunner::probeCommand);
             cachedPlanKey = key;
             System.err.println("SANDBOX ISOLATION: " + cachedPlan.summary());
@@ -500,32 +655,66 @@ final class SandboxBattleRunner {
         return cachedPlan;
     }
 
+    private static Path sandboxTempRoot() {
+        return Path.of(System.getProperty("java.io.tmpdir", "/tmp"));
+    }
+
     /**
      * Picks the strongest isolation chain the probe verifies on
      * this platform. Degradation is recorded in the plan summary
-     * (logged loudly at startup); a chain that was not verified
-     * is never selected.
+     * (logged loudly at startup) and in
+     * {@code missingRequiredControls}; a chain that was not
+     * verified is never selected.
      */
     static IsolationPlan resolveIsolation(Integer requestedUid,
+                                          int requestedUidCount,
                                           NetnsMode netnsMode,
                                           Duration deadline,
                                           int supervisorUid,
                                           Path setpriv, Path unshare,
-                                          Path prlimit,
+                                          Path prlimit, Path setsid,
                                           String supervisorNetns,
+                                          boolean seccompFilter,
+                                          DiskQuota diskQuota,
                                           Function<List<String>, ProbeResult> probe) {
         List<String> notes = new ArrayList<>();
-        boolean canDrop = requestedUid != null
+        int uidCount = effectiveSandboxUidCount(
+                requestedUid, requestedUidCount);
+        if (requestedUid != null && uidCount < requestedUidCount) {
+            notes.add("uid pool clamped to " + uidCount + " so the "
+                    + "range stays within " + MAX_SANDBOX_UID);
+        }
+        boolean canDrop = requestedUid != null && uidCount >= 1
                 && supervisorUid == 0 && setpriv != null;
         if (requestedUid == null) {
             notes.add("uid drop DISABLED by " + UID_ENV
                     + " (sandbox runs as supervisor uid " + supervisorUid + ")");
+        } else if (uidCount < 1) {
+            notes.add("uid drop unavailable: pool range starting at "
+                    + requestedUid + " exceeds " + MAX_SANDBOX_UID
+                    + ", sandbox runs as supervisor uid");
         } else if (supervisorUid != 0) {
             notes.add("uid drop unavailable: supervisor is not root (uid "
                     + supervisorUid + "), sandbox runs as supervisor uid");
         } else if (setpriv == null) {
             notes.add("uid drop unavailable: setpriv not found, "
                     + "sandbox runs as ROOT");
+        }
+        if (canDrop && uidCount < 2) {
+            notes.add("uid pool size 1: concurrent battles SHARE uid "
+                    + requestedUid + " (set " + UID_COUNT_ENV
+                    + " >= 2 for per-battle UIDs)");
+        }
+        if (setsid == null) {
+            notes.add("process-group kill unavailable: setsid not found");
+        }
+        if (!seccompFilter) {
+            notes.add("seccomp filter NOT detected on supervisor "
+                    + "(/proc/self/status); sandbox inherits none");
+        }
+        if (!diskQuota.capped()) {
+            notes.add("no tmpfs cap on sandbox temp filesystem; "
+                    + "only the per-battle temp-dir quota bounds disk");
         }
 
         List<NetnsStrategy> candidates = new ArrayList<>();
@@ -546,17 +735,32 @@ final class SandboxBattleRunner {
         }
         candidates.add(NetnsStrategy.NONE);
 
+        // Chain variants in preference order: prlimit caps and the
+        // setsid process group are independent wrappers; losing
+        // one must not cost the other (or the netns).
+        record Chain(boolean prlimit, boolean processGroup) {
+        }
+        List<Chain> chains = new ArrayList<>();
+        for (boolean withPrlimit : prlimit != null
+                ? List.of(true, false) : List.of(false)) {
+            for (boolean withGroup : setsid != null
+                    ? List.of(true, false) : List.of(false)) {
+                chains.add(new Chain(withPrlimit, withGroup));
+            }
+        }
+        chains.sort(Comparator
+                .comparingInt((Chain chain) -> (chain.prlimit() ? 0 : 1)
+                        + (chain.processGroup() ? 0 : 1)));
+
         for (NetnsStrategy strategy : candidates) {
             Integer uid = canDrop ? requestedUid : null;
-            // Try with prlimit first; if the chain fails and
-            // prlimit was in it, retry without before giving up
-            // on the strategy (limits must not cost the netns).
-            for (boolean withPrlimit : prlimit != null
-                    ? List.of(true, false) : List.of(false)) {
-                IsolationPlan plan = new IsolationPlan(uid, strategy,
-                        withPrlimit, setpriv, unshare, prlimit, "");
+            for (Chain chain : chains) {
+                IsolationPlan plan = new IsolationPlan(uid, uidCount,
+                        strategy, chain.prlimit(), chain.processGroup(),
+                        seccompFilter, diskQuota, setpriv, unshare,
+                        prlimit, setsid, "", List.of());
                 ProbeResult result = probe.apply(wrapCommand(
-                        probeShellCommand(), plan, deadline));
+                        probeShellCommand(), plan, deadline, uid));
                 if (!result.ok()) {
                     continue;
                 }
@@ -576,43 +780,90 @@ final class SandboxBattleRunner {
                 if (!expectedUid.equals(result.uid())) {
                     continue;
                 }
+                if (chain.processGroup() && !result.processGroup()) {
+                    continue; // setsid did not create its own group
+                }
                 if (strategy == NetnsStrategy.NONE
                         && netnsMode != NetnsMode.OFF) {
                     notes.add("netns UNAVAILABLE on this platform"
                             + (netnsMode == NetnsMode.REQUIRED
                                     ? " (required: battles will fail)"
-                                    : " (auto: battles run with network)"));
+                                    : " (auto: battles run with network; "
+                                            + "firewall is the control)"));
                 }
-                if (!withPrlimit && prlimit != null) {
+                if (!chain.prlimit() && prlimit != null) {
                     notes.add("prlimit chain failed probe; running "
                             + "without prlimit caps");
                 }
-                String summary = describe(plan, supervisorUid, notes);
-                return new IsolationPlan(uid, strategy, withPrlimit,
-                        setpriv, unshare, prlimit, summary);
+                if (!chain.processGroup() && setsid != null) {
+                    notes.add("setsid chain failed probe; descendant "
+                            + "kill falls back to process-tree snapshot");
+                }
+                return finishPlan(plan, supervisorUid, notes);
             }
             if (strategy != NetnsStrategy.NONE) {
                 notes.add("netns strategy " + strategy + " probe failed");
             }
         }
         // Even the bare command failed to probe (no /bin/sh?): run
-        // unwrapped rather than no battles at all, loudly.
+        // unwrapped rather than no battles at all, loudly. Required
+        // isolation turns this plan into a startup/battle failure.
         notes.add("isolation probe could not run at all; "
                 + "sandbox runs UNWRAPPED as supervisor uid " + supervisorUid);
-        IsolationPlan plan = new IsolationPlan(null, NetnsStrategy.NONE,
-                false, setpriv, unshare, prlimit, "");
-        return new IsolationPlan(null, NetnsStrategy.NONE, false,
-                setpriv, unshare, prlimit,
-                describe(plan, supervisorUid, notes));
+        IsolationPlan plan = new IsolationPlan(null, 0,
+                NetnsStrategy.NONE, false, false, seccompFilter,
+                diskQuota, setpriv, unshare, prlimit, setsid, "",
+                List.of());
+        return finishPlan(plan, supervisorUid, notes);
+    }
+
+    /** Computes missing required controls and the summary line. */
+    private static IsolationPlan finishPlan(IsolationPlan plan,
+                                            int supervisorUid,
+                                            List<String> notes) {
+        List<String> missing = new ArrayList<>();
+        if (plan.sandboxUidBase() == null || plan.sandboxUidCount() < 2) {
+            missing.add("per-battle UID lease pool");
+        }
+        if (!plan.processGroup()) {
+            missing.add("process-group descendant kill");
+        }
+        if (!plan.usePrlimit()) {
+            missing.add("prlimit caps");
+        }
+        if (!plan.diskQuota().capped()) {
+            missing.add("tmpfs disk cap");
+        }
+        if (!plan.seccompFilter()) {
+            missing.add("seccomp filter");
+        }
+        String summary = describe(plan, supervisorUid, missing, notes);
+        return new IsolationPlan(plan.sandboxUidBase(),
+                plan.sandboxUidCount(), plan.netnsStrategy(),
+                plan.usePrlimit(), plan.processGroup(),
+                plan.seccompFilter(), plan.diskQuota(), plan.setpriv(),
+                plan.unshare(), plan.prlimit(), plan.setsid(), summary,
+                List.copyOf(missing));
     }
 
     private static String describe(IsolationPlan plan, int supervisorUid,
+                                   List<String> missing,
                                    List<String> notes) {
         StringBuilder summary = new StringBuilder();
-        if (plan.sandboxUid() != null) {
-            summary.append("uid=").append(plan.sandboxUid())
-                    .append(" (dropped from root via setpriv, "
-                            + "no_new_privs, caps cleared)");
+        if (plan.sandboxUidBase() != null) {
+            int base = plan.sandboxUidBase();
+            summary.append("uid=").append(base);
+            if (plan.sandboxUidCount() > 1) {
+                summary.append("-")
+                        .append(base + plan.sandboxUidCount() - 1)
+                        .append(" (per-battle lease pool of ")
+                        .append(plan.sandboxUidCount())
+                        .append(", dropped from root via setpriv, "
+                                + "no_new_privs, caps cleared)");
+            } else {
+                summary.append(" (single shared UID, dropped from "
+                        + "root via setpriv, no_new_privs, caps cleared)");
+            }
         } else {
             summary.append("uid=").append(supervisorUid)
                     .append(" (NOT dropped)");
@@ -620,6 +871,9 @@ final class SandboxBattleRunner {
         summary.append(plan.netns()
                 ? " netns=on (" + plan.netnsStrategy() + ")"
                 : " netns=off");
+        summary.append(plan.processGroup()
+                ? " process-group=on (setsid, descendant kill)"
+                : " process-group=off");
         if (plan.usePrlimit()) {
             // CPU cap is per battle: 2x its effective
             // (rounds-scaled) deadline + 30s (cpuLimitSeconds).
@@ -630,6 +884,21 @@ final class SandboxBattleRunner {
         } else {
             summary.append(" prlimit=off");
         }
+        summary.append(" disk=per-battle-quota-")
+                .append(MAX_BATTLE_DISK_BYTES / (1024 * 1024)).append("MiB");
+        if (plan.diskQuota().capped()) {
+            summary.append("+tmpfs-cap-")
+                    .append(plan.diskQuota().capBytes() / (1024 * 1024))
+                    .append("MiB");
+        } else {
+            summary.append(" (no tmpfs cap)");
+        }
+        summary.append(plan.seccompFilter()
+                ? " seccomp=filter (inherited container profile)"
+                : " seccomp=off");
+        summary.append(missing.isEmpty()
+                ? " required-controls=ok"
+                : " required-controls=MISSING" + missing);
         for (String note : notes) {
             summary.append("; WARNING: ").append(note);
         }
@@ -637,11 +906,16 @@ final class SandboxBattleRunner {
     }
 
     private static List<String> probeShellCommand() {
+        // pgid from /proc/self/stat field 5 (comm has no spaces
+        // for sh, but strip through the last ')' to be safe).
         return List.of("/bin/sh", "-c",
-                "echo uid=$(id -u); echo netns=$(readlink /proc/self/ns/net)");
+                "echo uid=$(id -u); "
+                        + "echo netns=$(readlink /proc/self/ns/net); "
+                        + "stat=$(cat /proc/self/stat); "
+                        + "rest=${stat##*) }; set -- $rest; echo pgid=$3");
     }
 
-    /** Runs a probe chain and parses its uid/netns report. */
+    /** Runs a probe chain and parses its uid/netns/pgid report. */
     private static ProbeResult probeCommand(List<String> command) {
         try {
             ProcessBuilder builder = new ProcessBuilder(command);
@@ -661,18 +935,143 @@ final class SandboxBattleRunner {
             }
             Integer uid = null;
             String netns = null;
+            Long pgid = null;
             for (String line : output.split("\\R")) {
                 if (line.startsWith("uid=")) {
                     uid = Integer.valueOf(line.substring(4).trim());
                 } else if (line.startsWith("netns=")) {
                     netns = line.substring(6).trim();
+                } else if (line.startsWith("pgid=")) {
+                    pgid = Long.valueOf(line.substring(5).trim());
                 }
             }
+            // Own process group iff the probe shell leads the group
+            // the supervisor spawned (setsid exec'd, not forked) and
+            // that group is not the supervisor's own.
+            boolean processGroup = pgid != null
+                    && pgid == process.pid()
+                    && pgid != supervisorPgid();
             return uid == null ? ProbeResult.failed()
-                    : new ProbeResult(true, uid, netns);
+                    : new ProbeResult(true, uid, netns, processGroup);
         } catch (Exception e) {
             return ProbeResult.failed();
         }
+    }
+
+    /**
+     * Whether the supervisor runs under a seccomp filter (the
+     * container profile), which sandbox children inherit. Read
+     * from /proc/self/status: Seccomp 0=disabled, 1=strict,
+     * 2=filter.
+     */
+    static boolean seccompFilterEnabled() {
+        try {
+            return parseSeccompFilter(
+                    Files.readString(Path.of("/proc/self/status")));
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    static boolean parseSeccompFilter(String procStatus) {
+        for (String line : procStatus.split("\\R")) {
+            if (line.startsWith("Seccomp:")) {
+                try {
+                    return Integer.parseInt(line.substring(8).trim()) >= 1;
+                } catch (NumberFormatException e) {
+                    return false;
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Disk quota for the sandbox temp filesystem: capped only
+     * when the temp root lives on a tmpfs mount (compose mounts
+     * /tmp as size-capped tmpfs for the runner), whose total size
+     * is the cap.
+     */
+    static DiskQuota diskQuotaFor(Path tempRoot) {
+        try {
+            Path absolute = tempRoot.toAbsolutePath().normalize();
+            FileStore store = Files.getFileStore(absolute);
+            String mounts = Files.readString(Path.of("/proc/mounts"));
+            return parseDiskQuota(mounts, absolute, store.getTotalSpace());
+        } catch (Exception e) {
+            return DiskQuota.none();
+        }
+    }
+
+    static DiskQuota parseDiskQuota(String procMounts, Path tempRoot,
+                                    long totalBytes) {
+        Path bestMount = null;
+        String bestType = null;
+        for (String line : procMounts.split("\\R")) {
+            String[] fields = line.split(" ");
+            if (fields.length < 3) {
+                continue;
+            }
+            Path mountPoint = Path.of(unescapeMountField(fields[1]));
+            if (tempRoot.startsWith(mountPoint)
+                    && (bestMount == null
+                            || mountPoint.getNameCount()
+                                    > bestMount.getNameCount())) {
+                bestMount = mountPoint;
+                bestType = fields[2];
+            }
+        }
+        if ("tmpfs".equals(bestType) && totalBytes > 0) {
+            return new DiskQuota(true, totalBytes, bestMount);
+        }
+        return new DiskQuota(false, 0, bestMount);
+    }
+
+    private static String unescapeMountField(String field) {
+        // /proc/mounts octal-escapes space, tab, newline, backslash.
+        return field.replace("\\040", " ").replace("\\011", "\t")
+                .replace("\\012", "\n").replace("\\134", "\\");
+    }
+
+    /** Supervisor's own process group id, or -1 if unreadable. */
+    static long supervisorPgid() {
+        try {
+            Long pgid = parseProcStatPgid(
+                    Files.readString(Path.of("/proc/self/stat")));
+            return pgid != null ? pgid : -1;
+        } catch (Exception e) {
+            return -1;
+        }
+    }
+
+    /**
+     * Process group id from /proc/&lt;pid&gt;/stat content. The comm
+     * field (in parentheses) may contain spaces/parens, so fields
+     * are counted from the last ')': state, ppid, pgrp.
+     */
+    static Long parseProcStatPgid(String stat) {
+        int close = stat.lastIndexOf(')');
+        if (close < 0) {
+            return null;
+        }
+        String[] fields = stat.substring(close + 1).trim().split("\\s+");
+        if (fields.length < 3) {
+            return null;
+        }
+        try {
+            return Long.parseLong(fields[2]);
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    static String parseProcStatState(String stat) {
+        int close = stat.lastIndexOf(')');
+        if (close < 0) {
+            return null;
+        }
+        String[] fields = stat.substring(close + 1).trim().split("\\s+");
+        return fields.length >= 1 ? fields[0] : null;
     }
 
     private static int supervisorUid() {
@@ -833,6 +1232,84 @@ final class SandboxBattleRunner {
     }
 
     /**
+     * Per-battle UID lease pool. A UID is leased to at most one
+     * battle at a time and released only after that battle's
+     * processes and UID-owned files are cleaned up, so a later
+     * battle reusing the UID cannot read a predecessor's leftovers
+     * and concurrent battles never share a UID. Battles beyond
+     * the pool size wait for a lease instead of sharing.
+     */
+    static final class UidPool {
+        private final int base;
+        private final boolean[] leased;
+
+        UidPool(int base, int count) {
+            this.base = base;
+            this.leased = new boolean[count];
+        }
+
+        synchronized UidLease lease() throws InterruptedException {
+            while (true) {
+                for (int i = 0; i < leased.length; i++) {
+                    if (!leased[i]) {
+                        leased[i] = true;
+                        return new UidLease(this, base + i);
+                    }
+                }
+                wait();
+            }
+        }
+
+        synchronized void release(int uid) {
+            int index = uid - base;
+            if (index >= 0 && index < leased.length && leased[index]) {
+                leased[index] = false;
+                notifyAll();
+            }
+        }
+
+        synchronized int leasedCount() {
+            int count = 0;
+            for (boolean value : leased) {
+                if (value) {
+                    count++;
+                }
+            }
+            return count;
+        }
+    }
+
+    static final class UidLease implements AutoCloseable {
+        private final UidPool pool;
+        final int uid;
+        private boolean closed;
+
+        UidLease(UidPool pool, int uid) {
+            this.pool = pool;
+            this.uid = uid;
+        }
+
+        @Override
+        public synchronized void close() {
+            if (!closed) {
+                closed = true;
+                pool.release(uid);
+            }
+        }
+    }
+
+    // Pools are process-wide: BattleManager creates a runner per
+    // battle, but leases must exclude across all of them.
+    private static final Map<String, UidPool> UID_POOLS = new HashMap<>();
+
+    static UidPool uidPool(int base, int count) {
+        synchronized (UID_POOLS) {
+            return UID_POOLS.computeIfAbsent(base + "/" + count,
+                    key -> new UidPool(base, count));
+        }
+    }
+
+    /**
      * Runs one battle in a sandbox JVM. Returns the two results, or
      * throws IOException on timeout/crash/bad output (the caller
      * fails the battle and sends no BattleFinished, as before).
@@ -845,18 +1322,44 @@ final class SandboxBattleRunner {
                 expectedParticipants(robotJar1, robotJar2);
         Duration deadline = effectiveDeadline(
                 baseDeadline, deadlinePerRound, config.rounds());
-        IsolationPlan plan = isolationPlan(sandboxUid, netnsMode, deadline);
+        IsolationPlan plan = isolationPlan(sandboxUid, sandboxUidCount,
+                netnsMode, deadline);
         if (netnsMode == NetnsMode.REQUIRED && !plan.netns()) {
             throw new IOException("BATTLE_SANDBOX_NETNS=required but no "
                     + "network namespace is available on this platform ("
                     + plan.summary() + "); refusing to run battle "
                     + "with network access");
         }
-        Path tempDir = Files.createTempDirectory("battle-sandbox-" + battleId + "-");
+        if (isolationMode == IsolationMode.REQUIRED
+                && !plan.missingRequiredControls().isEmpty()) {
+            throw new IOException(ISOLATION_ENV + "=required but "
+                    + "missing required controls "
+                    + plan.missingRequiredControls() + " ("
+                    + plan.summary() + "); refusing to run battle "
+                    + "with degraded sandbox isolation");
+        }
+        UidLease lease = null;
+        Path tempDir = null;
         try {
-            prepareTempDir(tempDir, plan);
-            ensureJarReadable(robotJar1);
-            ensureJarReadable(robotJar2);
+            if (plan.sandboxUidBase() != null) {
+                lease = uidPool(plan.sandboxUidBase(),
+                        plan.sandboxUidCount()).lease();
+            }
+            Integer leasedUid = lease != null ? lease.uid : null;
+            tempDir = Files.createTempDirectory(
+                    "battle-sandbox-" + battleId + "-");
+            prepareTempDir(tempDir, leasedUid);
+            // The shared jar cache stays supervisor-only; each
+            // battle gets private copies inside its 0700 temp dir,
+            // so a robot cannot read another battle's jars (its
+            // own battle's jars are necessarily readable by the
+            // engine process it shares).
+            tightenJarCache(robotJar1);
+            tightenJarCache(robotJar2);
+            Path sandboxJar1 = copyJarIntoSandbox(
+                    robotJar1, tempDir, "robot1.jar", leasedUid);
+            Path sandboxJar2 = copyJarIntoSandbox(
+                    robotJar2, tempDir, "robot2.jar", leasedUid);
             Path stdoutFile = tempDir.resolve("stdout.log");
             Path stderrFile = tempDir.resolve("stderr.log");
             // Always recorded: slice 2 validation needs the
@@ -865,9 +1368,9 @@ final class SandboxBattleRunner {
             Path javaBinary = Path.of(System.getProperty("java.home"), "bin", "java");
             List<String> command = wrapCommand(
                     buildCommand(javaBinary, xmx, jvmFlags, engineJar,
-                            tempDir, battleId, robotJar1, robotJar2, config,
-                            recordingFile),
-                    plan, deadline);
+                            tempDir, battleId, sandboxJar1, sandboxJar2,
+                            config, recordingFile),
+                    plan, deadline, leasedUid);
             // Secret seed line for the child's stdin pipe (never
             // argv/env); execute() writes it, closes the pipe, and
             // zeroes this array.
@@ -875,7 +1378,9 @@ final class SandboxBattleRunner {
                     .getBytes(StandardCharsets.UTF_8);
             ProcessOutcome outcome = execute(command, tempDir,
                     scrubbedEnvironment(tempDir), deadline,
-                    stdoutFile, stderrFile, recordingFile, seedLine);
+                    stdoutFile, stderrFile, recordingFile, seedLine,
+                    plan.processGroup(), leasedUid,
+                    MAX_BATTLE_DISK_BYTES);
             if (outcome.timedOut()) {
                 throw new IOException("sandbox timed out after "
                         + deadline.toSeconds() + "s (" + config.rounds()
@@ -886,6 +1391,11 @@ final class SandboxBattleRunner {
             }
             if (outcome.outputTooLarge()) {
                 throw new IOException("sandbox output exceeded size caps and was killed"
+                        + stderrSuffix(stderrFile));
+            }
+            if (outcome.diskQuotaExceeded()) {
+                throw new IOException("sandbox exceeded per-battle disk quota of "
+                        + MAX_BATTLE_DISK_BYTES + " bytes and was killed"
                         + stderrSuffix(stderrFile));
             }
             if (outcome.exitCode() != 0) {
@@ -916,55 +1426,106 @@ final class SandboxBattleRunner {
             Thread.currentThread().interrupt();
             throw new IOException("interrupted while waiting for sandbox", e);
         } finally {
-            deleteRecursively(tempDir);
+            // Cleanup order matters: reap any process still holding
+            // the leased UID, remove UID-owned leftovers outside
+            // the temp dir, delete the temp dir, and only then
+            // release the UID for reuse. The UID sweep is safe
+            // only with a unique lease (pool size >= 2); with a
+            // single shared UID it could kill another battle, so
+            // degraded mode relies on process-group cleanup alone.
+            if (lease != null && plan.sandboxUidCount() >= 2) {
+                killProcessesWithUid(lease.uid);
+                cleanupSandboxOwnedFiles(lease.uid);
+            }
+            if (tempDir != null) {
+                deleteRecursively(tempDir);
+            }
+            if (lease != null) {
+                lease.close();
+            }
         }
     }
 
     /**
      * The per-battle temp dir is the sandbox's HOME/TMPDIR and
      * holds the recording it writes. When the sandbox drops to
-     * its own UID the dir is chowned to that UID and kept 0700:
-     * writable by the sandbox, by nobody else except the root
-     * supervisor that reads the recording back and deletes it.
-     * Without a drop it stays supervisor-owned 0700 (the default
-     * createTempDirectory mode).
+     * its leased UID the dir is chowned to that UID and kept
+     * 0700: writable by the sandbox, by nobody else except the
+     * root supervisor that reads the recording back and deletes
+     * it. Without a drop it stays supervisor-owned 0700 (the
+     * default createTempDirectory mode).
      */
-    private static void prepareTempDir(Path tempDir, IsolationPlan plan)
+    private static void prepareTempDir(Path tempDir, Integer leasedUid)
             throws IOException {
-        if (plan.sandboxUid() == null) {
+        Files.setPosixFilePermissions(tempDir, EnumSet.of(
+                PosixFilePermission.OWNER_READ,
+                PosixFilePermission.OWNER_WRITE,
+                PosixFilePermission.OWNER_EXECUTE));
+        if (leasedUid == null) {
             return;
         }
-        Files.setAttribute(tempDir, "unix:uid", plan.sandboxUid());
+        Files.setAttribute(tempDir, "unix:uid", leasedUid);
         try {
-            Files.setAttribute(tempDir, "unix:gid", plan.sandboxUid());
+            Files.setAttribute(tempDir, "unix:gid", leasedUid);
         } catch (Exception e) {
             // Group ownership is cosmetic next to the 0700 mode.
             System.err.println("WARNING: could not chgrp sandbox temp dir "
                     + tempDir + ": " + e);
         }
-        Files.setPosixFilePermissions(tempDir, EnumSet.of(
-                PosixFilePermission.OWNER_READ,
-                PosixFilePermission.OWNER_WRITE,
-                PosixFilePermission.OWNER_EXECUTE));
     }
 
     /**
-     * Robot jars are downloaded by the supervisor (root) but read
-     * by the sandbox UID: make them world-readable, never
-     * sandbox-writable. Best-effort: a jar already readable needs
-     * nothing, and an unreadable one fails the battle loudly in
-     * the sandbox either way.
+     * Copies a robot jar into the battle's private temp dir,
+     * owned by the leased UID and read-only (0400). The sandbox
+     * never gets a path into the shared jar cache.
      */
-    private static void ensureJarReadable(Path jar) {
-        try {
-            Set<PosixFilePermission> permissions =
-                    Files.getPosixFilePermissions(jar);
-            if (permissions.add(PosixFilePermission.OTHERS_READ)) {
-                Files.setPosixFilePermissions(jar, permissions);
+    static Path copyJarIntoSandbox(Path sourceJar, Path tempDir,
+                                   String fileName, Integer leasedUid)
+            throws IOException {
+        Path copy = tempDir.resolve(fileName);
+        Files.copy(sourceJar, copy, StandardCopyOption.COPY_ATTRIBUTES);
+        Files.setPosixFilePermissions(copy,
+                EnumSet.of(PosixFilePermission.OWNER_READ));
+        if (leasedUid != null) {
+            Files.setAttribute(copy, "unix:uid", leasedUid);
+            try {
+                Files.setAttribute(copy, "unix:gid", leasedUid);
+            } catch (Exception e) {
+                System.err.println("WARNING: could not chgrp sandbox jar "
+                        + copy + ": " + e);
             }
+        }
+        return copy;
+    }
+
+    /**
+     * The shared jar cache is supervisor-only: cached jars 0600
+     * and the cache directory (robots/) 0700, so a sandbox UID
+     * cannot list or read other battles' jars. Best-effort for
+     * jars outside the cache (dev/tests); the private copy is
+     * what the sandbox actually reads.
+     */
+    private static void tightenJarCache(Path jar) {
+        try {
+            Files.setPosixFilePermissions(jar, EnumSet.of(
+                    PosixFilePermission.OWNER_READ,
+                    PosixFilePermission.OWNER_WRITE));
         } catch (Exception e) {
-            System.err.println("WARNING: could not make robot jar "
-                    + jar + " readable: " + e);
+            System.err.println("WARNING: could not tighten robot jar "
+                    + jar + " permissions: " + e);
+        }
+        Path parent = jar.toAbsolutePath().getParent();
+        if (parent != null && parent.getFileName() != null
+                && parent.getFileName().toString().equals("robots")) {
+            try {
+                Files.setPosixFilePermissions(parent, EnumSet.of(
+                        PosixFilePermission.OWNER_READ,
+                        PosixFilePermission.OWNER_WRITE,
+                        PosixFilePermission.OWNER_EXECUTE));
+            } catch (Exception e) {
+                System.err.println("WARNING: could not tighten jar "
+                        + "cache dir " + parent + ": " + e);
+            }
         }
     }
 
@@ -1009,24 +1570,41 @@ final class SandboxBattleRunner {
         }
     }
 
-    record ProcessOutcome(int exitCode, boolean timedOut, boolean outputTooLarge) {
+    record ProcessOutcome(int exitCode, boolean timedOut,
+                          boolean outputTooLarge,
+                          boolean diskQuotaExceeded) {
     }
 
     /**
      * Runs a process with a scrubbed environment, output redirected
-     * to files, a wall-clock deadline, and output size caps checked
-     * while it runs (a robot printing forever must not fill the
-     * disk before the deadline). Timeout or cap breach destroys
-     * the process forcibly. {@code seedLine} (the secret seed line,
-     * or null) is written to the child's stdin pipe, the pipe is
-     * closed, and the array is zeroed — in all paths, including a
-     * failed start.
+     * to files, a wall-clock deadline, output size caps, and a
+     * per-battle disk quota on the work dir — all checked while it
+     * runs (a robot printing or writing forever must not fill the
+     * disk before the deadline). Timeout or cap breach kills the
+     * whole process tree/group, and descendants left behind after
+     * a normal exit are reaped before returning. {@code seedLine}
+     * (the secret seed line, or null) is written to the child's
+     * stdin pipe, the pipe is closed, and the array is zeroed —
+     * in all paths, including a failed start.
      */
     static ProcessOutcome execute(List<String> command, Path workDir,
                                   Map<String, String> environment,
                                   Duration deadline,
                                   Path stdoutFile, Path stderrFile,
                                   Path recordingFile, byte[] seedLine)
+            throws IOException, InterruptedException {
+        return execute(command, workDir, environment, deadline,
+                stdoutFile, stderrFile, recordingFile, seedLine,
+                false, null, MAX_BATTLE_DISK_BYTES);
+    }
+
+    static ProcessOutcome execute(List<String> command, Path workDir,
+                                  Map<String, String> environment,
+                                  Duration deadline,
+                                  Path stdoutFile, Path stderrFile,
+                                  Path recordingFile, byte[] seedLine,
+                                  boolean processGroup,
+                                  Integer sandboxUid, long maxDiskBytes)
             throws IOException, InterruptedException {
         Process process;
         try {
@@ -1047,25 +1625,55 @@ final class SandboxBattleRunner {
         long deadlineNanos = System.nanoTime() + deadline.toNanos();
         boolean timedOut = false;
         boolean outputTooLarge = false;
-        while (true) {
-            if (process.waitFor(250, TimeUnit.MILLISECONDS)) {
-                break;
+        boolean diskQuotaExceeded = false;
+        int tick = 0;
+        try {
+            while (true) {
+                if (process.waitFor(250, TimeUnit.MILLISECONDS)) {
+                    break;
+                }
+                if (sizeOf(stdoutFile) > MAX_STDOUT_BYTES
+                        || sizeOf(stderrFile) > MAX_STDERR_BYTES
+                        || (recordingFile != null
+                                && sizeOf(recordingFile) > MAX_RECORDING_BYTES)) {
+                    outputTooLarge = true;
+                    killProcessTree(process, processGroup, sandboxUid);
+                    break;
+                }
+                // Disk quota walk is heavier than stat-ing three
+                // files; once a second is plenty next to the tmpfs
+                // cap that bounds total writes between checks.
+                if (++tick % 4 == 0
+                        && diskUsageExceeded(workDir, maxDiskBytes)) {
+                    diskQuotaExceeded = true;
+                    killProcessTree(process, processGroup, sandboxUid);
+                    break;
+                }
+                if (System.nanoTime() >= deadlineNanos) {
+                    timedOut = true;
+                    killProcessTree(process, processGroup, sandboxUid);
+                    break;
+                }
             }
-            if (sizeOf(stdoutFile) > MAX_STDOUT_BYTES
-                    || sizeOf(stderrFile) > MAX_STDERR_BYTES
-                    || (recordingFile != null
-                            && sizeOf(recordingFile) > MAX_RECORDING_BYTES)) {
-                outputTooLarge = true;
-                kill(process);
-                break;
+        } catch (InterruptedException e) {
+            // Never leave a sandbox running behind an interrupt.
+            try {
+                killProcessTree(process, processGroup, sandboxUid);
+            } catch (InterruptedException killInterrupted) {
+                Thread.currentThread().interrupt();
             }
-            if (System.nanoTime() >= deadlineNanos) {
-                timedOut = true;
-                kill(process);
-                break;
-            }
+            throw e;
         }
-        return new ProcessOutcome(process.exitValue(), timedOut, outputTooLarge);
+        // A forking robot can leave descendants behind after the
+        // JVM exits normally; reap them before the UID lease and
+        // temp dir are released.
+        cleanupRemainingDescendants(process, processGroup, sandboxUid);
+        if (!diskQuotaExceeded
+                && diskUsageExceeded(workDir, maxDiskBytes)) {
+            diskQuotaExceeded = true;
+        }
+        return new ProcessOutcome(process.exitValue(), timedOut,
+                outputTooLarge, diskQuotaExceeded);
     }
 
     /**
@@ -1089,12 +1697,323 @@ final class SandboxBattleRunner {
         }
     }
 
-    private static void kill(Process process) throws InterruptedException {
-        process.destroy();
+    /**
+     * Kills the sandbox process and every descendant: SIGTERM to
+     * the process group (when setsid gave it one) plus the
+     * descendant snapshot, grace period, then SIGKILL to whatever
+     * remains. A double-forked daemon escapes the descendant
+     * snapshot but not the process group (unless it setsids
+     * itself, which the scanner's process/thread bans and the
+     * UID sweep in run() backstop).
+     */
+    private static void killProcessTree(Process process,
+                                        boolean processGroup,
+                                        Integer sandboxUid)
+            throws InterruptedException {
+        List<ProcessHandle> descendants =
+                process.toHandle().descendants().toList();
+        signalTree(process, descendants, processGroup, sandboxUid, false);
         if (!process.waitFor(5, TimeUnit.SECONDS)) {
-            process.destroyForcibly();
+            signalTree(process, descendants, processGroup, sandboxUid, true);
             process.waitFor(10, TimeUnit.SECONDS);
         }
+        cleanupRemainingDescendants(process, processGroup, sandboxUid);
+    }
+
+    private static void signalTree(Process process,
+                                   List<ProcessHandle> descendants,
+                                   boolean processGroup,
+                                   Integer sandboxUid, boolean forcibly) {
+        for (ProcessHandle handle : treeHandles(
+                process, descendants, processGroup, sandboxUid)) {
+            if (forcibly) {
+                handle.destroyForcibly();
+            } else {
+                handle.destroy();
+            }
+        }
+    }
+
+    /**
+     * Handles to signal: the root, its descendant snapshot, and —
+     * with a verified process group — every current group member
+     * (filtered to the leased UID when known). Never includes
+     * the supervisor itself or its process group.
+     */
+    private static List<ProcessHandle> treeHandles(
+            Process process, List<ProcessHandle> descendants,
+            boolean processGroup, Integer sandboxUid) {
+        Map<Long, ProcessHandle> handles = new LinkedHashMap<>();
+        handles.put(process.pid(), process.toHandle());
+        for (ProcessHandle descendant : descendants) {
+            handles.put(descendant.pid(), descendant);
+        }
+        if (processGroup) {
+            for (ProcessHandle member : processGroupMembers(
+                    process.pid(), sandboxUid)) {
+                handles.put(member.pid(), member);
+            }
+        }
+        handles.remove(ProcessHandle.current().pid());
+        return List.copyOf(handles.values());
+    }
+
+    /**
+     * Reaps descendants/group members still alive after the root
+     * process exited: SIGTERM, brief grace, SIGKILL.
+     */
+    private static void cleanupRemainingDescendants(
+            Process process, boolean processGroup, Integer sandboxUid)
+            throws InterruptedException {
+        List<ProcessHandle> remaining = remainingDescendants(
+                process, processGroup, sandboxUid);
+        if (remaining.isEmpty()) {
+            return;
+        }
+        System.err.println("WARNING: sandbox left " + remaining.size()
+                + " descendant process(es) behind; killing them");
+        for (ProcessHandle handle : remaining) {
+            handle.destroy();
+        }
+        if (!waitForAllDead(remaining, process, processGroup,
+                sandboxUid, 2_000)) {
+            for (ProcessHandle handle : remainingDescendants(
+                    process, processGroup, sandboxUid)) {
+                handle.destroyForcibly();
+            }
+            waitForAllDead(remaining, process, processGroup,
+                    sandboxUid, 5_000);
+        }
+    }
+
+    private static List<ProcessHandle> remainingDescendants(
+            Process process, boolean processGroup, Integer sandboxUid) {
+        Map<Long, ProcessHandle> handles = new LinkedHashMap<>();
+        if (process.isAlive()) {
+            process.toHandle().descendants()
+                    .forEach(handle -> handles.put(handle.pid(), handle));
+        }
+        if (processGroup) {
+            for (ProcessHandle member : processGroupMembers(
+                    process.pid(), sandboxUid)) {
+                handles.put(member.pid(), member);
+            }
+        }
+        handles.remove(process.pid());
+        handles.remove(ProcessHandle.current().pid());
+        return handles.values().stream()
+                .filter(SandboxBattleRunner::isProcessAlive)
+                .toList();
+    }
+
+    private static boolean waitForAllDead(
+            List<ProcessHandle> handles, Process process,
+            boolean processGroup, Integer sandboxUid, long timeoutMillis)
+            throws InterruptedException {
+        long deadlineNanos = System.nanoTime()
+                + TimeUnit.MILLISECONDS.toNanos(timeoutMillis);
+        while (System.nanoTime() < deadlineNanos) {
+            boolean anyAlive = handles.stream()
+                    .anyMatch(SandboxBattleRunner::isProcessAlive)
+                    || !remainingDescendants(
+                            process, processGroup, sandboxUid).isEmpty();
+            if (!anyAlive) {
+                return true;
+            }
+            Thread.sleep(50);
+        }
+        return handles.stream()
+                .noneMatch(SandboxBattleRunner::isProcessAlive);
+    }
+
+    /** Alive and not a zombie (zombies hold no resources). */
+    static boolean isProcessAlive(ProcessHandle handle) {
+        if (!handle.isAlive()) {
+            return false;
+        }
+        try {
+            String state = parseProcStatState(Files.readString(
+                    Path.of("/proc", Long.toString(handle.pid()), "stat")));
+            return !"Z".equals(state) && !"X".equals(state);
+        } catch (Exception e) {
+            return handle.isAlive();
+        }
+    }
+
+    /**
+     * Current members of a process group, found by scanning
+     * /proc. Refuses the supervisor's own group and pid <= 1.
+     * When {@code sandboxUid} is known, only members running as
+     * that UID are returned (guards against pid/pgid reuse).
+     */
+    static List<ProcessHandle> processGroupMembers(long pgid,
+                                                   Integer sandboxUid) {
+        if (pgid <= 1 || pgid == supervisorPgid()) {
+            return List.of();
+        }
+        List<ProcessHandle> members = new ArrayList<>();
+        for (long pid : procPids()) {
+            try {
+                Long memberPgid = parseProcStatPgid(Files.readString(
+                        Path.of("/proc", Long.toString(pid), "stat")));
+                if (memberPgid == null || memberPgid != pgid) {
+                    continue;
+                }
+                if (sandboxUid != null
+                        && !Integer.valueOf(sandboxUid).equals(
+                                effectiveUidOf(pid))) {
+                    continue;
+                }
+                ProcessHandle.of(pid).ifPresent(members::add);
+            } catch (Exception ignored) {
+                // Process exited mid-scan.
+            }
+        }
+        return members;
+    }
+
+    /**
+     * Final UID sweep before a lease is released: kill anything
+     * still running as the leased UID (e.g. a daemon that
+     * setsid'd out of the battle's process group). Only safe
+     * with a unique lease; run() gates on pool size >= 2.
+     */
+    static int killProcessesWithUid(int uid) {
+        List<ProcessHandle> handles = processesWithUid(uid);
+        if (handles.isEmpty()) {
+            return 0;
+        }
+        System.err.println("WARNING: " + handles.size()
+                + " process(es) still running as sandbox uid " + uid
+                + " after battle; killing them");
+        for (ProcessHandle handle : handles) {
+            handle.destroy();
+        }
+        long deadlineNanos = System.nanoTime()
+                + TimeUnit.SECONDS.toNanos(2);
+        while (System.nanoTime() < deadlineNanos
+                && handles.stream()
+                        .anyMatch(SandboxBattleRunner::isProcessAlive)) {
+            try {
+                Thread.sleep(50);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+        }
+        for (ProcessHandle handle : processesWithUid(uid)) {
+            handle.destroyForcibly();
+        }
+        return handles.size();
+    }
+
+    private static List<ProcessHandle> processesWithUid(int uid) {
+        List<ProcessHandle> handles = new ArrayList<>();
+        for (long pid : procPids()) {
+            if (pid == ProcessHandle.current().pid()) {
+                continue;
+            }
+            if (Integer.valueOf(uid).equals(effectiveUidOf(pid))) {
+                ProcessHandle.of(pid)
+                        .filter(SandboxBattleRunner::isProcessAlive)
+                        .ifPresent(handles::add);
+            }
+        }
+        return handles;
+    }
+
+    private static List<Long> procPids() {
+        try (Stream<Path> entries = Files.list(Path.of("/proc"))) {
+            return entries
+                    .map(path -> path.getFileName().toString())
+                    .filter(name -> name.chars().allMatch(Character::isDigit))
+                    .map(Long::parseLong)
+                    .toList();
+        } catch (Exception e) {
+            return List.of();
+        }
+    }
+
+    /** Effective UID from /proc/&lt;pid&gt;/status, or null. */
+    static Integer effectiveUidOf(long pid) {
+        try {
+            for (String line : Files.readAllLines(
+                    Path.of("/proc", Long.toString(pid), "status"))) {
+                if (line.startsWith("Uid:")) {
+                    // real, effective, saved, fs
+                    return Integer.parseInt(line.split("\\s+")[2]);
+                }
+            }
+        } catch (Exception ignored) {
+            // Process exited or /proc unavailable.
+        }
+        return null;
+    }
+
+    /**
+     * Removes files the sandbox left outside its temp dir in the
+     * world-writable scratch areas (/tmp, /dev/shm), identified
+     * by leased-UID ownership, before the UID is reused. The
+     * container rootfs is read-only and the jar cache/recordings
+     * are supervisor-only, so these are the only other places a
+     * sandbox UID can write.
+     */
+    static void cleanupSandboxOwnedFiles(int uid) {
+        for (Path scratch : List.of(Path.of("/tmp"), Path.of("/dev/shm"))) {
+            try (Stream<Path> entries = Files.list(scratch)) {
+                for (Path entry : entries.toList()) {
+                    try {
+                        Object owner = Files.getAttribute(entry,
+                                "unix:uid", LinkOption.NOFOLLOW_LINKS);
+                        if (Integer.valueOf(uid).equals(owner)) {
+                            deleteRecursively(entry);
+                        }
+                    } catch (Exception ignored) {
+                        // Entry vanished or cannot be stat'ed.
+                    }
+                }
+            } catch (Exception ignored) {
+                // Scratch dir unavailable.
+            }
+        }
+    }
+
+    /**
+     * Whether the battle temp dir exceeds its disk quota (total
+     * regular-file bytes or entry count). Symlinks are not
+     * followed; files vanishing mid-walk are ignored.
+     */
+    static boolean diskUsageExceeded(Path dir, long maxBytes) {
+        long total = 0;
+        int entries = 0;
+        try (Stream<Path> walk = Files.walk(dir)) {
+            // Bounded iteration: a robot creating millions of
+            // files must not make the supervisor materialize them.
+            var iterator = walk.limit(MAX_BATTLE_DISK_ENTRIES + 1L)
+                    .iterator();
+            while (iterator.hasNext()) {
+                Path path = iterator.next();
+                if (++entries > MAX_BATTLE_DISK_ENTRIES) {
+                    return true;
+                }
+                try {
+                    BasicFileAttributes attributes = Files.readAttributes(
+                            path, BasicFileAttributes.class,
+                            LinkOption.NOFOLLOW_LINKS);
+                    if (attributes.isRegularFile()) {
+                        total += attributes.size();
+                        if (total > maxBytes) {
+                            return true;
+                        }
+                    }
+                } catch (IOException ignored) {
+                    // Vanished mid-walk.
+                }
+            }
+        } catch (Exception e) {
+            return false;
+        }
+        return total > maxBytes;
     }
 
     private static long sizeOf(Path file) {

@@ -184,20 +184,36 @@ services:
             dockerfile: battle-service/Dockerfile
         environment:
             - BATTLE_ROLE=runner
-            # Slice 5 sandbox OS hardening: drop to uid 10001,
-            # network namespace if the platform allows it (auto:
-            # probed at startup, logged, never silently claimed).
+            # Slice 5 + #85 sandbox OS hardening: per-battle
+            # leased UID pool (10001-10064), network namespace if
+            # the platform allows it (auto: probed at startup,
+            # logged, never silently claimed), process-group
+            # descendant kill, disk quota, seccomp verification.
+            # required = runner refuses to start / run battles
+            # with any required control missing.
             - BATTLE_SANDBOX_UID=${BATTLE_SANDBOX_UID:-10001}
+            - BATTLE_SANDBOX_UID_COUNT=${BATTLE_SANDBOX_UID_COUNT:-64}
             - BATTLE_SANDBOX_NETNS=${BATTLE_SANDBOX_NETNS:-auto}
+            - BATTLE_SANDBOX_ISOLATION=${BATTLE_SANDBOX_ISOLATION:-required}
             # Sandbox network firewall: iptables owner-match OUTPUT
-            # DROP for the sandbox UID (entrypoint, needs NET_ADMIN).
-            # required = runner refuses to start without it.
+            # DROP for the leased UID range (entrypoint, needs
+            # NET_ADMIN). required = runner refuses to start
+            # without it.
             - BATTLE_SANDBOX_FIREWALL=${BATTLE_SANDBOX_FIREWALL:-required}
             # Slice 6: same recording store/volume as the API role.
             - RECORDING_STORE=${RECORDING_STORE:-fs}
             - RECORDING_FS_DIR=/recordings
         cap_add:
             - NET_ADMIN
+        # #85: read-only rootfs; the only writable paths are the
+        # recordings volume, size-capped tmpfs /tmp (sandbox temp
+        # dirs + scratch; noexec/nosuid/nodev), and the
+        # supervisor-only jar-cache tmpfs. A robot filling disk
+        # hits the tmpfs cap, never the host filesystem.
+        read_only: true
+        tmpfs:
+            - /tmp:rw,noexec,nosuid,nodev,size=1g,nr_inodes=65536,mode=1777
+            - /robots:rw,noexec,nosuid,nodev,size=512m,nr_inodes=16384,mode=0700
         volumes:
             - recordings-data:/recordings
         depends_on:

@@ -10,7 +10,10 @@ import java.nio.channels.Channels;
 import java.nio.channels.FileChannel;
 import java.nio.channels.ReadableByteChannel;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.attribute.PosixFilePermission;
+import java.util.EnumSet;
 
 public class RobotDownloader {
 
@@ -25,16 +28,40 @@ public class RobotDownloader {
             // a mounted volume, but anywhere else the FileOutputStream
             // below threw FileNotFoundException and the jar was silently
             // never downloaded.
-            Files.createDirectories(Paths.get(BASE_DIR));
+            Path baseDir = Paths.get(BASE_DIR);
+            Files.createDirectories(baseDir);
+            // Supervisor-only cache (#85): sandbox UIDs must not
+            // list or read other battles' jars. Battles receive
+            // private copies in their temp dirs instead.
+            try {
+                Files.setPosixFilePermissions(baseDir, EnumSet.of(
+                        PosixFilePermission.OWNER_READ,
+                        PosixFilePermission.OWNER_WRITE,
+                        PosixFilePermission.OWNER_EXECUTE));
+            } catch (Exception ignored) {
+                // Non-POSIX filesystem (dev); compose tmpfs mode
+                // and SandboxBattleRunner tightening backstop.
+            }
             System.out.println("Downloading");
             System.out.println(fileName);
             System.out.println(robot.getUrl());
             URL url = new URL(robot.getUrl().replace("localhost", "robot-service"));
 
-            ReadableByteChannel readableByteChannel = Channels.newChannel(url.openStream());
-            FileOutputStream fileOutputStream = new FileOutputStream(fileName);
-            FileChannel fileChannel = fileOutputStream.getChannel();
-            fileChannel.transferFrom(readableByteChannel, 0, Long.MAX_VALUE);
+            try (ReadableByteChannel readableByteChannel =
+                            Channels.newChannel(url.openStream());
+                    FileOutputStream fileOutputStream =
+                            new FileOutputStream(fileName);
+                    FileChannel fileChannel = fileOutputStream.getChannel()) {
+                fileChannel.transferFrom(
+                        readableByteChannel, 0, Long.MAX_VALUE);
+            }
+            try {
+                Files.setPosixFilePermissions(Paths.get(fileName),
+                        EnumSet.of(PosixFilePermission.OWNER_READ,
+                                PosixFilePermission.OWNER_WRITE));
+            } catch (Exception ignored) {
+                // See cache-dir note above.
+            }
         }catch (IOException ex){
             // Fail loudly instead of swallowing the error: the caller
             // (RobotService) decides whether a failed download is fatal.
