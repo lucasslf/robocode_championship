@@ -307,7 +307,14 @@ deadline scales with rounds: `max(BATTLE_DEADLINE_SECONDS` (180),
   deletes recordings older than `RECORDING_RETENTION_KEEP_DAYS`
   (default 30) or beyond the newest
   `RECORDING_RETENTION_MAX_RECORDINGS` (default 500); 0 disables a
-  rule. Only replay events are deleted, never battle results.
+  rule. Recordings behind an active ladder Watch link (latest
+  counted battle per pairing) are protected from pruning, newest
+  links first, up to `RECORDING_RETENTION_MAX_PROTECTED_RECORDINGS`
+  (default 2000; 0 disables protection); if the linked set cannot
+  be fetched from championship-service the prune is skipped, and a
+  linked recording that is purged anyway has its Watch link hidden
+  instead of going dead. Only replay events are deleted, never
+  battle results.
 - **Quotas are atomic**: robot/version/storage/API-key caps lock
   the owner row, and championship battle budgets (agent, private
   ladder create/start, public scheduler pending, promotion main

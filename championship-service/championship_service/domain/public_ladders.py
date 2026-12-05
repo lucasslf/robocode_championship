@@ -566,6 +566,62 @@ def robot_details(ladder, robot_id):
     }
 
 
+def linked_recording_battle_ids(limit=None):
+    """Battle ids behind the ladder pages' active Watch links.
+
+    Robot details link the latest counted battle per opponent
+    (latest per pairing, per ladder; the summary link is one of
+    those). Battle-service retention protects these recordings
+    from pruning so a Watch link never points at a purged replay,
+    so this mirrors exactly what robot_details can link: finished
+    counted battles (current versions both sides) where at least
+    one side is still an active member of that ladder — the page
+    is only reachable for active members, but it still lists
+    opponents who have since left.
+
+    Newest first, so a bounded protection budget keeps the most
+    recent links and lets the oldest expire (their links are then
+    hidden by the details endpoint). Battles tied on finish time
+    for a pairing are all included: robot_details picks one by
+    scan order, and protecting only the other would leave the
+    actual link purgeable.
+    """
+    records = _ladder_battle_query(('finished',)).all()
+    latest = {}  # (ladder, pairing) -> (finished_at, {battle_id})
+    for ladder in LADDERS:
+        entries = _entries(ladder, active_only=False)
+        by_robot = {entry.robot_id: entry for entry in entries}
+        for battle in _counted_battles(
+                ladder, by_robot, records=records):
+            entry_1 = by_robot[battle.robot_1]
+            entry_2 = by_robot[battle.robot_2]
+            if not (entry_1.active or entry_2.active):
+                continue
+            finished = battle.finished_at or battle.created_at
+            if not finished:
+                continue
+            pairing = tuple(sorted((battle.robot_1, battle.robot_2)))
+            key = (ladder, pairing)
+            current = latest.get(key)
+            if current is None or finished > current[0]:
+                latest[key] = (finished, {battle.battle_id})
+            elif finished == current[0]:
+                current[1].add(battle.battle_id)
+    by_battle = {}
+    for finished, battle_ids in latest.values():
+        for battle_id in battle_ids:
+            if finished > by_battle.get(battle_id, finished) or \
+                    battle_id not in by_battle:
+                by_battle[battle_id] = finished
+    ordered = sorted(
+        by_battle, key=lambda battle_id: (by_battle[battle_id],
+                                          battle_id),
+        reverse=True)
+    if limit is not None:
+        ordered = ordered[:max(0, int(limit))]
+    return ordered
+
+
 # --- scheduler ---------------------------------------------------------
 
 def _pairing_counts_by_ladder(memberships):

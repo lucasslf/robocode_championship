@@ -251,8 +251,11 @@ accepted in writing.
 
 Current state: recordings are pruned hourly — older than
 `RECORDING_RETENTION_KEEP_DAYS` (30) or beyond the newest
-`RECORDING_RETENTION_MAX_RECORDINGS` (500); results/standings
-are never pruned. Quarantined (validator-rejected) recordings
+`RECORDING_RETENTION_MAX_RECORDINGS` (500); recordings behind an
+active ladder Watch link (latest per pairing) are protected up to
+`RECORDING_RETENTION_MAX_PROTECTED_RECORDINGS` (2000, newest links
+first), and a purged linked recording's Watch link is hidden;
+results/standings are never pruned. Quarantined (validator-rejected) recordings
 are pruned past 90 days / 100 recordings (#162). Pre-deploy
 backups are pruned to the newest 3 on the host
 (`DEPLOY_BACKUP_KEEP`, optional best-effort S3 bundle copy) —
