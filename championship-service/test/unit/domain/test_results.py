@@ -33,14 +33,14 @@ def client(app):
     return app.test_client()
 
 
-def _token(role='player'):
+def _token(role='player', user_id=None):
     def encode(data):
         raw = json.dumps(data, separators=(',', ':')).encode()
         return base64.urlsafe_b64encode(raw).rstrip(b'=').decode()
 
     header = encode({'alg': 'HS256', 'typ': 'JWT'})
     payload = encode({
-        'sub': str(uuid4()),
+        'sub': str(user_id or uuid4()),
         'username': 'tester',
         'role': role,
         'exp': int(time.time()) + 3600,
@@ -71,13 +71,16 @@ def _finished(championship_id, robot_1, robot_2, score_1, score_2,
     )
 
 
+OWNER_ID = uuid4()
+
+
 def _seed_championship(robots):
     championship_id = uuid4()
     results.record_championship_event(
         ChampionshipEvent.championship_created(
             championship_id, 'Test Cup', robots
         ),
-        owner_id=str(uuid4()),
+        owner_id=str(OWNER_ID), visibility='private',
     )
     return championship_id
 
@@ -172,24 +175,30 @@ class TestResultsApi:
         event = _finished(championship_id, robot_1, robot_2, 600, 400)
         results.record_event(event)
 
-        listing = client.get('/championship/')
+        auth = {'Authorization': f'Bearer {_token(user_id=OWNER_ID)}'}
+        listing = client.get('/championship/mine', headers=auth)
         assert listing.status_code == 200
         assert [c['id'] for c in listing.get_json()] == [str(championship_id)]
+        # Guests cannot see the private ladder.
+        assert client.get(
+            f'/championship/{championship_id}/results').status_code == 404
 
-        payload = client.get(f'/championship/{championship_id}/results')
+        payload = client.get(f'/championship/{championship_id}/results',
+                             headers=auth)
         assert payload.status_code == 200
         body = payload.get_json()
         assert body['championship']['name'] == 'Test Cup'
         assert len(body['battles']) == 1
         assert body['standings'][0]['aps'] == 60.0
 
-        standings = client.get(f'/championship/{championship_id}/standings')
+        standings = client.get(f'/championship/{championship_id}/standings',
+                               headers=auth)
         assert standings.status_code == 200
         assert standings.get_json()[0]['robot_id'] == str(robot_1)
 
         for path in (f'/championship/battles/{event.battle_id}',
                      f'/battle/{event.battle_id}'):
-            battle = client.get(path)
+            battle = client.get(path, headers=auth)
             assert battle.status_code == 200
             assert battle.get_json()['score_2'] == 400
 
@@ -220,16 +229,31 @@ class TestResultsApi:
 
         monkeypatch.setattr(championship_api, '_repo', lambda: FakeRepo())
         robot_1, robot_2 = uuid4(), uuid4()
+        owner = uuid4()
+
+        def fake_get_robots(robot_ids):
+            return [{
+                'id': robot_id, 'name': 'Bot', 'owner_id': str(owner),
+                'private_ladder_allowed': True,
+                'active_version_id': str(uuid4()),
+                'active_version': {
+                    'id': str(uuid4()), 'version_label': '1.0',
+                    'url': 'http://x/Bot.jar', 'jar_sha256': None,
+                },
+            } for robot_id in robot_ids]
+
+        monkeypatch.setattr(
+            championship_api.robot_client, 'get_robots', fake_get_robots)
         response = client.post(
             '/championship/',
             json={'name': 'Cup', 'robots': [str(robot_1), str(robot_2)]},
-            headers={'Authorization': f'Bearer {_token()}'},
+            headers={'Authorization': f'Bearer {_token(user_id=owner)}'},
         )
         assert response.status_code == 200
         championship_id = response.get_json()['id']
         projection = results.get_championship(championship_id)
         assert projection['name'] == 'Cup'
-        assert projection['visibility'] == 'public'
+        assert projection['visibility'] == 'private'
         assert projection['owner_id'] is not None
 
     def test_invalid_visibility_rejected(

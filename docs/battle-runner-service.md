@@ -321,7 +321,7 @@ cheap battles and replay/storage volume.
 - Poison battles: circuit breaker per robot version — first crash
   flags it; no repeated full-deadline retries burning worker time.
 - Per-user battle budgets count *all* sources (public, private,
-  tournaments) at enqueue; private battles get the same sandbox +
+  private ladders) at enqueue; private battles get the same sandbox +
   validation as public (no tampering oracle), audits may sample
   less, isolation never less.
 - Validation failure: result rejected, recording quarantined for
@@ -506,5 +506,5 @@ cheap battles and replay/storage volume.
   dependency; SQS + ECS autoscaling is the standard shape).
 - Recording retention in object storage (lifecycle rules vs current
   newest-500 policy).
-- Whether private ladders/tournaments get the same validation/audit
+- Whether private ladders get the same validation/audit
   rigor as public ladders (cost vs trust).

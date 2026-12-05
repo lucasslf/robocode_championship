@@ -8,11 +8,7 @@ export default async function LaddersPage() {
   let ladders: Championship[] = [];
   let error: string | null = null;
   try {
-    ladders = (await listMyChampionships(token)).filter(
-      (championship) =>
-        championship.visibility === "private" &&
-        championship.kind !== "tournament",
-    );
+    ladders = await listMyChampionships(token);
   } catch (e) {
     error =
       e instanceof ApiError ? e.message : "Ladders are unavailable right now.";

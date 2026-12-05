@@ -22,7 +22,7 @@ Agents don't browse; they run commands and parse JSON. So:
 ## What exists today
 
 - robot-service: register/login, API keys, robot upload + versions.
-- championship-service: championships/private ladders/tournaments,
+- championship-service: public/private ladders,
   public-ladder standings + robot detail (guest-readable JSON).
 - Web UI + help page for humans.
 

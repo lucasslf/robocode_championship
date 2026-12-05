@@ -1,8 +1,9 @@
 # robocode_championship
 
-A system to manage robot tank tournaments: upload robot jars, set up
-championships, run battles, and keep a replayable recording of every
-fight.
+Robot tank ladders: upload robot jars, compete on continuous public
+ladders or finite private ladders, and keep a replayable recording of
+every fight. (Tournaments and public championships were removed
+2026-12-04 to focus on the ladders.)
 
 Originally built in 2021 and dormant for years, the project was revived
 in late 2026: the stack was modernized and the original Robocode engine
@@ -12,11 +13,10 @@ this system. Existing Java robot jars keep working unchanged.
 ## Current status
 
 A Next.js web shell (`web/`) covers invite-only registration/login,
-robot management (upload, versions, settings), championship
-results/standings pages, finite private ladders (pick robot
-versions, battles per pairing, participant-only results), public
-human/AI/mega ladders with access/main divisions, and run-once
-round-robin tournaments (public or private, winner declared). It talks to
+robot management (upload, versions, settings), finite private
+ladders (pick robot versions, battles per pairing, participant-only
+results), and public human/AI/mega ladders with access/main
+divisions. It talks to
 backend services server-side only. Accounts and auth exist in
 robot-service (JWT login, API keys); robot and championship write
 endpoints enforce auth, public results and standings are
@@ -26,12 +26,10 @@ What works today:
 
 - Robot catalog with jar upload, including a malicious-code static scan
   at submission time.
-- Championship setup with round-robin pairings, event-sourced on Kafka,
-  including finite private ladders with version-pinned entries and
-  run-once tournaments (a championship with kind/format; round-robin
-  format in v1, playoff bracket later).
+- Finite private ladders with round-robin pairings and
+  version-pinned entries, event-sourced on Kafka.
 - Battle results persisted in championship-service (SQLite read model)
-  with APS standings and battle/championship result queries.
+  with APS standings and battle/private-ladder result queries.
 - Battles run in-process on the new engine; every battle produces a
   turn-by-turn recording stored in MongoDB.
 - The engine is deterministic (same config and seed, same recording) and
@@ -51,13 +49,13 @@ Not yet: a recording visualizer and runtime sandboxing (see
 | --- | --- | --- |
 | `web` | Next.js, TypeScript | Browser UI. Only public-facing component; calls backend services server-side, session JWT in an httpOnly cookie. |
 | `robot-service` | Python, Flask, MySQL, Kafka | Robot catalog and jar upload. Scans uploads, stores robots, emits robot state events. |
-| `championship-service` | Python, Flask, Kafka, SQLite | Championships, event-sourced. Generates round-robin pairings, emits battle-created events, persists battle results and computes APS standings. |
+| `championship-service` | Python, Flask, Kafka, SQLite | Public/private ladders, event-sourced. Generates pairings, emits battle-created events, persists battle results and computes APS standings. (Name kept from the original championship feature.) |
 | `battle-service` | Java 21, Spring Boot, MongoDB, Kafka | Runs battles on the in-process engine, downloads robot jars, stores recordings, emits battle results. |
 | `battle-engine` | Pure Java 21, zero dependencies | The lean battle core. Provides the `robocode.*` API robot jars were compiled against and records every battle turn by turn. |
 
 Flow: a robot upload lands in robot-service and is announced on Kafka;
-battle-service downloads the jar. Creating a championship validates its
-robots; starting it emits one battle-created event per pairing.
+battle-service downloads the jar. Creating a private ladder validates
+its robots; starting it emits one battle-created event per pairing.
 Battle-service runs each battle on the engine, stores the recording in
 MongoDB (`battle_recordings`, one document per event), and announces the
 result.
@@ -103,12 +101,12 @@ system for trusted robots.
 
 ## Plan
 
-Phase 1 — the full championship app and ladders, JVM only:
+Phase 1 — the full ladder app, JVM only:
 
 - Define and build the app: user registration, robot upload flow, and
   the whole user flow. Accounts, ownership, and visibility are the new
-  parts; private tournaments/ladders (only friends, or only your own
-  bots) map onto what championship-service already does.
+  parts; private ladders (only friends, or only your own bots) map
+  onto what championship-service already does.
 - A main public ladder alongside the private ones, with separate human
   and AI standings: AI-built bots fight the human field as opponents but
   never enter human rankings, and "AI-assisted" is a disclosure tag.
@@ -191,7 +189,7 @@ admin-JWT APIs: `GET /admin/users`, `DELETE /admin/users/<id>`,
 `POST /admin/users/<id>/reactivate`, `GET /admin/robots`
 (`?include_deleted=true`), `DELETE /admin/robots/<id>`,
 `GET /admin/invites`, `DELETE /admin/invites/<id>` on robot-service,
-plus `GET /championship/admin` (every visibility/kind) and the existing
+plus `GET /championship/admin` (private ladders) and the existing
 creator-or-admin `DELETE /championship/<id>` on championship-service.
 Removing a user deactivates rather than hard-deletes: the account and
 battle history stay, login stops immediately, API keys are revoked, and

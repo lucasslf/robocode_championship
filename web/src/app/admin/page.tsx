@@ -85,7 +85,7 @@ export default async function AdminPage({
       <h1>Admin</h1>
       <p className="muted">
         Janitor work: remove users, delete robots, clean up stale
-        championships, ladders, and tournaments.
+        stale private ladders.
       </p>
       {error ? <p className="alert error">{error}</p> : null}
       {saved ? <p className="alert success">Done.</p> : null}
@@ -188,7 +188,7 @@ export default async function AdminPage({
       </section>
 
       <section className="card">
-        <h2>Championships, ladders, and tournaments</h2>
+        <h2>Private ladders</h2>
         {championships.length === 0 ? (
           <p className="muted">None yet.</p>
         ) : (
@@ -208,11 +208,7 @@ export default async function AdminPage({
                 <tr key={championship.id}>
                   <td>{championship.name ?? "Unnamed"}</td>
                   <td>
-                    {championship.kind === "tournament"
-                      ? "Tournament"
-                      : championship.visibility === "private"
-                        ? "Private ladder"
-                        : "Championship"}
+"Private ladder"
                   </td>
                   <td>{championship.visibility}</td>
                   <td>{championship.status}</td>

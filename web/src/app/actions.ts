@@ -8,7 +8,6 @@ import {
   createInvite,
   createPrivateLadder,
   createRobot,
-  createTournament,
   createVersion,
   deactivateUser,
   deleteAdminRobot,
@@ -221,42 +220,6 @@ export async function startLadderAction(ladderId: string): Promise<void> {
   revalidatePath("/ladders");
   revalidatePath(`/ladders/${ladderId}`);
   redirect(`/ladders/${ladderId}?started=1`);
-}
-
-export async function createTournamentAction(
-  formData: FormData,
-): Promise<void> {
-  const { token } = await requireUser();
-  let tournamentId: string;
-  try {
-    const visibility = field(formData, "visibility");
-    if (visibility !== "public" && visibility !== "private") {
-      throw new Error("Choose public or private visibility.");
-    }
-    const tournament = await createTournament(token, {
-      ...parseEntries(formData),
-      visibility,
-    });
-    tournamentId = tournament.id;
-  } catch (error) {
-    redirect(withError("/tournaments/new", error));
-  }
-  revalidatePath("/tournaments");
-  redirect(`/tournaments/${tournamentId}`);
-}
-
-export async function startTournamentAction(
-  tournamentId: string,
-): Promise<void> {
-  const { token } = await requireUser();
-  try {
-    await startChampionship(token, tournamentId);
-  } catch (error) {
-    redirect(withError(`/tournaments/${tournamentId}`, error));
-  }
-  revalidatePath("/tournaments");
-  revalidatePath(`/tournaments/${tournamentId}`);
-  redirect(`/tournaments/${tournamentId}?started=1`);
 }
 
 // --- Admin janitor (slice 8) -------------------------------------------

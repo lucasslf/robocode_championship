@@ -19,3 +19,14 @@ class TestValidateNewData:
 
     def test_valid_data_passes(self):
         _validate_new_data({'name': 'Roborumble', 'robots': ['a', 'b']})
+
+    def test_public_championship_rejected(self):
+        with pytest.raises(Exception, match='only private ladders'):
+            _validate_new_data({'name': 'Cup', 'robots': ['a', 'b'],
+                                'visibility': 'public'})
+
+    def test_tournament_rejected(self):
+        with pytest.raises(Exception, match='tournaments were removed'):
+            _validate_new_data({'name': 'Cup', 'robots': ['a', 'b'],
+                                'kind': 'tournament',
+                                'format': 'round_robin'})

@@ -9,10 +9,10 @@ the stored results.
 Slice 5 (private ladders) filters on visibility/owner/participants and
 snapshots the chosen robot versions in `entries`.
 
-Slice 7 (tournaments) reuses this projection: a tournament is a
-championship row with kind='tournament' and format='round_robin'
-(extensible; playoff bracket later). The winner is declared from the
-final standings when the last pairing battle finishes.
+Tournaments and public championships were removed 2026-12-04; the
+projection now serves private ladders only. Legacy rows (kind/format/
+winner columns) are kept untouched for data safety and simply no
+longer listed or reachable through the API.
 """
 
 import logging
@@ -28,9 +28,8 @@ logger = logging.getLogger(__name__)
 VISIBILITY_PUBLIC = 'public'
 VISIBILITY_PRIVATE = 'private'
 
+# Internal aggregate kind for private ladders (legacy column value).
 KIND_CHAMPIONSHIP = 'championship'
-KIND_TOURNAMENT = 'tournament'
-FORMAT_ROUND_ROBIN = 'round_robin'
 
 
 def _utcnow():
@@ -75,8 +74,8 @@ class ChampionshipProjection(db.Model):
     visibility = db.Column(
         db.String(16), nullable=False, default=VISIBILITY_PUBLIC
     )
-    # Slice 7: tournaments are championships with kind/format; the
-    # winner snapshot is written when the tournament finishes.
+    # Legacy tournament columns, kept so existing rows survive;
+    # nothing writes kind='tournament'/format/winner anymore.
     kind = db.Column(
         db.String(16), nullable=False, default=KIND_CHAMPIONSHIP)
     format = db.Column(db.String(32), nullable=True)
@@ -324,18 +323,6 @@ def _maybe_finish_championship(championship):
     complete = sum(1 for count in counts.values() if count >= per_pairing)
     if complete >= expected_pairings:
         championship.status = 'finished'
-        if (championship.kind or KIND_CHAMPIONSHIP) == KIND_TOURNAMENT:
-            _declare_winner(championship, finished)
-
-
-def _declare_winner(championship, finished_battles):
-    standings = compute_standings(championship.to_dict(), finished_battles)
-    if not standings:
-        return
-    winner = standings[0]
-    championship.winner_entry_id = winner['entry_id']
-    championship.winner_robot_name = winner['robot_name']
-    championship.winner_version_label = winner['version_label']
 
 
 def record_event(event):
@@ -352,39 +339,31 @@ def record_event(event):
 
 # --- queries -----------------------------------------------------------
 
-def list_championships(visibility=VISIBILITY_PUBLIC, kind=None):
+
+def list_all_championships(include_deleted=False):
+    """Admin janitor list: private ladders, newest activity first.
+    Deleted rows only on request. Legacy public-championship and
+    tournament rows are excluded (feature removed 2026-12-04)."""
     query = ChampionshipProjection.query.filter(
-        ChampionshipProjection.visibility == visibility,
-        ChampionshipProjection.status != 'deleted',
+        ChampionshipProjection.visibility == VISIBILITY_PRIVATE,
+        ChampionshipProjection.kind == KIND_CHAMPIONSHIP,
     )
-    if kind:
-        query = query.filter(ChampionshipProjection.kind == kind)
-    query = query.order_by(ChampionshipProjection.updated_at.desc())
-    return [projection.to_dict() for projection in query.all()]
-
-
-def list_all_championships(kind=None, include_deleted=False):
-    """Admin janitor list (slice 8): every visibility and kind,
-    newest activity first. Deleted rows only on request."""
-    query = ChampionshipProjection.query
     if not include_deleted:
         query = query.filter(ChampionshipProjection.status != 'deleted')
-    if kind:
-        query = query.filter(ChampionshipProjection.kind == kind)
     query = query.order_by(ChampionshipProjection.updated_at.desc())
     return [projection.to_dict() for projection in query.all()]
 
 
-def list_championships_for_user(user_id, kind=None):
-    """Championships the user created or participates in (their
-    private ladders plus any public ones they entered), newest first."""
+def list_championships_for_user(user_id):
+    """Private ladders the user created or participates in,
+    newest first."""
     query = ChampionshipProjection.query.filter(
         ChampionshipProjection.status != 'deleted',
+        ChampionshipProjection.visibility == VISIBILITY_PRIVATE,
+        ChampionshipProjection.kind == KIND_CHAMPIONSHIP,
     ).order_by(ChampionshipProjection.updated_at.desc())
     mine = []
     for projection in query.all():
-        if kind and (projection.kind or KIND_CHAMPIONSHIP) != kind:
-            continue
         participants = projection.participant_owner_ids or []
         if projection.owner_id == str(user_id) or \
                 str(user_id) in participants:
@@ -513,17 +492,6 @@ def championship_results(championship_id):
             'updated_at': None,
         }
     standings = compute_standings(championship, battles)
-    # Tournaments finished before the winner snapshot existed (or via
-    # a replayed event stream) still declare a winner from standings.
-    if championship.get('kind') == KIND_TOURNAMENT and \
-            championship.get('status') == 'finished' and \
-            not championship.get('winner') and standings:
-        top = standings[0]
-        championship['winner'] = {
-            'entry_id': top['entry_id'],
-            'robot_name': top['robot_name'],
-            'version_label': top['version_label'],
-        }
     return {
         'championship': championship,
         'battles': [battle.to_dict() for battle in battles],

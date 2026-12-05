@@ -44,14 +44,16 @@ def _bad_request(e):
 
 
 def _visible(championship, claims=None):
-    """Public: anyone. Private: creator, owners of participating
-    robots, and admins (janitor work). Everyone else gets a 404 so
-    private ladders are indistinguishable from missing ones."""
+    """Private ladders only (tournaments and public championships
+    were removed 2026-12-04; legacy rows are unreachable): creator,
+    owners of participating robots, and admins. Everyone else gets
+    a 404 so private ladders are indistinguishable from missing."""
     if championship is None:
         return False
-    if championship.get('visibility', results.VISIBILITY_PUBLIC) == \
-            results.VISIBILITY_PUBLIC:
-        return True
+    if championship.get('visibility') != results.VISIBILITY_PRIVATE or \
+            championship.get('kind', results.KIND_CHAMPIONSHIP) != \
+            results.KIND_CHAMPIONSHIP:
+        return False
     if not claims:
         return False
     if claims.get('role') == 'admin':
@@ -62,45 +64,23 @@ def _visible(championship, claims=None):
     return user_id in (championship.get('participant_owner_ids') or [])
 
 
-@bp.route('/', methods=['GET'])
-def list_championships():
-    """Public championships, newest activity first (guest-readable).
-    ?kind=tournament lists public tournaments (slice 7)."""
-    return jsonify(results.list_championships(
-        kind=_kind_filter()))
-
-
 @bp.route('/admin', methods=['GET'])
 @require_admin
 def admin_championships():
-    """Janitor list (slice 8): championships, private ladders, and
-    tournaments of every visibility. ?kind= filters;
+    """Janitor list: private ladders.
     ?include_deleted=true also shows deleted rows."""
     include_deleted = request.args.get('include_deleted', '').lower() \
         in ('true', '1', 'yes')
     return jsonify(results.list_all_championships(
-        kind=_kind_filter(), include_deleted=include_deleted))
+        include_deleted=include_deleted))
 
 
 @bp.route('/mine', methods=['GET'])
 @require_auth
 def my_championships():
-    """Championships the caller created or participates in — their
-    private ladders list. ?kind=tournament for their tournaments."""
+    """Private ladders the caller created or participates in."""
     return jsonify(results.list_championships_for_user(
-        g.current_user_id, kind=_kind_filter()))
-
-
-def _kind_filter():
-    kind = request.args.get('kind')
-    if kind not in (None, results.KIND_CHAMPIONSHIP,
-                    results.KIND_TOURNAMENT):
-        raise HTTPException(
-            description='kind must be championship or tournament',
-            response=Response(status=400,
-                              response='kind must be championship or '
-                                       'tournament'))
-    return kind
+        g.current_user_id))
 
 
 @bp.route('/', methods=['POST'])
@@ -109,18 +89,11 @@ def root():
     data = request.get_json(silent=True) or {}
     try:
         _validate_new_data(data)
-        visibility = data.get('visibility', results.VISIBILITY_PUBLIC)
-        kind = data.get('kind', results.KIND_CHAMPIONSHIP)
-        format = data.get('format')
-        if kind == results.KIND_TOURNAMENT and format is None:
-            format = results.FORMAT_ROUND_ROBIN
+        visibility = results.VISIBILITY_PRIVATE
         battles_per_pairing = _battles_per_pairing(data)
-        entries = _resolve_entries(data, visibility, kind)
-        if entries is not None:
-            robots = sorted({UUID(entry['robot_id']) for entry in entries},
-                            key=str)
-        else:
-            robots = list(map(UUID, data['robots']))
+        entries = _resolve_entries(data)
+        robots = sorted({UUID(entry['robot_id']) for entry in entries},
+                        key=str)
         championship_id = uuid4()
         c = Championship.create(
             championship_id=championship_id,
@@ -130,8 +103,6 @@ def root():
             battles_per_pairing=battles_per_pairing,
             visibility=visibility,
             owner_id=g.current_user_id,
-            kind=kind,
-            format=format,
         )
         _repo().save(c)
         # Project immediately so list/detail work before the listener
@@ -142,8 +113,6 @@ def root():
             visibility=visibility,
             entries=entries,
             battles_per_pairing=battles_per_pairing,
-            kind=kind,
-            format=format,
         )
         return json_response(c.current_state)
     except HTTPException:
@@ -170,7 +139,7 @@ def _battles_per_pairing(data):
     return value
 
 
-def _requested_entries(data, kind=results.KIND_CHAMPIONSHIP):
+def _requested_entries(data):
     """Normalize entries/robots input to [{robot_id, version_id}]."""
     if data.get('entries') is not None:
         requested = []
@@ -183,30 +152,25 @@ def _requested_entries(data, kind=results.KIND_CHAMPIONSHIP):
                                if item.get('version_id') else None),
             })
         return requested
-    if data.get('visibility') == results.VISIBILITY_PRIVATE or \
-            kind == results.KIND_TOURNAMENT:
-        # Private ladders and tournaments always snapshot versions,
-        # even when the caller only named robots.
-        return [{'robot_id': str(UUID(str(robot_id))), 'version_id': None}
-                for robot_id in data['robots']]
-    return None  # legacy public flow: no robot-service round trip
+    # Private ladders always snapshot versions, even when the
+    # caller only named robots.
+    return [{'robot_id': str(UUID(str(robot_id))), 'version_id': None}
+            for robot_id in data['robots']]
 
 
-def _resolve_entries(data, visibility, kind=results.KIND_CHAMPIONSHIP):
+def _resolve_entries(data):
     """Validate entries against robot-service and snapshot versions.
 
-    Own robots: any version. Other people's robots in a private
-    ladder or a tournament (public or private): only when the owner
-    allows it (private_ladder_allowed, opt-out default). Unspecified
-    version resolves to the robot's active version at creation time.
+    Own robots: any version. Other people's robots: only when the
+    owner allows it (private_ladder_allowed, opt-out default).
+    Unspecified version resolves to the robot's active version at
+    creation time.
     """
-    requested = _requested_entries(data, kind)
-    if requested is None:
-        return None
+    requested = _requested_entries(data)
     if len(requested) < 2:
-        raise Exception('A championship needs at least two robots to start.')
+        raise Exception('A private ladder needs at least two robots.')
     if len(requested) > MAX_ENTRIES:
-        raise Exception(f'At most {MAX_ENTRIES} entries per championship.')
+        raise Exception(f'At most {MAX_ENTRIES} entries per private ladder.')
 
     robot_ids = sorted({item['robot_id'] for item in requested})
     robots = {str(robot['id']): robot
@@ -219,13 +183,11 @@ def _resolve_entries(data, visibility, kind=results.KIND_CHAMPIONSHIP):
         if robot is None:
             raise Exception(f"robot {item['robot_id']} not found.")
         owner_id = robot.get('owner_id')
-        if (visibility == results.VISIBILITY_PRIVATE or
-                kind == results.KIND_TOURNAMENT) and \
-                owner_id != str(g.current_user_id) and \
+        if owner_id != str(g.current_user_id) and \
                 not robot.get('private_ladder_allowed', True):
             raise _Forbidden(
                 f"robot {robot.get('name') or item['robot_id']} does not "
-                'allow private ladder/tournament participation.')
+                'allow private ladder participation.')
         version = _resolve_version(robot, item['version_id'])
         entry_id = str(version['id'])
         if entry_id in seen:
@@ -272,7 +234,7 @@ def _can_manage(championship_id):
         'role': getattr(g, 'current_role', None),
     }
     if projection is not None and not _visible(projection, claims):
-        return None, (jsonify(error='championship not found'), 404)
+        return None, (jsonify(error='private ladder not found'), 404)
     if projection is not None and projection.get('owner_id') and \
             projection['owner_id'] != str(g.current_user_id) and \
             g.current_role != 'admin':
@@ -306,13 +268,13 @@ def championship_by_id(championship_id):
     projection = results.get_championship(championship_id)
     if projection is not None:
         if not _visible(projection, claims):
-            return jsonify(error='championship not found'), 404
+            return jsonify(error='private ladder not found'), 404
         return jsonify(projection)
     # Fall back to the Kafka event store for championships that predate
     # the results projection.
     championship = _repo().get(championship_id)
     if championship.current_state.status == 'transient':
-        return jsonify(error='championship not found'), 404
+        return jsonify(error='private ladder not found'), 404
     state = championship.current_state
     fallback = {
         'visibility': state.visibility,
@@ -325,7 +287,7 @@ def championship_by_id(championship_id):
         }),
     }
     if not _visible(fallback, claims):
-        return jsonify(error='championship not found'), 404
+        return jsonify(error='private ladder not found'), 404
     return json_response(state)
 
 
@@ -335,7 +297,7 @@ def delete_championship(championship_id):
     try:
         deleted_id = UUID(str(championship_id))
     except ValueError:
-        return jsonify(error='championship not found'), 404
+        return jsonify(error='private ladder not found'), 404
     projection, error = _can_manage(championship_id)
     if error:
         return error
@@ -345,7 +307,7 @@ def delete_championship(championship_id):
     championship = repo.get(championship_id)
     if projection is None and \
             championship.current_state.status == 'transient':
-        return jsonify(error='championship not found'), 404
+        return jsonify(error='private ladder not found'), 404
     championship.delete()
     repo.save(championship)
     results.record_event(
@@ -360,7 +322,7 @@ def championship_results(championship_id):
     payload = results.championship_results(championship_id)
     if payload is None or not _visible(payload['championship'],
                                         optional_claims()):
-        return jsonify(error='championship not found'), 404
+        return jsonify(error='private ladder not found'), 404
     return jsonify(payload)
 
 
@@ -369,7 +331,7 @@ def championship_standings(championship_id):
     payload = results.championship_results(championship_id)
     if payload is None or not _visible(payload['championship'],
                                         optional_claims()):
-        return jsonify(error='championship not found'), 404
+        return jsonify(error='private ladder not found'), 404
     return jsonify(payload['standings'])
 
 
@@ -381,8 +343,11 @@ def battle_result(battle_id):
     if record is None:
         return jsonify(error='battle not found'), 404
     championship = results.get_championship(record['championship_id'])
-    if championship is not None and not _visible(championship,
-                                                  optional_claims()):
+    # Private-ladder battles are participant-only. Public-ladder
+    # battles have no projection; legacy public battles stay readable.
+    if championship is not None and \
+            championship.get('visibility') == results.VISIBILITY_PRIVATE \
+            and not _visible(championship, optional_claims()):
         return jsonify(error='battle not found'), 404
     return jsonify(record)
 
@@ -401,23 +366,16 @@ def _validate_new_data(data):
     if 'robots' in data and isinstance(data['robots'], list) and \
             len(data['robots']) < 2 and data.get('entries') is None:
         logger.info('Only one Robot was passed.')
-        errors.append('A championship needs at least two robots to start.')
-    visibility = data.get('visibility', results.VISIBILITY_PUBLIC)
-    if visibility not in (results.VISIBILITY_PUBLIC,
-                          results.VISIBILITY_PRIVATE):
-        errors.append('visibility must be public or private.')
-    kind = data.get('kind', results.KIND_CHAMPIONSHIP)
-    if kind not in (results.KIND_CHAMPIONSHIP, results.KIND_TOURNAMENT):
-        errors.append('kind must be championship or tournament.')
-    format = data.get('format')
-    if kind == results.KIND_TOURNAMENT:
-        # Extensible format field; round-robin is the only v1 format
-        # (playoff bracket next).
-        if format not in (None, results.FORMAT_ROUND_ROBIN):
-            errors.append(
-                f'format must be {results.FORMAT_ROUND_ROBIN} for now.')
-    elif format is not None:
-        errors.append('format only applies to tournaments.')
+        errors.append('A private ladder needs at least two robots.')
+    visibility = data.get('visibility', results.VISIBILITY_PRIVATE)
+    if visibility != results.VISIBILITY_PRIVATE:
+        errors.append(
+            'only private ladders can be created; public '
+            'championships were removed.')
+    if data.get('kind') not in (None, results.KIND_CHAMPIONSHIP) or \
+            data.get('format') is not None:
+        errors.append(
+            'tournaments were removed; create a private ladder.')
 
     if errors:
         raise Exception(''.join(errors))
