@@ -88,6 +88,14 @@ services:
             - JAVA_TOOL_OPTIONS=-Xms256m -Xmx1g
             - RECORDING_RETENTION_KEEP_DAYS=${RECORDING_RETENTION_KEEP_DAYS:-30}
             - RECORDING_RETENTION_MAX_RECORDINGS=${RECORDING_RETENTION_MAX_RECORDINGS:-500}
+            # Slice 6: recordings to S3. RECORDING_S3_BUCKET comes
+            # from the host .env once the bucket + instance-role IAM
+            # exist (docs/aws-auto-deploy.md); until then the app
+            # logs loudly and falls back to Mongo, so deploys stay
+            # safe. Set RECORDING_STORE=mongo in .env to roll back.
+            - RECORDING_STORE=${RECORDING_STORE:-s3}
+            - RECORDING_S3_BUCKET=${RECORDING_S3_BUCKET:-}
+            - RECORDING_S3_REGION=${RECORDING_S3_REGION:-ca-central-1}
         ports: !override []
 
     battle-runner:
@@ -108,6 +116,11 @@ services:
             # change first (docs/battle-runner-service.md).
             - BATTLE_SANDBOX_UID=10001
             - BATTLE_SANDBOX_NETNS=auto
+            # Slice 6: same S3 recording store as the API role
+            # (bucket from host .env; see battle-service above).
+            - RECORDING_STORE=${RECORDING_STORE:-s3}
+            - RECORDING_S3_BUCKET=${RECORDING_S3_BUCKET:-}
+            - RECORDING_S3_REGION=${RECORDING_S3_REGION:-ca-central-1}
         ports: !override []
 
     kafka-init:
@@ -148,3 +161,4 @@ volumes:
     mysql-data:
     mongo-data:
     kafka-data:
+    recordings-data:

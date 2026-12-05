@@ -1,9 +1,10 @@
 # Battle runner service — design
 
 Status: proposal, 2026-12-04, adversarially reviewed same day.
-Slices 1-5 implemented 2026-12-04 (sandbox process, recording
+Slices 1-6 implemented 2026-12-04 (sandbox process, recording
 validator, jar hash verification, runner/API role split, sandbox
-OS hardening — below); the rest is still proposal.
+OS hardening, recordings to object storage — below); the rest is
+still proposal.
 
 **Hard gate**: strictly anti-cheating results are only achievable
 when the engine runs on the trusted side and each robot is its own
@@ -305,8 +306,7 @@ enforced at enqueue time, not in the runner.
      at `BATTLE_ENGINE_JAR` (default `/battle-engine.jar`, copied
      into the runtime image); missing jar falls back to in-process
      with a loud log (dev/tests only). Still missing from the
-     design: seccomp, recording to object storage, forfeit
-     semantics (timeout/crash currently
+     design: seccomp, forfeit semantics (timeout/crash currently
      just fails the battle, no BattleFinished). Distinct UID and
      network namespace landed in slice 5 (below).
 2. Recording validator in supervisor; score recomputed from events.
@@ -330,9 +330,8 @@ enforced at enqueue time, not in the runner.
      validator checks legality/consistency, not authenticity —
      while engine + robots share one JVM, a fully
      self-consistent fabricated recording would still pass
-     (hard gate above). Invalid recordings are not yet
-     quarantined (temp dir deleted as before); that comes with
-     object-storage recordings.
+     (hard gate above). Invalid recordings are quarantined
+     since slice 6 (below).
    - Slice 3 (done 2026-12-04): jar hash verification.
      robot-service records each version's SHA-256 at upload
      (`robot_version.jar_sha256`, exposed in API + RobotCreated;
@@ -411,6 +410,38 @@ enforced at enqueue time, not in the runner.
      pids/memory limits beyond heap + prlimit + container CPU
      cap, and Phase-1 in-JVM tampering is still only contained
      (hard gate above).
+   - Slice 6 (done 2026-12-04): recordings to object storage.
+     Validated recordings are stored as gzipped JSONL under
+     `recordings/<battleId>.jsonl.gz`; Mongo
+     one-document-per-event is no longer written for new battles.
+     `RecordingStore` abstraction (write/writeFile, streaming
+     readLines, exists, delete, list, quarantine) with three
+     implementations selected by `RECORDING_STORE`: `s3`
+     (AWS SDK v2, bucket `RECORDING_S3_BUCKET`, region
+     `RECORDING_S3_REGION`/`AWS_REGION`, default ca-central-1),
+     `fs` (`RECORDING_FS_DIR`, dev/smoke shared volume between
+     runner and API roles), and `mongo` (default when unset,
+     backward compatible). fs/s3 wrap Mongo as a legacy read
+     fallback: pre-slice-6 recordings stay replayable, and
+     retention lists/deletes across both stores so legacy
+     recordings age out under the same keep-days/max-count
+     policy (object stores list by last-modified). Replay
+     streams the recording line by line, prefix-filtering event
+     types before JSON parsing; the endpoint contract
+     (round/stride) is unchanged. Validator-rejected recordings
+     are quarantined best-effort under
+     `quarantine/<battleId>.jsonl.gz` (mongo mode:
+     `quarantine:`-prefixed documents) instead of being deleted
+     with the sandbox temp dir; quarantine is not retention-pruned
+     (anti-cheat review owns it — unbounded growth is bounded
+     only by battle budgets, a residual). Key is battleId-based,
+     not yet the content-addressed `recordings/<sha256>` above,
+     and there is no write-once/Object Lock enforcement or
+     replay hash verification yet. Prod compose selects `s3`
+     with the bucket from the host .env; until bucket + IAM are
+     set up and `RECORDING_S3_BUCKET` is filled in, the app logs
+     loudly and falls back to Mongo so deploys stay safe
+     (one-time setup in docs/aws-auto-deploy.md).
 3. Signing: platform signs requests, supervisor signs results
    (keys in SSM/KMS; sandbox never sees them).
 4. Re-run audit job: sample + suspicious results.

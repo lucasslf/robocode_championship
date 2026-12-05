@@ -1,15 +1,108 @@
 package lucasslf.battle_service.infra;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
+import java.util.stream.Stream;
 
 /**
- * Persists a battle's recording events. Implementations must never
- * throw: a recording failure must not lose the BattleFinished event,
- * so a store that cannot write logs the failure and moves on.
+ * Persists battle recordings (battle-runner slice 6).
+ *
+ * <p>New recordings go to object storage as gzipped JSONL under
+ * {@code recordings/<battleId>.jsonl.gz} (S3 in prod, a shared
+ * filesystem volume in dev/smoke); MongoDB one-document-per-event is
+ * the legacy store, kept as a read fallback for recordings written
+ * before this slice. Selection is by {@code RECORDING_STORE}
+ * (see {@link RecordingStoreConfig}).
+ *
+ * <p>Writes and quarantine are best-effort and must never throw: a
+ * recording failure must not lose the BattleFinished event, so a
+ * store that cannot write logs the failure and moves on. Reads
+ * stream lines (a 35-round recording is ~42 MB uncompressed) and
+ * the caller must close the stream.
  */
 public interface RecordingStore {
 
+    /** One stored recording: battle id and when it was written. */
+    record RecordingInfo(String battleId, Instant lastModified) {
+    }
+
+    /** Short store name for startup logs ("s3", "fs", "mongo"). */
+    default String name() {
+        return getClass().getSimpleName();
+    }
+
     /** Store the recording's events for one battle, in order. */
-    void store(UUID battleId, List<String> events);
+    void write(UUID battleId, List<String> events);
+
+    /**
+     * Store a recording already written to a JSONL file (the sandbox
+     * path). Object/filesystem stores gzip-stream the file without
+     * loading it into memory; the default reads the lines.
+     */
+    default void writeFile(UUID battleId, Path recordingFile) {
+        try (Stream<String> lines = Files.lines(
+                recordingFile, StandardCharsets.UTF_8)) {
+            write(battleId, lines.toList());
+        } catch (IOException e) {
+            System.err.println("Failed to read recording file for battle "
+                    + battleId + ": " + e);
+        }
+    }
+
+    /**
+     * Stream a recording's event lines in order; empty stream when
+     * no recording exists. Caller closes the stream.
+     */
+    Stream<String> readLines(UUID battleId);
+
+    boolean exists(UUID battleId);
+
+    /** Delete one battle's recording (retention). */
+    void delete(UUID battleId);
+
+    /** All recordings, oldest first (retention). */
+    List<RecordingInfo> list();
+
+    /**
+     * Quarantine a recording the validator rejected, under
+     * {@code quarantine/<battleId>.jsonl.gz} for anti-cheat review.
+     * Best-effort: never blocks the battle-failure path.
+     */
+    default void quarantine(UUID battleId, Path recordingFile) {
+    }
+
+    static String recordingKey(UUID battleId) {
+        return "recordings/" + battleId + ".jsonl.gz";
+    }
+
+    static String quarantineKey(UUID battleId) {
+        return "quarantine/" + battleId + ".jsonl.gz";
+    }
+
+    /** Battle id from a {@code recordings/<uuid>.jsonl.gz} key. */
+    static String battleIdFromKey(String key) {
+        String prefix = "recordings/";
+        String suffix = ".jsonl.gz";
+        if (!key.startsWith(prefix) || !key.endsWith(suffix)) {
+            return null;
+        }
+        String id = key.substring(
+                prefix.length(), key.length() - suffix.length());
+        try {
+            UUID.fromString(id);
+            return id;
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+
+    static UncheckedIOException unchecked(String what, IOException e) {
+        return new UncheckedIOException(what + ": " + e.getMessage(), e);
+    }
 }

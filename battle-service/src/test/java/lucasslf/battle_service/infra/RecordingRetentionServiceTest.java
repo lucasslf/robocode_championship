@@ -1,38 +1,56 @@
 package lucasslf.battle_service.infra;
 
-import com.mongodb.client.result.DeleteResult;
-import lucasslf.battle_service.infra.RecordingRetentionService.RecordingInfo;
-import org.bson.Document;
+import lucasslf.battle_service.infra.RecordingStore.RecordingInfo;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.ArgumentCaptor;
-import org.mockito.Mock;
-import org.mockito.junit.jupiter.MockitoExtension;
-import org.springframework.data.mongodb.core.MongoTemplate;
-import org.springframework.data.mongodb.core.aggregation.Aggregation;
-import org.springframework.data.mongodb.core.aggregation.AggregationResults;
-import org.springframework.data.mongodb.core.query.Query;
+import org.junit.jupiter.api.io.TempDir;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.Date;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.when;
 
-@ExtendWith(MockitoExtension.class)
 class RecordingRetentionServiceTest {
 
     private static final Instant NOW = Instant.parse("2026-12-02T00:00:00Z");
 
-    @Mock
-    MongoTemplate mongoTemplate;
+    /** In-memory store recording list/delete calls. */
+    private static class FakeStore implements RecordingStore {
+        List<RecordingInfo> recordings = new ArrayList<>();
+        List<UUID> deleted = new ArrayList<>();
+
+        @Override
+        public void write(UUID battleId, List<String> events) {
+        }
+
+        @Override
+        public Stream<String> readLines(UUID battleId) {
+            return Stream.empty();
+        }
+
+        @Override
+        public boolean exists(UUID battleId) {
+            return false;
+        }
+
+        @Override
+        public void delete(UUID battleId) {
+            deleted.add(battleId);
+        }
+
+        @Override
+        public List<RecordingInfo> list() {
+            return recordings;
+        }
+    }
 
     private static RecordingInfo daysAgo(String battleId, long days) {
         return new RecordingInfo(battleId, NOW.minus(Duration.ofDays(days)));
@@ -68,38 +86,47 @@ class RecordingRetentionServiceTest {
 
     @Test
     void bothKnobsZeroDisablesRetention() {
+        FakeStore store = new FakeStore();
+        store.recordings = List.of(daysAgo(UUID.randomUUID().toString(), 90));
         RecordingRetentionService service =
-                new RecordingRetentionService(mongoTemplate, 0, 0);
+                new RecordingRetentionService(store, 0, 0);
         assertEquals(0, service.prune());
-        verify(mongoTemplate, never()).aggregate(
-                any(Aggregation.class), any(String.class), eq(Document.class));
+        assertTrue(store.deleted.isEmpty());
     }
 
     @Test
     void pruneDeletesExpiredRecordingsOnly() {
-        List<Document> grouped = List.of(
-                new Document("_id", "old-battle")
-                        .append("createdAt",
-                                Date.from(NOW.minus(Duration.ofDays(90)))),
-                new Document("_id", "new-battle")
-                        .append("createdAt", Date.from(Instant.now())));
-        when(mongoTemplate.aggregate(
-                any(Aggregation.class),
-                eq(MongoRecordingStore.COLLECTION), eq(Document.class)))
-                .thenReturn(new AggregationResults<>(grouped, new Document()));
-        when(mongoTemplate.remove(any(Query.class),
-                eq(MongoRecordingStore.COLLECTION)))
-                .thenReturn(DeleteResult.acknowledged(12345));
+        UUID oldBattle = UUID.randomUUID();
+        UUID newBattle = UUID.randomUUID();
+        FakeStore store = new FakeStore();
+        store.recordings = List.of(
+                new RecordingInfo(oldBattle.toString(),
+                        Instant.now().minus(Duration.ofDays(90))),
+                new RecordingInfo(newBattle.toString(), Instant.now()));
 
         RecordingRetentionService service =
-                new RecordingRetentionService(mongoTemplate, 30, 500);
+                new RecordingRetentionService(store, 30, 500);
         assertEquals(1, service.prune());
+        assertEquals(List.of(oldBattle), store.deleted);
+    }
 
-        ArgumentCaptor<Query> query = ArgumentCaptor.forClass(Query.class);
-        verify(mongoTemplate).remove(
-                query.capture(), eq(MongoRecordingStore.COLLECTION));
-        String queryJson = query.getValue().getQueryObject().toJson();
-        assertTrue(queryJson.contains("old-battle"), queryJson);
-        assertTrue(!queryJson.contains("new-battle"), queryJson);
+    @Test
+    void pruneWorksAgainstFilesystemStore(@TempDir Path dir)
+            throws Exception {
+        FileSystemRecordingStore store = new FileSystemRecordingStore(dir);
+        UUID oldBattle = UUID.randomUUID();
+        UUID newBattle = UUID.randomUUID();
+        store.write(oldBattle, List.of("{\"type\":\"battle_started\"}"));
+        store.write(newBattle, List.of("{\"type\":\"battle_started\"}"));
+        Path oldFile = dir.resolve(
+                "recordings/" + oldBattle + ".jsonl.gz");
+        Files.setLastModifiedTime(oldFile, FileTime.from(
+                Instant.now().minus(Duration.ofDays(90))));
+
+        RecordingRetentionService service =
+                new RecordingRetentionService(store, 30, 500);
+        assertEquals(1, service.prune());
+        assertFalse(store.exists(oldBattle));
+        assertTrue(store.exists(newBattle));
     }
 }

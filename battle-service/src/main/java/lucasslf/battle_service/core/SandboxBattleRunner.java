@@ -681,6 +681,11 @@ final class SandboxBattleRunner {
             } catch (IOException e) {
                 System.err.println("BATTLE " + battleId
                         + " INVALID RECORDING: " + e.getMessage());
+                // Slice 6: keep the rejected recording under
+                // quarantine/ for anti-cheat review instead of
+                // deleting it with the temp dir. Best-effort —
+                // never blocks the battle-failure path.
+                quarantineRecording(battleId, recordingFile);
                 throw new IOException("invalid recording: "
                         + e.getMessage(), e);
             }
@@ -761,14 +766,25 @@ final class SandboxBattleRunner {
                         + "; not stored");
                 return;
             }
-            List<String> events;
-            try (Stream<String> lines = Files.lines(recordingFile, StandardCharsets.UTF_8)) {
-                events = lines.toList();
-            }
-            recordingStore.store(battleId, events);
+            // Gzip-streamed to object storage by the store; the
+            // recording is never loaded into memory here.
+            recordingStore.writeFile(battleId, recordingFile);
         } catch (Exception e) {
             System.err.println("BATTLE " + battleId
                     + ": failed to store recording: " + e);
+        }
+    }
+
+    private void quarantineRecording(UUID battleId, Path recordingFile) {
+        if (recordingStore == null || recordingFile == null
+                || !Files.exists(recordingFile)) {
+            return;
+        }
+        try {
+            recordingStore.quarantine(battleId, recordingFile);
+        } catch (Exception e) {
+            System.err.println("BATTLE " + battleId
+                    + ": failed to quarantine recording: " + e);
         }
     }
 

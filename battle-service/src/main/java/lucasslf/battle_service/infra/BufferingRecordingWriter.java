@@ -37,6 +37,6 @@ public final class BufferingRecordingWriter implements RecordingWriter {
 
     @Override
     public void close() {
-        store.store(battleId, List.copyOf(events));
+        store.write(battleId, List.copyOf(events));
     }
 }

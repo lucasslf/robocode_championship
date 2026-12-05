@@ -166,6 +166,12 @@ services:
         container_name: battle-service
         environment:
             - BATTLE_ROLE=api
+            # Slice 6: recordings as gzipped JSONL on a volume shared
+            # with the runner (prod override selects S3 instead).
+            - RECORDING_STORE=${RECORDING_STORE:-fs}
+            - RECORDING_FS_DIR=/recordings
+        volumes:
+            - recordings-data:/recordings
         depends_on:
             - kafka
             - battle-service-mongo
@@ -183,6 +189,11 @@ services:
             # probed at startup, logged, never silently claimed).
             - BATTLE_SANDBOX_UID=${BATTLE_SANDBOX_UID:-10001}
             - BATTLE_SANDBOX_NETNS=${BATTLE_SANDBOX_NETNS:-auto}
+            # Slice 6: same recording store/volume as the API role.
+            - RECORDING_STORE=${RECORDING_STORE:-fs}
+            - RECORDING_FS_DIR=/recordings
+        volumes:
+            - recordings-data:/recordings
         depends_on:
             kafka:
                 condition: service_started
@@ -193,3 +204,4 @@ services:
 
 volumes:
     championship-data:
+    recordings-data:
