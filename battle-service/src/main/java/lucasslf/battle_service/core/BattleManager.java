@@ -285,14 +285,73 @@ public class BattleManager {
                     Paths.get(RobotDownloader.BASE_DIR, robot1.getFileName()),
                     Paths.get(RobotDownloader.BASE_DIR, robot2.getFileName()),
                     config);
+        } catch (BattleFailureException e) {
+            handleBattleFailure(battle, robot1, robot2, config.rounds(), e);
+            return;
         } catch (IOException e) {
-            // Sandbox timeout/crash/bad output: the battle fails, no
-            // event is sent — same failure behavior as before.
-            // (Forfeit semantics are a later slice.)
-            System.out.println("BATTLE " + battle + " FAILED! " + e.getMessage());
+            // Unclassified sandbox failure after acceptance: never
+            // void the battle — double forfeit.
+            handleBattleFailure(battle, robot1, robot2, config.rounds(),
+                    BattleFailureException.unattributable(
+                            "sandbox_failure", e.getMessage()));
             return;
         }
         sendBattleFinished(battle, results.get(0), results.get(1));
+    }
+
+
+    /**
+     * Forfeit semantics (adversarial review 2026-12-04): infra
+     * failure before sandbox start records no result and stays
+     * retryable (pending expiry re-emits the battle). Robot-caused
+     * or unattributable failure after start finishes the battle
+     * with a forfeit result — a losing robot cannot crash, flood,
+     * or garble its way to a void/reroll.
+     */
+    void handleBattleFailure(Battle battle, Robot robot1, Robot robot2,
+                             int rounds, BattleFailureException failure) {
+        if (failure.kind()
+                == BattleFailureException.Kind.INFRA_BEFORE_START) {
+            System.out.println("BATTLE " + battle
+                    + " INFRA FAILURE BEFORE START (retryable, no result): "
+                    + failure.getMessage());
+            return;
+        }
+        String battleId = battle.getId().toString();
+        String name1 = displayName(robot1);
+        String name2 = displayName(robot2);
+        BattleResult result1;
+        BattleResult result2;
+        if (failure.faultRobotIndex() == 0) {
+            result1 = BattleResult.forfeitLoser(
+                    battleId, name1, rounds, failure.reason());
+            result2 = BattleResult.forfeitWinner(battleId, name2, rounds);
+        } else if (failure.faultRobotIndex() == 1) {
+            result1 = BattleResult.forfeitWinner(battleId, name1, rounds);
+            result2 = BattleResult.forfeitLoser(
+                    battleId, name2, rounds, failure.reason());
+        } else {
+            result1 = BattleResult.forfeitLoser(
+                    battleId, name1, rounds, failure.reason());
+            result2 = BattleResult.forfeitLoser(
+                    battleId, name2, rounds, failure.reason());
+        }
+        System.out.println("BATTLE " + battle + " FORFEIT ("
+                + failure.kind() + ", fault="
+                + failure.faultRobotIndex() + ", reason="
+                + failure.reason() + "): " + failure.getMessage());
+        sendBattleFinished(battle, result1, result2);
+    }
+
+    private static String displayName(Robot robot) {
+        if (robot.getName() != null && !robot.getName().isBlank()) {
+            return robot.getName();
+        }
+        try {
+            return robot.getRobocodeName();
+        } catch (RuntimeException e) {
+            return String.valueOf(robot.getId());
+        }
     }
 
     private void sendBattleFinished(Battle battle, BattleResult result1,
@@ -350,10 +409,25 @@ public class BattleManager {
             BattleEngine engine = new BattleEngine(battle.getId(), config, recording);
             results = engine.runBattle(specs);
         } catch (IOException e) {
-            // A jar that cannot be loaded, a robot that cannot be
-            // instantiated, or any other engine failure: the battle
-            // fails, no event is sent — same as the old runner failing.
-            System.out.println("BATTLE " + battle + " FAILED! " + e.getMessage());
+            // Dev/test fallback only, but same forfeit semantics:
+            // instantiate failures name the robot; anything else is
+            // a double forfeit. Never void.
+            int fault = -1;
+            String message = String.valueOf(e.getMessage());
+            if (message.contains("cannot instantiate robot "
+                    + displayName(robot1))) {
+                fault = 0;
+            } else if (message.contains("cannot instantiate robot "
+                    + displayName(robot2))) {
+                fault = 1;
+            }
+            handleBattleFailure(battle, robot1, robot2,
+                    battleConfig.rounds(),
+                    fault >= 0
+                            ? BattleFailureException.robotFault(
+                                    fault, "sandbox_crash", message)
+                            : BattleFailureException.unattributable(
+                                    "sandbox_crash", message));
             return;
         } finally {
             try {
@@ -363,8 +437,10 @@ public class BattleManager {
             }
         }
         if (results.size() != 2) {
-            System.out.println("BATTLE " + battle + " " + robot1.getRobocodeName()
-                    + " vs " + robot2.getRobocodeName() + " FAILED!");
+            handleBattleFailure(battle, robot1, robot2,
+                    battleConfig.rounds(),
+                    BattleFailureException.unattributable("invalid_output",
+                            "engine returned " + results.size() + " results"));
             return;
         }
         // The engine returns results in spec order (robot1, robot2), so

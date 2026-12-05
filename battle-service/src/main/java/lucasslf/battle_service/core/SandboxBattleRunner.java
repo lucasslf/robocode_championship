@@ -1179,10 +1179,26 @@ final class SandboxBattleRunner {
     static List<String> expectedParticipants(Path robotJar1,
                                              Path robotJar2)
             throws IOException {
-        String name1 = robotClassName(robotJar1);
-        String name2 = robotClassName(robotJar2);
+        String name1;
+        String name2;
+        try {
+            name1 = robotClassName(robotJar1);
+        } catch (IOException e) {
+            // The jar itself is unloadable: that robot forfeits,
+            // the battle is not voided (forfeit semantics).
+            throw BattleFailureException.robotFault(0, "unloadable_jar",
+                    e.getMessage());
+        }
+        try {
+            name2 = robotClassName(robotJar2);
+        } catch (IOException e) {
+            throw BattleFailureException.robotFault(1, "unloadable_jar",
+                    e.getMessage());
+        }
         if (name1.equals(name2)) {
-            throw new IOException("both robot jars declare classname "
+            // Both sides at fault equally: double forfeit.
+            throw BattleFailureException.unattributable("same_classname",
+                    "both robot jars declare classname "
                     + name1 + "; same-classname battles cannot be "
                     + "validated");
         }
@@ -1311,8 +1327,11 @@ final class SandboxBattleRunner {
 
     /**
      * Runs one battle in a sandbox JVM. Returns the two results, or
-     * throws IOException on timeout/crash/bad output (the caller
-     * fails the battle and sends no BattleFinished, as before).
+     * throws {@link BattleFailureException} classifying the failure
+     * for forfeit semantics: infra before sandbox start is
+     * retryable with no result; anything after start forfeits
+     * (attributed to one robot where determinable, double forfeit
+     * otherwise) and is never voided/rerolled.
      */
     List<BattleResult> run(UUID battleId, Path robotJar1, Path robotJar2,
                            BattleConfig config) throws IOException {
@@ -1325,15 +1344,18 @@ final class SandboxBattleRunner {
         IsolationPlan plan = isolationPlan(sandboxUid, sandboxUidCount,
                 netnsMode, deadline);
         if (netnsMode == NetnsMode.REQUIRED && !plan.netns()) {
-            throw new IOException("BATTLE_SANDBOX_NETNS=required but no "
+            throw BattleFailureException.infra(
+                    "BATTLE_SANDBOX_NETNS=required but no "
                     + "network namespace is available on this platform ("
                     + plan.summary() + "); refusing to run battle "
                     + "with network access");
         }
         if (isolationMode == IsolationMode.REQUIRED
                 && !plan.missingRequiredControls().isEmpty()) {
-            throw new IOException(ISOLATION_ENV + "=required but "
-                    + "missing required controls "
+            // Infra before start, like netns=required above: no
+            // robot code ran, so retryable with no result.
+            throw BattleFailureException.infra(ISOLATION_ENV
+                    + "=required but missing required controls "
                     + plan.missingRequiredControls() + " ("
                     + plan.summary() + "); refusing to run battle "
                     + "with degraded sandbox isolation");
@@ -1341,25 +1363,36 @@ final class SandboxBattleRunner {
         UidLease lease = null;
         Path tempDir = null;
         try {
-            if (plan.sandboxUidBase() != null) {
-                lease = uidPool(plan.sandboxUidBase(),
-                        plan.sandboxUidCount()).lease();
+            Integer leasedUid;
+            Path sandboxJar1;
+            Path sandboxJar2;
+            try {
+                if (plan.sandboxUidBase() != null) {
+                    lease = uidPool(plan.sandboxUidBase(),
+                            plan.sandboxUidCount()).lease();
+                }
+                leasedUid = lease != null ? lease.uid : null;
+                tempDir = Files.createTempDirectory(
+                        "battle-sandbox-" + battleId + "-");
+                prepareTempDir(tempDir, leasedUid);
+                // The shared jar cache stays supervisor-only; each
+                // battle gets private copies inside its 0700 temp
+                // dir, so a robot cannot read another battle's
+                // jars (its own battle's jars are necessarily
+                // readable by the engine process it shares).
+                tightenJarCache(robotJar1);
+                tightenJarCache(robotJar2);
+                sandboxJar1 = copyJarIntoSandbox(
+                        robotJar1, tempDir, "robot1.jar", leasedUid);
+                sandboxJar2 = copyJarIntoSandbox(
+                        robotJar2, tempDir, "robot2.jar", leasedUid);
+            } catch (IOException e) {
+                // Lease/temp-dir/jar-copy setup is all before the
+                // sandbox starts: infra, retryable, no result.
+                // (finally below still releases any lease taken.)
+                throw BattleFailureException.infra(
+                        "cannot prepare sandbox: " + e.getMessage(), e);
             }
-            Integer leasedUid = lease != null ? lease.uid : null;
-            tempDir = Files.createTempDirectory(
-                    "battle-sandbox-" + battleId + "-");
-            prepareTempDir(tempDir, leasedUid);
-            // The shared jar cache stays supervisor-only; each
-            // battle gets private copies inside its 0700 temp dir,
-            // so a robot cannot read another battle's jars (its
-            // own battle's jars are necessarily readable by the
-            // engine process it shares).
-            tightenJarCache(robotJar1);
-            tightenJarCache(robotJar2);
-            Path sandboxJar1 = copyJarIntoSandbox(
-                    robotJar1, tempDir, "robot1.jar", leasedUid);
-            Path sandboxJar2 = copyJarIntoSandbox(
-                    robotJar2, tempDir, "robot2.jar", leasedUid);
             Path stdoutFile = tempDir.resolve("stdout.log");
             Path stderrFile = tempDir.resolve("stderr.log");
             // Always recorded: slice 2 validation needs the
@@ -1376,34 +1409,61 @@ final class SandboxBattleRunner {
             // zeroes this array.
             byte[] seedLine = (config.seed() + "\n")
                     .getBytes(StandardCharsets.UTF_8);
-            ProcessOutcome outcome = execute(command, tempDir,
-                    scrubbedEnvironment(tempDir), deadline,
-                    stdoutFile, stderrFile, recordingFile, seedLine,
-                    plan.processGroup(), leasedUid,
-                    MAX_BATTLE_DISK_BYTES);
+            ProcessOutcome outcome;
+            try {
+                outcome = execute(command, tempDir,
+                        scrubbedEnvironment(tempDir), deadline,
+                        stdoutFile, stderrFile, recordingFile, seedLine,
+                        plan.processGroup(), leasedUid,
+                        MAX_BATTLE_DISK_BYTES);
+            } catch (IOException e) {
+                // execute() only throws before/at spawn (after start
+                // it reports via ProcessOutcome): infra, retryable,
+                // no robot code ran to completion.
+                throw BattleFailureException.infra(
+                        "sandbox failed to start: " + e.getMessage(), e);
+            }
             if (outcome.timedOut()) {
-                throw new IOException("sandbox timed out after "
+                throw afterStartFailure("timeout",
+                        "sandbox timed out after "
                         + deadline.toSeconds() + "s (" + config.rounds()
                         + " rounds, base " + baseDeadline.toSeconds()
                         + "s, " + deadlinePerRound.toSeconds()
                         + "s/round) and was killed"
-                        + stderrSuffix(stderrFile));
+                        + stderrSuffix(stderrFile),
+                        stderrFile, recordingFile, expectedParticipants);
             }
             if (outcome.outputTooLarge()) {
-                throw new IOException("sandbox output exceeded size caps and was killed"
-                        + stderrSuffix(stderrFile));
+                throw afterStartFailure("output_too_large",
+                        "sandbox output exceeded size caps and was killed"
+                        + stderrSuffix(stderrFile),
+                        stderrFile, recordingFile, expectedParticipants);
             }
             if (outcome.diskQuotaExceeded()) {
-                throw new IOException("sandbox exceeded per-battle disk quota of "
+                throw afterStartFailure("disk_quota_exceeded",
+                        "sandbox exceeded per-battle disk quota of "
                         + MAX_BATTLE_DISK_BYTES + " bytes and was killed"
-                        + stderrSuffix(stderrFile));
+                        + stderrSuffix(stderrFile),
+                        stderrFile, recordingFile, expectedParticipants);
             }
             if (outcome.exitCode() != 0) {
-                throw new IOException("sandbox exited with code "
-                        + outcome.exitCode() + stderrSuffix(stderrFile));
+                throw afterStartFailure("sandbox_crash",
+                        "sandbox exited with code "
+                        + outcome.exitCode() + stderrSuffix(stderrFile),
+                        stderrFile, recordingFile, expectedParticipants);
             }
-            List<BattleResult> stdoutResults = parseResults(
-                    Files.readAllLines(stdoutFile, StandardCharsets.UTF_8), battleId);
+            List<BattleResult> stdoutResults;
+            try {
+                stdoutResults = parseResults(
+                        Files.readAllLines(stdoutFile, StandardCharsets.UTF_8),
+                        battleId);
+            } catch (IOException e) {
+                // Extra/missing/garbled result lines after start:
+                // a losing robot printing a fake line must not void
+                // the battle.
+                throw afterStartFailure("invalid_output", e.getMessage(),
+                        stderrFile, recordingFile, expectedParticipants);
+            }
             List<BattleResult> results;
             try {
                 results = RecordingValidator.validate(
@@ -1417,8 +1477,9 @@ final class SandboxBattleRunner {
                 // deleting it with the temp dir. Best-effort —
                 // never blocks the battle-failure path.
                 quarantineRecording(battleId, recordingFile);
-                throw new IOException("invalid recording: "
-                        + e.getMessage(), e);
+                throw afterStartFailure("invalid_recording",
+                        "invalid recording: " + e.getMessage(),
+                        stderrFile, recordingFile, expectedParticipants);
             }
             storeRecording(battleId, recordingFile);
             return results;
@@ -1444,6 +1505,84 @@ final class SandboxBattleRunner {
                 lease.close();
             }
         }
+    }
+
+
+    /**
+     * Classifies a failure after the sandbox started. Attribution
+     * is best-effort from supervisor-visible evidence: an
+     * instantiate failure naming a robot in stderr, or a trailing
+     * robot_error recording event naming one. Attributed failures
+     * forfeit that robot; the rest are double forfeits. Either way
+     * the battle finishes with a result — never void/reroll.
+     */
+    static BattleFailureException afterStartFailure(
+            String reason, String message, Path stderrFile,
+            Path recordingFile, List<String> expectedParticipants) {
+        int fault = faultRobotIndex(stderrFile, recordingFile,
+                expectedParticipants);
+        if (fault >= 0) {
+            return BattleFailureException.robotFault(fault, reason, message);
+        }
+        return BattleFailureException.unattributable(reason, message);
+    }
+
+    static int faultRobotIndex(Path stderrFile, Path recordingFile,
+                               List<String> expectedParticipants) {
+        String stderr = readTail(stderrFile, 64 * 1024);
+        for (int i = 0; i < expectedParticipants.size(); i++) {
+            if (stderr.contains("cannot instantiate robot "
+                    + expectedParticipants.get(i))) {
+                return i;
+            }
+        }
+        // Trailing robot_error: the last recording event names the
+        // robot whose thread died at the end of the battle.
+        String lastLine = lastLine(recordingFile);
+        if (lastLine != null && lastLine.contains("\"robot_error\"")) {
+            try {
+                String robot = MAPPER.readTree(lastLine)
+                        .path("robot").asText();
+                int index = expectedParticipants.indexOf(robot);
+                if (index >= 0) {
+                    return index;
+                }
+            } catch (IOException ignored) {
+                // Unparseable recording tail: unattributable.
+            }
+        }
+        return -1;
+    }
+
+    private static String readTail(Path file, int maxBytes) {
+        try {
+            if (file == null || !Files.exists(file)) {
+                return "";
+            }
+            byte[] bytes = Files.readAllBytes(file);
+            int from = Math.max(0, bytes.length - maxBytes);
+            return new String(bytes, from, bytes.length - from,
+                    StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            return "";
+        }
+    }
+
+    private static String lastLine(Path file) {
+        if (file == null || !Files.exists(file)) {
+            return null;
+        }
+        String last = null;
+        try (Stream<String> lines = Files.lines(file, StandardCharsets.UTF_8)) {
+            for (String line : (Iterable<String>) lines::iterator) {
+                if (!line.isBlank()) {
+                    last = line;
+                }
+            }
+        } catch (IOException | RuntimeException e) {
+            return last;
+        }
+        return last;
     }
 
     /**

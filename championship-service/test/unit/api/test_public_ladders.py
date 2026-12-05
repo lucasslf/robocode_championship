@@ -312,8 +312,13 @@ class TestScheduler:
         rows = public_ladders.ladder_standings('human')['divisions']['access']
         assert rows[0]['aps'] == 75.0
         assert rows[0]['pairings'] == 1 and rows[0]['battles'] == 1
-        assert rows[0]['provisional'] is True  # has not faced everyone
+        # Half coverage: rank score shrunk toward 50, not provisional.
+        assert rows[0]['pairings_possible'] == 2
+        assert rows[0]['coverage'] == 0.5
+        assert rows[0]['rank_score'] == 62.5
+        assert rows[0]['provisional'] is False
         assert rows[-1]['aps'] is None
+        assert rows[-1]['provisional'] is True
 
     def test_robot_details_opponent_breakdown(self, app):
         robots = [_robot('A'), _robot('B'), _robot('C')]
@@ -339,6 +344,35 @@ class TestScheduler:
         assert opponent['latest_battle_id'] == battle['battle_id']
         assert details['summary']['latest_battle_id'] == battle['battle_id']
         assert public_ladders.robot_details('ai', battle['robot_1']) is None
+
+    def test_standings_and_detail_agree_including_zero_zero(self, app):
+        # Shared fixture (#91): one scored pairing + one 0-0 pairing.
+        robots = [_robot('A'), _robot('B'), _robot('C')]
+        public_ladders.sync_memberships(robots)
+        producer = FakeProducer()
+        summary = public_ladders.schedule_battles(
+            producer, config=LadderConfig(battles_per_pairing=1),
+            sync=False)
+        by_pair = {frozenset((b['robot_1'], b['robot_2'])): b
+                   for b in summary['battles']}
+        a, b, c = (r['id'] for r in robots)
+        scored = by_pair[frozenset((a, b))]
+        _finish(scored, 750, 250)
+        _finish(by_pair[frozenset((a, c))], 0, 0)
+        expected = 75.0 if scored['robot_1'] == a else 25.0
+        rows = public_ladders.ladder_standings('human')['divisions']['access']
+        row_a = next(r for r in rows if r['robot_id'] == a)
+        details = public_ladders.robot_details('human', a)
+        # 0-0 excluded everywhere: APS is just the scored pairing.
+        assert row_a['aps'] == expected
+        assert details['robot']['aps'] == row_a['aps']
+        assert details['robot']['rank'] == row_a['rank']
+        assert details['summary']['pwin'] == (
+            100.0 if expected > 50 else 0.0)
+        opponent_aps = {o['robot_id']: o['aps']
+                        for o in details['opponents']}
+        assert opponent_aps[c] is None
+        assert opponent_aps[b] == expected
 
 
 class TestPromotion:
