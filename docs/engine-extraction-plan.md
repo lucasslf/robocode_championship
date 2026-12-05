@@ -32,6 +32,8 @@ operating the official ladder remains a separate, controlled concern.
   and verify recordings without the ladder.
 - Engine tests and self-tests, plus the engine's own build files
   (`battle-engine/pom.xml`, `build.sh`).
+- The future desktop battle viewer/runner (below) — it lives with the
+  engine, not the ladder.
 
 ### Stays in this (ladder) repository
 
@@ -56,6 +58,34 @@ about who may play, how battles are scheduled/scored into rankings,
 or how the site is operated, it stays out of the engine. The engine
 keeps its zero-runtime-dependency property — that is what makes the
 extraction cheap later.
+
+## Future desktop battle viewer/runner
+
+Not now — recorded here so it lands on the right side of the boundary
+when it is built. The engine repository eventually ships a desktop
+battle viewer/runner for local robot testing, replacing the legacy
+Robocode desktop app as the way authors develop against the engine:
+
+- Run local battles on your own machine — your robot against sample
+  bots bundled with the tool — with no ladder account, upload, or
+  network involved.
+- Watch battles live and replay recordings, reusing the existing
+  visualizer and the recording format/protocol above rather than
+  inventing a second rendering or replay path. Anything the ladder
+  visualizer can show, the desktop tool shows from the same
+  recording; a recording produced locally is the same format the
+  ladder produces.
+- It lives with the engine because it is an engine-development tool:
+  it must track the robot API and simulation behavior exactly, and
+  third-party engine users need it without the ladder. The ladder
+  only consumes its recordings/results if a future local-testing or
+  agentic flow submits them, and then only as untrusted input to be
+  validated like any other.
+
+Until the extraction (and this tool) exist, local testing stays as it
+is today; building the desktop app is not a prerequisite for the
+split, and the split is not a prerequisite for prototyping it in-tree
+under `battle-engine/` if that becomes useful earlier.
 
 ## History-preserving split
 
