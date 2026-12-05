@@ -68,6 +68,10 @@ services:
         logging: *default-logging
         environment:
             - SESSION_COOKIE_SECURE=true
+            # Voluntary donations link; empty (default) hides the
+            # card on the ladder page. Set DONATIONS_URL in the
+            # host .env to the provider's https page to enable.
+            - DONATIONS_URL=${DONATIONS_URL:-}
         # Behind Caddy only; not published directly.
         ports: !override []
 

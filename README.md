@@ -200,6 +200,10 @@ Configuration via environment (compose passes these through from
   to open registration; invalid values fail closed (invite stays
   required). The web UI follows via `GET /auth/registration-config`,
   so this is the only knob to flip.
+- `DONATIONS_URL` — web only, optional. Https URL of a voluntary
+  donations page linked from the ladder page; unset (default) or
+  invalid hides the card. Donations cover hosting and maintenance
+  only and buy no competitive advantage.
 - `PHASE2_ROBOTS_ENABLED` — battle-runner only, default `false`
   (Phase 2 out-of-process robots kill-switch,
   `docs/phase2-design.md`). While off, no Phase 2 protocol path is
