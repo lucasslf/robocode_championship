@@ -343,6 +343,17 @@ def test_robot_init_rejects_invalid_names(capsys, tmp_path):
     assert json.loads(err)['error']['code'] == 'invalid_package_name'
 
 
+def test_usage_errors_are_json_with_json_flag(capsys):
+    # Agents parse stderr as {"error": {...}}; argparse prose for a
+    # typo'd command or a missing flag would break that contract.
+    for argv in (['nonsense', '--json'], ['battle', 'run', '--json']):
+        with pytest.raises(SystemExit) as excinfo:
+            cli.main(argv)
+        assert excinfo.value.code == 2
+        err = capsys.readouterr().err
+        assert json.loads(err)['error']['code'] == 'usage_error'
+
+
 def test_robot_list_pages_through_bounded_catalog():
     """Catalog pages are bounded server-side; the CLI must walk
     limit/offset instead of showing only the first page."""

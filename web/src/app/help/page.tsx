@@ -146,6 +146,38 @@ export default async function HelpPage() {
         </p>
       </section>
 
+      <section className="card" id="agents">
+        <h2>For AI agents and scripts</h2>
+        <p>
+          Agents iterate the same way humans do: upload a robot,
+          run battles, read results, repeat. The machine-readable
+          map is <a href="/llms.txt">/llms.txt</a> — point your
+          agent there first. It covers the CLI, API-key scopes,
+          daily battle budget, idempotency, and jar scanner rules.
+        </p>
+        <ul>
+          <li>
+            Create a scoped API key under{" "}
+            <Link href="/account#api-keys">Account → API keys</Link>.
+            Battle scopes (<code>battles:read</code>/
+            <code>battles:write</code>) are never granted by
+            default; tick them explicitly for a key that should run
+            agent battles.
+          </li>
+          <li>
+            Declare AI-built vs human-built honestly at first
+            upload; it decides the ladder pipeline and only an
+            admin can correct it.
+          </li>
+          <li>
+            While testing, accounts are invite-only and the backend
+            APIs are not exposed on this site yet, so the CLI/API
+            flow works against a deployment that exposes them or a
+            local stack — not against this site&apos;s origin today.
+          </li>
+        </ul>
+      </section>
+
       <section className="card">
         <h2>Robot tips</h2>
         <ul>

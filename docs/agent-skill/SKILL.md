@@ -21,8 +21,10 @@ or a local stack. Full reference: `docs/agents.md`; design:
 
 You need an API key with explicit scopes `robots:read`,
 `robots:write`, `battles:read`, `battles:write` (battle
-scopes are never in the default set; create the key with a
-JWT via `POST /auth/api-keys` on robot-service). Then:
+scopes are never in the default set). The account owner creates
+it under **Account → API keys** on the web site (or with a JWT
+via `POST /auth/api-keys` on robot-service) and hands it over
+out of band. Then:
 
 ```bash
 export ROBOCODE_ROBOT_URL=http://localhost:8080

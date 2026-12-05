@@ -264,6 +264,50 @@ export function resetPassword(token: string, newPassword: string) {
   });
 }
 
+export type ApiKey = {
+  id: string;
+  name: string;
+  key_prefix: string;
+  scopes: string[];
+  expires_at: string | null;
+  created_at: string | null;
+  last_used_at: string | null;
+  revoked: boolean;
+  /** Plaintext, present only in the create response (shown once). */
+  api_key?: string;
+};
+
+export async function listApiKeys(token: string): Promise<ApiKey[]> {
+  const data = await request<{ api_keys: ApiKey[] }>("/auth/api-keys", {
+    token,
+  });
+  return data.api_keys;
+}
+
+export function createApiKey(
+  token: string,
+  name: string,
+  scopes: string[],
+  expiresInDays?: number,
+) {
+  return request<ApiKey>("/auth/api-keys", {
+    method: "POST",
+    token,
+    json: {
+      name,
+      scopes,
+      ...(expiresInDays ? { expires_in_days: expiresInDays } : {}),
+    },
+  });
+}
+
+export function revokeApiKey(token: string, apiKeyId: string) {
+  return request<void>(`/auth/api-keys/${encodeURIComponent(apiKeyId)}`, {
+    method: "DELETE",
+    token,
+  });
+}
+
 export function createPasswordReset(token: string, userId: string) {
   return request<{ reset_token: string; expires_at: string }>(
     `/admin/users/${encodeURIComponent(userId)}/password-reset`,
