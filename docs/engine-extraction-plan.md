@@ -15,6 +15,23 @@ operating the official ladder remains a separate, controlled concern.
 
 ## Boundary
 
+The engine is an isolated, standalone component: its own jar, zero
+runtime dependencies, and **no cloud, database, or network
+dependencies** — no AWS/cloud SDKs, no JDBC or database clients, no
+message queues, no HTTP/socket clients, no reading of service
+configuration or credentials from the environment. It takes its inputs
+(robot jars, battle configuration) from its caller, simulates, and
+returns a result plus a recording through caller-supplied
+paths/streams. Anything that needs a cloud, a database, or a network
+is by definition not engine code.
+
+In particular, the **cloud battle-runner service is not the engine**:
+it is ladder infrastructure that *consumes* the engine jar — queueing
+battles, fetching jars, sandboxing, storing recordings/results, and
+reporting back are runner/ladder concerns. The same applies to
+`battle-service` today. Consumers may depend on the engine; the
+engine must never depend on a consumer, directly or transitively.
+
 ### Moves to the engine repository
 
 - `battle-engine/` — the deterministic battle simulation
@@ -48,8 +65,12 @@ operating the official ladder remains a separate, controlled concern.
   `scripts/`, deploy workflows, and ladder-specific docs
   (`docs/aws-auto-deploy.md`, `docs/public-launch-checklist.md`,
   `docs/unclaimed-legacy.md`, etc.).
-- `docs/battle-runner-service.md` stays here: the runner supervisor
-  and sandbox are ladder infrastructure that *consumes* the engine.
+- The cloud battle-runner service and `docs/battle-runner-service.md`
+  stay here: the runner supervisor, sandbox, queue/object-storage
+  plumbing, and result signing are ladder infrastructure that
+  *consumes* the engine jar. None of it moves to the engine repo,
+  and none of its cloud/db/network dependencies may leak into the
+  engine.
 
 Rule of thumb until the split: if a change is about how a battle is
 simulated or what a robot can observe/do, it belongs in
@@ -58,6 +79,34 @@ about who may play, how battles are scheduled/scored into rankings,
 or how the site is operated, it stays out of the engine. The engine
 keeps its zero-runtime-dependency property — that is what makes the
 extraction cheap later.
+
+### Dependency audit (2026-12-05)
+
+Audited `battle-engine/` against the boundary above (build files plus
+every import and fully-qualified reference in main and test sources):
+
+- `battle-engine/pom.xml` declares **zero dependencies** — only the
+  compiler and jar build plugins. `build.sh` compiles with plain
+  `javac --release 21`, no downloads.
+- Every import is JDK (`java.*`), the engine's own `robocode.*` API,
+  or `lucasslf.battle_engine.*`. No cloud SDK, database/JDBC, queue,
+  HTTP-client, or framework imports anywhere; no environment/config
+  or credential reads.
+- The only `java.net` use is `URL`/`URLClassLoader` in
+  `RobotLoader`/`AllowlistClassLoader`, loading a robot jar from a
+  local file path supplied by the caller (`jarPath.toUri().toURL()`)
+  — classloading, not networking. The allowlist actively denies
+  robot code access to `java.net` and friends.
+- `java.awt` use is the painting API (`Graphics2D`, `Color`, …) that
+  robot jars compile against; `java.io`/`java.nio.file` use is local
+  file/stream handling for jars and recordings at caller-supplied
+  locations.
+
+**Findings: no violations, nothing to fix.** The engine already
+satisfies the standalone-jar boundary; the extraction is a packaging
+and repository exercise, not a disentangling one. Re-run this audit
+at split time and treat any new non-JDK import in `battle-engine/`
+as a boundary breach to reject in review.
 
 ## Future desktop battle viewer/runner
 
