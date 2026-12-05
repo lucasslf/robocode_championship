@@ -97,6 +97,17 @@ for _ in $(seq 1 300); do
     [ "$FINISHED" = "finished" ] || { echo "battle result not persisted"; exit 1; }
     APS=$($CURL "$CHAMP_URL/championship/$CHAMP_ID/standings" | json_field "[0]['aps']")
     echo "standings leader APS: $APS"
+    # Slice 5: the runner logs the sandbox isolation actually in
+    # effect at startup. In Docker the supervisor is root and the
+    # image carries setpriv, so the UID drop must be in effect;
+    # netns is auto (platform-dependent) and only reported here.
+    echo "== sandbox isolation =="
+    docker compose logs battle-runner 2>/dev/null | grep "SANDBOX ISOLATION:" | tail -1 || true
+    if ! docker compose logs battle-runner 2>/dev/null | grep -q "SANDBOX ISOLATION: uid=10001"; then
+      echo "sandbox UID drop not in effect"
+      docker compose logs battle-runner 2>/dev/null | tail -n 100 || true
+      exit 1
+    fi
     echo "SMOKE TEST PASSED"
     exit 0
   fi

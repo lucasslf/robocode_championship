@@ -91,6 +91,23 @@ public class BattleManager {
     Path engineJar = SandboxBattleRunner.engineJarFromEnv(System.getenv());
     Duration battleDeadline = SandboxBattleRunner.deadlineFromEnv(System.getenv());
     String sandboxXmx = SandboxBattleRunner.xmxFromEnv(System.getenv());
+    // Slice 5 OS hardening: sandbox UID drop + network namespace
+    // (BATTLE_SANDBOX_UID / BATTLE_SANDBOX_NETNS).
+    Integer sandboxUid = SandboxBattleRunner.sandboxUidFromEnv(System.getenv());
+    SandboxBattleRunner.NetnsMode sandboxNetnsMode =
+            SandboxBattleRunner.netnsModeFromEnv(System.getenv());
+
+    /**
+     * Startup self-test: probe the sandbox isolation chain once
+     * and log what is actually in effect (UID drop, netns,
+     * prlimit), including loud warnings for anything unavailable
+     * on this platform. Battles reuse the verified plan.
+     */
+    @jakarta.annotation.PostConstruct
+    void logSandboxIsolation() {
+        SandboxBattleRunner.isolationPlan(
+                sandboxUid, sandboxNetnsMode, battleDeadline);
+    }
 
     public void runBattle(Battle battle){
         if (!seenBattles.add(battle.getId())) {
@@ -210,7 +227,8 @@ public class BattleManager {
                 ? battleConfig.withRounds(battle.getRounds())
                 : battleConfig;
         SandboxBattleRunner runner = new SandboxBattleRunner(
-                engineJar, battleDeadline, sandboxXmx, recordingStore);
+                engineJar, battleDeadline, sandboxXmx, recordingStore,
+                sandboxUid, sandboxNetnsMode);
         List<BattleResult> results;
         try {
             results = runner.run(battle.getId(),

@@ -101,6 +101,11 @@ services:
         cpus: 1.5
         environment:
             - JAVA_TOOL_OPTIONS=-Xms512m -Xmx4g
+            # Slice 5: sandbox UID drop; netns auto (probed +
+            # logged at startup) until Docker smoke proves a
+            # netns chain works, then this becomes required.
+            - BATTLE_SANDBOX_UID=10001
+            - BATTLE_SANDBOX_NETNS=auto
         ports: !override []
 
     kafka-init:

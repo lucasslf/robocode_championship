@@ -1,9 +1,9 @@
 # Battle runner service — design
 
 Status: proposal, 2026-12-04, adversarially reviewed same day.
-Slices 1-4 implemented 2026-12-04 (sandbox process, recording
-validator, jar hash verification, runner/API role split — below);
-the rest is still proposal.
+Slices 1-5 implemented 2026-12-04 (sandbox process, recording
+validator, jar hash verification, runner/API role split, sandbox
+OS hardening — below); the rest is still proposal.
 
 **Hard gate**: strictly anti-cheating results are only achievable
 when the engine runs on the trusted side and each robot is its own
@@ -305,10 +305,10 @@ enforced at enqueue time, not in the runner.
      at `BATTLE_ENGINE_JAR` (default `/battle-engine.jar`, copied
      into the runtime image); missing jar falls back to in-process
      with a loud log (dev/tests only). Still missing from the
-     design: network namespace,
-     distinct UID/seccomp, recording to object storage, forfeit
+     design: seccomp, recording to object storage, forfeit
      semantics (timeout/crash currently
-     just fails the battle, no BattleFinished).
+     just fails the battle, no BattleFinished). Distinct UID and
+     network namespace landed in slice 5 (below).
 2. Recording validator in supervisor; score recomputed from events.
    - Slice 2 (done 2026-12-04, in battle-service):
      `RecordingValidator` streams the sandbox recording with caps
@@ -373,6 +373,37 @@ enforced at enqueue time, not in the runner.
      BattleCreated queued before the switch. Jar cache is
      container-local per replica (re-download + hash verify on
      demand); Mongo is shared by both roles.
+   - Slice 5 (done 2026-12-04): sandbox OS hardening. The image
+     carries a distinct unprivileged sandbox user (uid/gid
+     10001, nologin, no home) and util-linux. When the
+     supervisor runs as root, the sandbox JVM drops to that UID
+     via setpriv (`BATTLE_SANDBOX_UID`, `off` disables) with
+     no_new_privs, cleared groups, and an empty capability
+     bounding set; the per-battle temp dir is chowned to the
+     sandbox UID (0700), engine/robot jars are readable but not
+     sandbox-writable. A separate network namespace is
+     attempted via unshare (`BATTLE_SANDBOX_NETNS=auto|off|
+     required`, default auto): two chains are probed once at
+     startup — drop-then-user+net-namespace (needs
+     unprivileged user namespaces) and net-namespace-then-drop
+     (needs CAP_SYS_ADMIN) — and only a chain the probe
+     verifies (expected UID, netns different from the
+     supervisor's) is used. prlimit adds CPU-seconds (2x
+     deadline + 30), file-size (recording cap), nproc, nofile,
+     and core=0 caps when its chain probes clean. The runner
+     logs one `SANDBOX ISOLATION:` line at startup stating what
+     is actually in effect; degradation (non-root supervisor,
+     missing setpriv/unshare, blocked namespaces) is a loud
+     warning in that line, never silently claimed, and
+     `required` fails battles instead of running them with
+     network access. Prod compose runs `auto` until Docker
+     smoke proves a netns chain works there, then it becomes
+     `required`. Residuals: no seccomp allowlist yet, no
+     hidepid (sandbox can see supervisor process metadata in
+     /proc), root filesystem not read-only, no cgroup
+     pids/memory limits beyond heap + prlimit + container CPU
+     cap, and Phase-1 in-JVM tampering is still only contained
+     (hard gate above).
 3. Signing: platform signs requests, supervisor signs results
    (keys in SSM/KMS; sandbox never sees them).
 4. Re-run audit job: sample + suspicious results.
