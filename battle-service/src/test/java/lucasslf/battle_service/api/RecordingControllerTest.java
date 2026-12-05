@@ -67,8 +67,8 @@ class RecordingControllerTest {
     @Test
     void buildsReplayFromStreamSkippingIrrelevantEvents() {
         // Slice 6: replay streams the gzipped JSONL and only the
-        // requested round's turns become frames; shots/hits/other
-        // rounds are skipped without JSON parsing.
+        // requested round's turns become frames and its shot is a
+        // timeline event; other rounds are skipped.
         java.util.stream.Stream<String> events =
                 java.util.stream.Stream.of(
                         "{\"type\":\"battle_started\",\"battleId\":\"b1\","
@@ -85,6 +85,65 @@ class RecordingControllerTest {
         assertEquals(2, replay.path("frames").size());
         assertEquals(0, replay.path("frames").get(0).path("turn").asInt());
         assertEquals(2, replay.path("frames").get(1).path("turn").asInt());
+        assertEquals(1, replay.path("timelineEvents").size());
+    }
+
+    @Test
+    void exposesTimelineEventsAndParticipantDetails() {
+        List<String> events = List.of(
+                "{\"type\":\"battle_started\",\"battleId\":\"b1\","
+                        + "\"config\":{},\"participants\":[\"A\",\"B\"],"
+                        + "\"participantDetails\":["
+                        + "{\"name\":\"A\",\"version\":\"1.2\","
+                        + "\"displayName\":\"A 1.2\"},"
+                        + "{\"name\":\"B\",\"version\":null,"
+                        + "\"displayName\":\"B\"}]}",
+                "{\"type\":\"round_started\",\"round\":1}",
+                turn(1, 0),
+                "{\"type\":\"shot\",\"round\":1,\"turn\":0,"
+                        + "\"robot\":\"A\",\"power\":2}",
+                "{\"type\":\"scan\",\"round\":1,\"turn\":0,"
+                        + "\"scanner\":\"A\",\"target\":\"B\"}",
+                "{\"type\":\"death\",\"round\":1,\"turn\":0,"
+                        + "\"robot\":\"B\",\"killer\":\"A\","
+                        + "\"cause\":\"bullet\"}",
+                "{\"type\":\"round_ended\",\"round\":1,\"turns\":1,"
+                        + "\"winner\":\"A\"}",
+                "{\"type\":\"round_started\",\"round\":2}",
+                "{\"type\":\"shot\",\"round\":2,\"turn\":0,"
+                        + "\"robot\":\"B\",\"power\":1}",
+                turn(2, 0));
+        JsonNode replay = RecordingController.buildReplay("b1", events, 1, 1);
+        assertEquals(2, replay.path("rounds").asInt());
+        assertEquals("1.2", replay.path("participantDetails")
+                .get(0).path("version").asText());
+        // Shot + death + round_ended; scan and round 2 excluded.
+        assertEquals(3, replay.path("timelineEvents").size());
+        assertEquals("death", replay.path("timelineEvents")
+                .get(1).path("type").asText());
+    }
+
+    @Test
+    void participantDetailsSynthesizedForOldRecordings() {
+        JsonNode replay = RecordingController.buildReplay("b1", List.of(
+                "{\"type\":\"battle_started\",\"config\":{},"
+                        + "\"participants\":[\"A\",\"B\"]}",
+                "{\"type\":\"round_started\",\"round\":1}",
+                turn(1, 0)), 1, 1);
+        assertEquals("A", replay.path("participantDetails")
+                .get(0).path("displayName").asText());
+        assertTrue(replay.path("participantDetails")
+                .get(0).path("version").isNull());
+    }
+
+    @Test
+    void outOfRangeRoundIsNullNotFabricated() {
+        List<String> events = List.of(
+                "{\"type\":\"battle_started\",\"config\":{},"
+                        + "\"participants\":[\"A\",\"B\"]}",
+                "{\"type\":\"round_started\",\"round\":1}",
+                turn(1, 0));
+        assertNull(RecordingController.buildReplay("b1", events, 99, 1));
     }
 
     @Test
@@ -144,6 +203,16 @@ class RecordingControllerTest {
                 .getCacheControl();
         assertTrue(cacheControl.contains("private"), cacheControl);
         assertTrue(cacheControl.contains("max-age=300"), cacheControl);
+    }
+
+    @Test
+    void roundBeyondRecordingIs404() {
+        RecordingController controller =
+                controllerCounting(new AtomicInteger());
+        ResponseStatusException error = assertThrows(
+                ResponseStatusException.class,
+                () -> controller.recording(UUID.randomUUID(), 2, 2));
+        assertEquals(HttpStatus.NOT_FOUND, error.getStatusCode());
     }
 
     @Test

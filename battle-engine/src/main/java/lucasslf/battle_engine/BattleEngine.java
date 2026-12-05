@@ -1624,6 +1624,20 @@ public final class BattleEngine {
             }
             sb.append(Json.string(hosts.get(i).name));
         }
+        sb.append("],\"participantDetails\":[");
+        for (int i = 0; i < hosts.size(); i++) {
+            RobotHost host = hosts.get(i);
+            if (i > 0) {
+                sb.append(',');
+            }
+            sb.append("{\"name\":").append(Json.string(host.name));
+            sb.append(",\"version\":")
+                    .append(host.version == null
+                            ? "null" : Json.string(host.version));
+            sb.append(",\"displayName\":")
+                    .append(Json.string(host.displayName));
+            sb.append('}');
+        }
         sb.append("]}");
         recording.writeEvent(sb.toString());
     }
@@ -1652,6 +1666,8 @@ public final class BattleEngine {
                 sb.append(",\"heading\":").append(Json.number(Math.toDegrees(s.heading)));
                 sb.append(",\"gunHeading\":").append(Json.number(Math.toDegrees(s.gunHeading)));
                 sb.append(",\"radarHeading\":").append(Json.number(Math.toDegrees(s.radarHeading)));
+                sb.append(",\"prevRadarHeading\":")
+                        .append(Json.number(Math.toDegrees(s.prevRadarHeading)));
                 sb.append(",\"velocity\":").append(Json.number(s.velocity));
                 sb.append(",\"energy\":").append(Json.number(s.energy));
                 sb.append(",\"gunHeat\":").append(Json.number(s.gunHeat));
@@ -1660,11 +1676,7 @@ public final class BattleEngine {
             }
             sb.append("],\"bullets\":[");
             boolean firstBullet = true;
-            for (int i = 0; i < bullets.size(); i++) {
-                BulletState b = bullets.get(i);
-                // Only live bullets are recorded; exploding ones are
-                // tracked internally for bulletExplosionTurns turns
-                // and then removed (slice 7).
+            for (BulletState b : bullets) {
                 if (!b.active) {
                     continue;
                 }
@@ -1672,18 +1684,45 @@ public final class BattleEngine {
                     sb.append(',');
                 }
                 firstBullet = false;
-                sb.append("{\"owner\":").append(Json.string(b.owner));
-                sb.append(",\"x\":").append(Json.number(b.x));
-                sb.append(",\"y\":").append(Json.number(b.y));
-                sb.append(",\"heading\":").append(Json.number(Math.toDegrees(b.heading)));
-                sb.append(",\"power\":").append(Json.number(b.power));
-                sb.append('}');
+                appendBullet(sb, b);
+            }
+            // Exploding bullets stay out of "bullets" (the validator
+            // reconciles that array against unmatched shots), but
+            // the replay needs them to draw the explosion.
+            sb.append("],\"explosions\":[");
+            boolean firstExplosion = true;
+            for (BulletState b : bullets) {
+                if (b.active || b.explosionTurnsLeft <= 0) {
+                    continue;
+                }
+                if (!firstExplosion) {
+                    sb.append(',');
+                }
+                firstExplosion = false;
+                appendBullet(sb, b);
+                // appendBullet closed the object; reopen by replacing
+                // its final brace with the explosion countdown.
+                sb.setLength(sb.length() - 1);
+                sb.append(",\"explosionTurnsLeft\":")
+                        .append(b.explosionTurnsLeft).append('}');
             }
             sb.append("]}");
             recording.writeEvent(sb.toString());
         } catch (IOException e) {
             throw new RuntimeException("recording failed", e);
         }
+    }
+
+    private static void appendBullet(StringBuilder sb, BulletState b) {
+        sb.append("{\"owner\":").append(Json.string(b.owner));
+        sb.append(",\"x\":").append(Json.number(b.x));
+        sb.append(",\"y\":").append(Json.number(b.y));
+        sb.append(",\"prevX\":").append(Json.number(b.prevX));
+        sb.append(",\"prevY\":").append(Json.number(b.prevY));
+        sb.append(",\"heading\":")
+                .append(Json.number(Math.toDegrees(b.heading)));
+        sb.append(",\"power\":").append(Json.number(b.power));
+        sb.append('}');
     }
 
     private void recordShot(RobotHost host, BulletState bullet) {
