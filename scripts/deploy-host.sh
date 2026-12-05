@@ -15,8 +15,9 @@
 # which also documents the restore drill).
 #
 # State backed up (issue #151): MySQL (robot-service), championship
-# SQLite, Mongo (battle-service), robot jars volume, recordings
-# volume. Not backed up: Kafka (transport only; the DBs above are
+# SQLite, Mongo (battle-service, excluding battle_recordings --
+# recordings live in S3 and that collection dwarfs everything
+# else), robot jars volume, recordings volume. Not backed up: Kafka (transport only; the DBs above are
 # authoritative, in-flight events may replay after a restore) and
 # Caddy data (TLS certificates reissue automatically). Recordings
 # in S3 are already durable and are not deleted on rollback.
@@ -27,6 +28,11 @@ set -uo pipefail
 
 DEPLOY_ROOT="${DEPLOY_ROOT:-/opt/robocode}"
 BACKUP_ROOT="$DEPLOY_ROOT/backups"
+# Total predeploy backups kept on disk, including the one about
+# to be created. Pruned BEFORE the new backup: a deploy burst
+# (many merges in a row) otherwise stacks a full snapshot per
+# merge until the disk fills and mongodump/backup aborts.
+BACKUP_KEEP="${DEPLOY_BACKUP_KEEP:-3}"
 COMPOSE=(sudo -u ubuntu docker compose
   -f docker-compose.yml -f docker-compose.prod.yml)
 DOCKER=(sudo -u ubuntu docker)
@@ -110,11 +116,39 @@ tar_volume() { # container destination outfile
   fi
 }
 
+# Delete all but the newest (BACKUP_KEEP - 1) predeploy backups,
+# so creating the next one lands at BACKUP_KEEP total. Sorted by
+# mtime, newest first; bundle tarballs left by a failed S3 copy
+# count too. Best effort: a prune failure warns, the backup
+# itself still runs (and fails loudly if the disk is truly full).
+prune_old_backups() {
+  local keep=$((BACKUP_KEEP - 1)) entry
+  [ "$keep" -lt 0 ] && keep=0
+  mkdir -p "$BACKUP_ROOT" || return 0
+  find "$BACKUP_ROOT" -maxdepth 1 -name 'predeploy-*' \
+      -printf '%T@ %p\n' 2>/dev/null \
+    | sort -rn | tail -n "+$((keep + 1))" | cut -d' ' -f2- \
+    | while IFS= read -r entry; do
+        [ -n "$entry" ] || continue
+        echo "backup: pruning old backup $entry"
+        rm -rf "$entry" || echo "backup: WARNING prune of $entry failed" >&2
+      done
+}
+
+# Best-effort restart of whatever is checked out, so a failed
+# deploy/rollback never leaves the host with containers stopped.
+ensure_running() {
+  echo "deploy: attempting compose up to leave services running" >&2
+  "${COMPOSE[@]}" up -d || \
+    echo "deploy: WARNING compose up failed; manual recovery needed" >&2
+}
+
 # --- Pre-deploy backup of all state ---------------------------------
 # Directory $BACKUP_ROOT/predeploy-<utc>-<prev-sha>-<pid>/ with
 # mysql.sql.gz, championship.db, mongo.archive.gz,
 # robot-files.tar.gz, recordings.tar.gz and manifest.txt (SHAs,
-# alembic revisions, sha256 of every file), pruned after 14 days.
+# alembic revisions, sha256 of every file). Old backups are
+# pruned to BACKUP_KEEP total before the new one is created.
 # Credentials stay inside containers, never on the host command
 # line. If DEPLOY_BACKUP_S3_BUCKET is set in the host .env, a
 # bundle tarball is also copied to s3://<bucket>/predeploy/ (best
@@ -124,6 +158,7 @@ tar_volume() { # container destination outfile
 # a bad migration becomes data loss.
 backup_state() {
   local stamp
+  prune_old_backups
   stamp=$(date -u +%Y%m%dT%H%M%SZ)
   BACKUP_DIR="$BACKUP_ROOT/predeploy-${stamp}-${PREV_SHA:0:12}-$$"
   mkdir -p "$BACKUP_DIR" || return 1
@@ -183,9 +218,10 @@ sys.exit(0 if row and row[0] == "ok" else 1)' \
     fi
   fi
 
-  echo "backup: mongodump -> mongo.archive.gz"
+  echo "backup: mongodump -> mongo.archive.gz (excluding battle_recordings)"
   if ! "${COMPOSE[@]}" exec -T battle-service-mongo \
-      mongodump --db battle-service --archive --gzip \
+      mongodump --db battle-service \
+        --excludeCollection=battle_recordings --archive --gzip \
       > "$BACKUP_DIR/mongo.archive.gz" 2>/tmp/mongodump.err; then
     echo "backup: mongodump FAILED" >&2
     cat /tmp/mongodump.err >&2 || true
@@ -222,9 +258,6 @@ sys.exit(0 if row and row[0] == "ok" else 1)' \
       mongo.archive.gz robot-files.tar.gz recordings.tar.gz)
   } > "$BACKUP_DIR/manifest.txt" || return 1
   echo "backup: ok ($(du -sh "$BACKUP_DIR" | cut -f1))"
-
-  find "$BACKUP_ROOT" -maxdepth 1 -name 'predeploy-*' \
-    -mtime +14 -exec rm -rf {} + 2>/dev/null || true
 
   local bucket bundle
   bucket=$(grep -E '^DEPLOY_BACKUP_S3_BUCKET=' "$DEPLOY_ROOT/.env" 2>/dev/null \
@@ -323,8 +356,14 @@ restore_state() {
   fi
 
   echo "rollback: restoring Mongo + recordings volume"
+  # Drop every collection except battle_recordings: it is not in
+  # the archive (recordings live in S3), so dropping the whole
+  # database would destroy the Mongo fallback copies for good.
   "${COMPOSE[@]}" exec -T battle-service-mongo mongosh --quiet \
-      --eval 'db.getSiblingDB("battle-service").dropDatabase()' \
+      --eval 'const d = db.getSiblingDB("battle-service");
+        d.getCollectionNames()
+          .filter(c => c !== "battle_recordings")
+          .forEach(c => d[c].drop())' \
       >/dev/null \
     || { echo "rollback: Mongo drop FAILED" >&2; return 1; }
   "${COMPOSE[@]}" exec -T battle-service-mongo \
@@ -429,6 +468,19 @@ deploy_sha() { # sha label health-deadline
   health_check "$3" "$2"
 }
 
+rollback() {
+  if restore_state && deploy_sha "$PREV_SHA" "rollback" 300; then
+    echo "deploy: rollback to $PREV_SHA succeeded; $SHA NOT deployed" >&2
+    return 0
+  fi
+  echo "deploy: ROLLBACK FAILED; manual recovery needed" >&2
+  # restore_state stops app services before restoring; if it (or
+  # the rollback deploy) failed midway, at least bring containers
+  # back up on the current checkout instead of leaving prod down.
+  ensure_running
+  return 1
+}
+
 main() {
   SHA="${1:?usage: deploy-host.sh <target-sha>}"
   cd "$DEPLOY_ROOT" || exit 1
@@ -437,6 +489,9 @@ main() {
 
   if ! backup_state; then
     echo "deploy: ABORTED, pre-deploy backup failed; nothing changed" >&2
+    # A previous failed deploy may have left containers stopped;
+    # restarting the current checkout is safe and may revive prod.
+    ensure_running
     exit 1
   fi
 
@@ -451,11 +506,7 @@ main() {
     exit 1
   fi
   echo "deploy: rolling back to $PREV_SHA" >&2
-  if restore_state && deploy_sha "$PREV_SHA" "rollback" 300; then
-    echo "deploy: rollback to $PREV_SHA succeeded; $SHA NOT deployed" >&2
-  else
-    echo "deploy: ROLLBACK FAILED; manual recovery needed" >&2
-  fi
+  rollback
   exit 1
 }
 

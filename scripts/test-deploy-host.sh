@@ -54,6 +54,7 @@ while [ "$1" = "-f" ]; do shift 2; done
 sub="$1"; shift
 case "$sub" in
   stop) echo "stop $*" >> "$S/stopped.log"; exit 0 ;;
+  up) echo "up $*" >> "$S/up.log"; exit 0 ;;
   exec)
     [ "$1" = "-T" ] && shift
     svc="$1"; shift
@@ -77,9 +78,11 @@ case "$sub" in
         esac ;;
       battle-service-mongo)
         case "$cmd" in
-          mongodump*) gzip -c "$S/mongo.state" ;;
+          mongodump*) echo "$cmd" >> "$S/mongodump.args"
+                      gzip -c "$S/mongo.state" ;;
           mongorestore*) gunzip -c > "$S/mongo.state" ;;
-          mongosh*) echo "dropped" > "$S/mongo.state" ;;
+          mongosh*) echo "$cmd" >> "$S/mongosh.args"
+                    echo "dropped" > "$S/mongo.state" ;;
           *) exit 1 ;;
         esac ;;
       *) exit 1 ;;
@@ -184,6 +187,56 @@ if backup_state 2>/dev/null; then
 else
   echo "ok: failed backup aborts"
 fi
+
+# --- drill 4: prune old backups before creating a new one ------------
+rm -f "$STATE/fail-mysqldump"
+for i in 1 2 3 4 5; do
+  mkdir -p "$BACKUP_ROOT/predeploy-old$i"
+  touch -t "2020010${i}0000" "$BACKUP_ROOT/predeploy-old$i"
+done
+# sleep: backup dir names are timestamp+sha+pid, same process here
+sleep 1
+backup_state || { echo "FAIL: backup_state (4)" >&2; exit 1; }
+check "backups pruned to keep total" "3" \
+  "$(find "$BACKUP_ROOT" -maxdepth 1 -name 'predeploy-*' | wc -l | tr -d ' ')"
+check "oldest backups pruned" "absent" \
+  "$([ -e "$BACKUP_ROOT/predeploy-old1" ] && echo present || echo absent)"
+check "mongodump excludes battle_recordings" "yes" \
+  "$(grep -q 'excludeCollection=battle_recordings' "$STATE/mongodump.args" \
+     && echo yes || echo no)"
+
+# --- drill 5: restore keeps battle_recordings collection -------------
+echo "0002" > "$STATE/mysql.rev"
+restore_state || { echo "FAIL: restore_state (5)" >&2; exit 1; }
+check "restore drops collections except battle_recordings" "yes" \
+  "$(grep -q 'battle_recordings' "$STATE/mongosh.args" \
+     && ! grep -q 'dropDatabase' "$STATE/mongosh.args" && echo yes || echo no)"
+echo "0001" > "$STATE/mysql.rev"
+
+# --- drill 6: failed rollback still attempts compose up --------------
+BACKUP_DIR="$TMP/no-such-backup"
+BACKUP_ROBOT_REV="0001"
+BACKUP_CHAMPIONSHIP_REV="0001"
+echo "0002" > "$STATE/mysql.rev"
+rm -f "$STATE/up.log"
+if rollback 2>/dev/null; then
+  echo "FAIL: rollback succeeded despite missing backup" >&2
+  failures=$((failures + 1))
+else
+  echo "ok: failed rollback reports failure"
+fi
+check "failed rollback attempts compose up" "yes" \
+  "$([ -s "$STATE/up.log" ] && echo yes || echo no)"
+echo "0001" > "$STATE/mysql.rev"
+
+# --- drill 7: backup abort attempts compose up -----------------------
+touch "$STATE/fail-mysqldump"
+rm -f "$STATE/up.log"
+( main "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" ) 2>/dev/null
+check "backup abort exits 1" "1" "$?"
+check "backup abort attempts compose up" "yes" \
+  "$([ -s "$STATE/up.log" ] && echo yes || echo no)"
+rm -f "$STATE/fail-mysqldump"
 
 if [ "$failures" -gt 0 ]; then
   echo "test-deploy-host: $failures failure(s)" >&2

@@ -166,7 +166,9 @@ services:
         networks: !override [events, mongo, jars, egress]
         # Issue #103 container hardening (see docs/security-hardening.md).
         cap_drop: [ALL]
-        cap_add: [NET_ADMIN, SETUID, SETGID, KILL]
+        # SETPCAP/CHOWN/DAC_OVERRIDE required under cap_drop ALL
+        # (found during prod recovery).
+        cap_add: [NET_ADMIN, SETUID, SETGID, KILL, SETPCAP, CHOWN, DAC_OVERRIDE]
         # security_opt merges with the base compose list, so the
         # custom seccomp profile + no-new-privileges from
         # docker-compose.yml carry into prod; do not repeat them
@@ -238,7 +240,8 @@ services:
         networks: !override [mongo]
         # Issue #103 container hardening (see docs/security-hardening.md).
         security_opt: ["no-new-privileges:true"]
-        mem_limit: 512m
+        # Raised from 512m during prod recovery.
+        mem_limit: 2g
         pids_limit: 512
         restart: unless-stopped
         logging: *default-logging
