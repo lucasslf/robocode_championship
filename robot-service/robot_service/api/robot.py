@@ -60,9 +60,13 @@ def create_robot():
             _robot_owner(), request.form, request.files['file'])
     except RobotError:
         raise
-    except Exception as e:
-        logger.error(e)
-        raise RobotError(str(e), status=400)
+    except ValueError:
+        logger.exception('invalid robot upload')
+        raise RobotError(
+            'invalid robot jar or request data', status=400)
+    except Exception:
+        logger.exception('robot upload failed')
+        raise RobotError('internal server error', status=500)
     return json_response(robot), 201
 
 
@@ -108,9 +112,13 @@ def create_version(robot_id):
             activate=activate)
     except RobotError:
         raise
-    except Exception as e:
-        logger.error(e)
-        raise RobotError(str(e), status=400)
+    except ValueError:
+        logger.exception('invalid robot upload')
+        raise RobotError(
+            'invalid robot jar or request data', status=400)
+    except Exception:
+        logger.exception('robot upload failed')
+        raise RobotError('internal server error', status=500)
     return json_response(version), 201
 
 

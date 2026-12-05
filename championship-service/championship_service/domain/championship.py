@@ -5,6 +5,7 @@ from typing import Optional
 from uuid import UUID
 
 from championship_service.data.events import ChampionshipEvent
+from championship_service.infra.errors import ConflictError
 from championship_service.infra.kafka import ChampionshipKafkaProducer, ChampionshipKafkaConsumer
 
 
@@ -54,7 +55,7 @@ class Championship:
 
     def start(self):
         if self.current_state.status != 'ready':
-            raise Exception('Invalid action')
+            raise ConflictError('Invalid action')
         self.add_event(
             ChampionshipEvent.championship_started(
                 self.current_state.id,
@@ -68,7 +69,7 @@ class Championship:
 
     def finish(self):
         if self.current_state.status != 'started':
-            raise Exception('Invalid action')
+            raise ConflictError('Invalid action')
         self.add_event(
             ChampionshipEvent.championship_finished(self.current_state.id)
         )

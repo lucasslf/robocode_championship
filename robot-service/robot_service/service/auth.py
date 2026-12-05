@@ -13,6 +13,8 @@ module only adds the account endpoints and the require_auth /
 require_admin decorators for later use.
 """
 
+from robot_service.infra.errors import ApiError
+
 import hashlib
 import logging
 import os
@@ -50,12 +52,8 @@ MIN_SECRET_LENGTH = 32
 _DUMMY_HASH = generate_password_hash('not-a-real-password')
 
 
-class AuthError(Exception):
-    def __init__(self, message, status=400, retry_after=None):
-        super().__init__(message)
-        self.message = message
-        self.status = status
-        self.retry_after = retry_after
+class AuthError(ApiError):
+    code = 'auth_error'
 
 
 def _utcnow():
