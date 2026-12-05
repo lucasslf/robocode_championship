@@ -9,14 +9,18 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermission;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Function;
 import java.util.stream.Stream;
 
 /**
@@ -36,6 +40,21 @@ import java.util.stream.Stream;
  * validated recording field for field, and the validated results
  * are what gets returned. An invalid recording fails the battle.
  *
+ * <p>Slice 5: OS hardening. When the supervisor runs as root and
+ * setpriv is available, the sandbox JVM drops to a distinct
+ * unprivileged UID (default 10001, {@code BATTLE_SANDBOX_UID},
+ * {@code off} disables) with no_new_privs and an empty capability
+ * bounding set. A separate network namespace is attempted via
+ * unshare ({@code BATTLE_SANDBOX_NETNS=auto|off|required}, default
+ * auto): candidate wrapper chains are probed once at startup and
+ * only a chain the probe verified (expected UID, different netns
+ * than the supervisor) is ever used — isolation that is not in
+ * effect is never claimed, degradation is logged loudly, and
+ * {@code required} fails the battle instead of running without a
+ * netns. prlimit adds CPU/file-size/process/fd limits when
+ * available. Still missing: seccomp, hidepid, read-only rootfs
+ * (design doc residuals).
+ *
  * <p>Containment, not trust: engine and robots still share the
  * sandbox JVM, so a tampering robot could fabricate a result
  * (design doc hard gate). What this slice removes is robot code's
@@ -46,10 +65,21 @@ final class SandboxBattleRunner {
     static final String ENGINE_JAR_ENV = "BATTLE_ENGINE_JAR";
     static final String DEADLINE_ENV = "BATTLE_DEADLINE_SECONDS";
     static final String XMX_ENV = "BATTLE_SANDBOX_XMX";
+    static final String UID_ENV = "BATTLE_SANDBOX_UID";
+    static final String NETNS_ENV = "BATTLE_SANDBOX_NETNS";
 
     static final String DEFAULT_ENGINE_JAR = "/battle-engine.jar";
     static final long DEFAULT_DEADLINE_SECONDS = 180;
     static final String DEFAULT_XMX = "512m";
+    /** Matches the sandbox user created in battle-service/Dockerfile. */
+    static final int DEFAULT_SANDBOX_UID = 10001;
+
+    // prlimit caps (slice 5), on top of heap + wall-clock deadline.
+    // NPROC counts tasks of the sandbox UID across concurrent
+    // battles, and a JVM has many threads (GC/compiler/robots), so
+    // it is generous; it still stops a fork bomb. NOFILE likewise.
+    static final long LIMIT_NPROC = 1024;
+    static final long LIMIT_NOFILE = 512;
 
     static final long MAX_STDOUT_BYTES = 16L * 1024 * 1024;
     static final long MAX_STDERR_BYTES = 16L * 1024 * 1024;
@@ -58,17 +88,70 @@ final class SandboxBattleRunner {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
+    enum NetnsMode { AUTO, OFF, REQUIRED }
+
+    /**
+     * How the sandbox gets its network namespace, if at all. The
+     * two drop strategies exist because platforms differ: dropping
+     * to the sandbox UID first and then creating a user+net
+     * namespace (inside UID 0 maps to the sandbox UID outside)
+     * needs unprivileged user namespaces, which Docker's default
+     * seccomp/AppArmor and some hosts block; creating the netns
+     * as root first needs CAP_SYS_ADMIN, which Docker's default
+     * capability set excludes. The startup probe tries both and
+     * only a verified chain is used.
+     */
+    enum NetnsStrategy {
+        NONE,
+        DROP_THEN_USERNS,
+        NETNS_THEN_DROP,
+        USERNS_NO_DROP,
+        NETNS_NO_DROP
+    }
+
+    /**
+     * The isolation actually in effect, as verified by the startup
+     * probe — never merely the isolation that was requested.
+     * {@code sandboxUid} is null when the sandbox runs as the
+     * supervisor's own UID.
+     */
+    record IsolationPlan(Integer sandboxUid, NetnsStrategy netnsStrategy,
+                         boolean usePrlimit, Path setpriv, Path unshare,
+                         Path prlimit, String summary) {
+        boolean netns() {
+            return netnsStrategy != NetnsStrategy.NONE;
+        }
+    }
+
+    /** Result of probing one candidate wrapper chain. */
+    record ProbeResult(boolean ok, Integer uid, String netns) {
+        static ProbeResult failed() {
+            return new ProbeResult(false, null, null);
+        }
+    }
+
     private final Path engineJar;
     private final Duration deadline;
     private final String xmx;
     private final RecordingStore recordingStore;
+    private final Integer sandboxUid;
+    private final NetnsMode netnsMode;
 
     SandboxBattleRunner(Path engineJar, Duration deadline, String xmx,
                         RecordingStore recordingStore) {
+        this(engineJar, deadline, xmx, recordingStore,
+                DEFAULT_SANDBOX_UID, NetnsMode.AUTO);
+    }
+
+    SandboxBattleRunner(Path engineJar, Duration deadline, String xmx,
+                        RecordingStore recordingStore,
+                        Integer sandboxUid, NetnsMode netnsMode) {
         this.engineJar = engineJar;
         this.deadline = deadline;
         this.xmx = xmx;
         this.recordingStore = recordingStore;
+        this.sandboxUid = sandboxUid;
+        this.netnsMode = netnsMode;
     }
 
     static Path engineJarFromEnv(Map<String, String> env) {
@@ -108,6 +191,59 @@ final class SandboxBattleRunner {
     }
 
     /**
+     * Sandbox UID from the environment: unset means the default
+     * unprivileged UID, {@code off} disables the drop (sandbox
+     * runs as the supervisor's UID — loud warning at startup),
+     * a positive number selects that UID (and GID). Invalid values
+     * fall back to the default rather than silently disabling
+     * isolation.
+     */
+    static Integer sandboxUidFromEnv(Map<String, String> env) {
+        String value = env.get(UID_ENV);
+        if (value == null || value.isBlank()) {
+            return DEFAULT_SANDBOX_UID;
+        }
+        String trimmed = value.trim();
+        if (trimmed.equalsIgnoreCase("off")
+                || trimmed.equalsIgnoreCase("none")
+                || trimmed.equalsIgnoreCase("disabled")) {
+            return null;
+        }
+        try {
+            int uid = Integer.parseInt(trimmed);
+            if (uid > 0) {
+                return uid;
+            }
+        } catch (NumberFormatException ignored) {
+            // fall through to the warning + default
+        }
+        System.err.println("WARNING: ignoring invalid " + UID_ENV
+                + "=" + value + ", using " + DEFAULT_SANDBOX_UID);
+        return DEFAULT_SANDBOX_UID;
+    }
+
+    static NetnsMode netnsModeFromEnv(Map<String, String> env) {
+        String value = env.get(NETNS_ENV);
+        if (value == null || value.isBlank()) {
+            return NetnsMode.AUTO;
+        }
+        switch (value.trim().toLowerCase()) {
+            case "auto":
+                return NetnsMode.AUTO;
+            case "off":
+            case "none":
+            case "disabled":
+                return NetnsMode.OFF;
+            case "required":
+                return NetnsMode.REQUIRED;
+            default:
+                System.err.println("WARNING: ignoring invalid " + NETNS_ENV
+                        + "=" + value + ", using auto");
+                return NetnsMode.AUTO;
+        }
+    }
+
+    /**
      * The sandbox environment: built from scratch, never inherited.
      * No credentials, no platform URLs, no JAVA_TOOL_OPTIONS (the
      * supervisor's heap settings must not leak into the sandbox).
@@ -142,6 +278,304 @@ final class SandboxBattleRunner {
             command.add(recordingFile.toAbsolutePath().toString());
         }
         return command;
+    }
+
+    /**
+     * Wraps the sandbox command in the isolation chain the startup
+     * probe verified: UID drop via setpriv (no_new_privs, empty
+     * capability bounding set), network namespace via unshare,
+     * and prlimit resource caps, in the order the strategy names.
+     */
+    static List<String> wrapCommand(List<String> command, IsolationPlan plan,
+                                    Duration deadline) {
+        List<String> wrapped = new ArrayList<>();
+        Integer uid = plan.sandboxUid();
+        switch (plan.netnsStrategy()) {
+            case DROP_THEN_USERNS -> {
+                wrapped.addAll(setprivDrop(plan.setpriv(), uid));
+                wrapped.addAll(List.of(plan.unshare().toString(),
+                        "--user", "--map-root-user", "--net"));
+            }
+            case NETNS_THEN_DROP -> {
+                wrapped.addAll(List.of(plan.unshare().toString(), "--net"));
+                wrapped.addAll(setprivDrop(plan.setpriv(), uid));
+            }
+            case USERNS_NO_DROP -> wrapped.addAll(List.of(
+                    plan.unshare().toString(),
+                    "--user", "--map-root-user", "--net"));
+            case NETNS_NO_DROP -> wrapped.addAll(List.of(
+                    plan.unshare().toString(), "--net"));
+            case NONE -> {
+                if (uid != null) {
+                    wrapped.addAll(setprivDrop(plan.setpriv(), uid));
+                }
+            }
+        }
+        if (plan.usePrlimit()) {
+            // CPU seconds across all JVM threads: the container CPU
+            // cap (1.5) bounds the rate, so 2x the wall deadline
+            // plus slack never fires on a legit battle but stops a
+            // CPU burn that somehow evades the deadline kill.
+            long cpuSeconds = deadline.toSeconds() * 2 + 30;
+            wrapped.addAll(List.of(plan.prlimit().toString(),
+                    "--cpu=" + cpuSeconds,
+                    "--fsize=" + MAX_RECORDING_BYTES,
+                    "--nproc=" + LIMIT_NPROC,
+                    "--nofile=" + LIMIT_NOFILE,
+                    "--core=0"));
+        }
+        wrapped.addAll(command);
+        return wrapped;
+    }
+
+    private static List<String> setprivDrop(Path setpriv, int uid) {
+        return List.of(setpriv.toString(),
+                "--reuid=" + uid,
+                "--regid=" + uid,
+                "--clear-groups",
+                "--no-new-privs",
+                "--inh-caps=-all",
+                "--ambient-caps=-all",
+                "--bounding-set=-all");
+    }
+
+    // Isolation is resolved (probed) once per process and logged
+    // once; every battle reuses the verified plan.
+    private static IsolationPlan cachedPlan;
+    private static String cachedPlanKey;
+
+    static synchronized IsolationPlan isolationPlan(Integer sandboxUid,
+                                                    NetnsMode netnsMode,
+                                                    Duration deadline) {
+        String key = sandboxUid + "/" + netnsMode + "/" + deadline.toSeconds();
+        if (cachedPlan == null || !key.equals(cachedPlanKey)) {
+            cachedPlan = resolveIsolation(sandboxUid, netnsMode, deadline,
+                    supervisorUid(),
+                    findExecutable("setpriv"), findExecutable("unshare"),
+                    findExecutable("prlimit"), supervisorNetns(),
+                    SandboxBattleRunner::probeCommand);
+            cachedPlanKey = key;
+            System.err.println("SANDBOX ISOLATION: " + cachedPlan.summary());
+        }
+        return cachedPlan;
+    }
+
+    /**
+     * Picks the strongest isolation chain the probe verifies on
+     * this platform. Degradation is recorded in the plan summary
+     * (logged loudly at startup); a chain that was not verified
+     * is never selected.
+     */
+    static IsolationPlan resolveIsolation(Integer requestedUid,
+                                          NetnsMode netnsMode,
+                                          Duration deadline,
+                                          int supervisorUid,
+                                          Path setpriv, Path unshare,
+                                          Path prlimit,
+                                          String supervisorNetns,
+                                          Function<List<String>, ProbeResult> probe) {
+        List<String> notes = new ArrayList<>();
+        boolean canDrop = requestedUid != null
+                && supervisorUid == 0 && setpriv != null;
+        if (requestedUid == null) {
+            notes.add("uid drop DISABLED by " + UID_ENV
+                    + " (sandbox runs as supervisor uid " + supervisorUid + ")");
+        } else if (supervisorUid != 0) {
+            notes.add("uid drop unavailable: supervisor is not root (uid "
+                    + supervisorUid + "), sandbox runs as supervisor uid");
+        } else if (setpriv == null) {
+            notes.add("uid drop unavailable: setpriv not found, "
+                    + "sandbox runs as ROOT");
+        }
+
+        List<NetnsStrategy> candidates = new ArrayList<>();
+        if (netnsMode != NetnsMode.OFF && unshare != null) {
+            if (canDrop) {
+                candidates.add(NetnsStrategy.DROP_THEN_USERNS);
+                candidates.add(NetnsStrategy.NETNS_THEN_DROP);
+            } else if (supervisorUid == 0) {
+                // No UID drop: a user namespace would map sandbox
+                // root to real root, so only a plain netns (needs
+                // CAP_SYS_ADMIN) is attempted.
+                candidates.add(NetnsStrategy.NETNS_NO_DROP);
+            } else {
+                candidates.add(NetnsStrategy.USERNS_NO_DROP);
+            }
+        } else if (netnsMode != NetnsMode.OFF) {
+            notes.add("netns unavailable: unshare not found");
+        }
+        candidates.add(NetnsStrategy.NONE);
+
+        for (NetnsStrategy strategy : candidates) {
+            Integer uid = canDrop ? requestedUid : null;
+            // Try with prlimit first; if the chain fails and
+            // prlimit was in it, retry without before giving up
+            // on the strategy (limits must not cost the netns).
+            for (boolean withPrlimit : prlimit != null
+                    ? List.of(true, false) : List.of(false)) {
+                IsolationPlan plan = new IsolationPlan(uid, strategy,
+                        withPrlimit, setpriv, unshare, prlimit, "");
+                ProbeResult result = probe.apply(wrapCommand(
+                        probeShellCommand(), plan, deadline));
+                if (!result.ok()) {
+                    continue;
+                }
+                if (strategy != NetnsStrategy.NONE
+                        && (result.netns() == null
+                                || result.netns().equals(supervisorNetns))) {
+                    continue; // ran, but not actually isolated
+                }
+                Integer expectedUid = switch (strategy) {
+                    // Inside the user namespace the sandbox is UID 0,
+                    // mapped to the sandbox/supervisor UID outside.
+                    case DROP_THEN_USERNS, USERNS_NO_DROP -> 0;
+                    case NETNS_THEN_DROP, NONE -> uid != null
+                            ? uid : supervisorUid;
+                    case NETNS_NO_DROP -> supervisorUid;
+                };
+                if (!expectedUid.equals(result.uid())) {
+                    continue;
+                }
+                if (strategy == NetnsStrategy.NONE
+                        && netnsMode != NetnsMode.OFF) {
+                    notes.add("netns UNAVAILABLE on this platform"
+                            + (netnsMode == NetnsMode.REQUIRED
+                                    ? " (required: battles will fail)"
+                                    : " (auto: battles run with network)"));
+                }
+                if (!withPrlimit && prlimit != null) {
+                    notes.add("prlimit chain failed probe; running "
+                            + "without prlimit caps");
+                }
+                String summary = describe(plan, supervisorUid, deadline, notes);
+                return new IsolationPlan(uid, strategy, withPrlimit,
+                        setpriv, unshare, prlimit, summary);
+            }
+            if (strategy != NetnsStrategy.NONE) {
+                notes.add("netns strategy " + strategy + " probe failed");
+            }
+        }
+        // Even the bare command failed to probe (no /bin/sh?): run
+        // unwrapped rather than no battles at all, loudly.
+        notes.add("isolation probe could not run at all; "
+                + "sandbox runs UNWRAPPED as supervisor uid " + supervisorUid);
+        IsolationPlan plan = new IsolationPlan(null, NetnsStrategy.NONE,
+                false, setpriv, unshare, prlimit, "");
+        return new IsolationPlan(null, NetnsStrategy.NONE, false,
+                setpriv, unshare, prlimit,
+                describe(plan, supervisorUid, deadline, notes));
+    }
+
+    private static String describe(IsolationPlan plan, int supervisorUid,
+                                   Duration deadline, List<String> notes) {
+        StringBuilder summary = new StringBuilder();
+        if (plan.sandboxUid() != null) {
+            summary.append("uid=").append(plan.sandboxUid())
+                    .append(" (dropped from root via setpriv, "
+                            + "no_new_privs, caps cleared)");
+        } else {
+            summary.append("uid=").append(supervisorUid)
+                    .append(" (NOT dropped)");
+        }
+        summary.append(plan.netns()
+                ? " netns=on (" + plan.netnsStrategy() + ")"
+                : " netns=off");
+        if (plan.usePrlimit()) {
+            summary.append(" prlimit=cpu")
+                    .append(deadline.toSeconds() * 2 + 30)
+                    .append("s,fsize").append(MAX_RECORDING_BYTES / (1024 * 1024))
+                    .append("MiB,nproc").append(LIMIT_NPROC)
+                    .append(",nofile").append(LIMIT_NOFILE).append(",core0");
+        } else {
+            summary.append(" prlimit=off");
+        }
+        for (String note : notes) {
+            summary.append("; WARNING: ").append(note);
+        }
+        return summary.toString();
+    }
+
+    private static List<String> probeShellCommand() {
+        return List.of("/bin/sh", "-c",
+                "echo uid=$(id -u); echo netns=$(readlink /proc/self/ns/net)");
+    }
+
+    /** Runs a probe chain and parses its uid/netns report. */
+    private static ProbeResult probeCommand(List<String> command) {
+        try {
+            ProcessBuilder builder = new ProcessBuilder(command);
+            builder.environment().clear();
+            builder.environment().putAll(scrubbedEnvironment(Path.of("/tmp")));
+            builder.redirectErrorStream(true);
+            Process process = builder.start();
+            process.getOutputStream().close();
+            String output = new String(process.getInputStream().readAllBytes(),
+                    StandardCharsets.UTF_8);
+            if (!process.waitFor(10, TimeUnit.SECONDS)) {
+                process.destroyForcibly();
+                return ProbeResult.failed();
+            }
+            if (process.exitValue() != 0) {
+                return ProbeResult.failed();
+            }
+            Integer uid = null;
+            String netns = null;
+            for (String line : output.split("\\R")) {
+                if (line.startsWith("uid=")) {
+                    uid = Integer.valueOf(line.substring(4).trim());
+                } else if (line.startsWith("netns=")) {
+                    netns = line.substring(6).trim();
+                }
+            }
+            return uid == null ? ProbeResult.failed()
+                    : new ProbeResult(true, uid, netns);
+        } catch (Exception e) {
+            return ProbeResult.failed();
+        }
+    }
+
+    private static int supervisorUid() {
+        try {
+            for (String line : Files.readAllLines(Path.of("/proc/self/status"))) {
+                if (line.startsWith("Uid:")) {
+                    // real, effective, saved, fs
+                    return Integer.parseInt(line.split("\\s+")[2]);
+                }
+            }
+        } catch (Exception ignored) {
+            // fall through to user.name
+        }
+        return "root".equals(System.getProperty("user.name")) ? 0 : -1;
+    }
+
+    private static String supervisorNetns() {
+        try {
+            return Files.readSymbolicLink(Path.of("/proc/self/ns/net"))
+                    .toString();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static Path findExecutable(String name) {
+        List<Path> dirs = new ArrayList<>(List.of(
+                Path.of("/usr/bin"), Path.of("/bin"),
+                Path.of("/usr/local/bin")));
+        String path = System.getenv("PATH");
+        if (path != null) {
+            for (String dir : path.split(":")) {
+                if (!dir.isBlank()) {
+                    dirs.add(Path.of(dir));
+                }
+            }
+        }
+        for (Path dir : dirs) {
+            Path candidate = dir.resolve(name);
+            if (Files.isExecutable(candidate)) {
+                return candidate;
+            }
+        }
+        return null;
     }
 
     /**
@@ -199,16 +633,29 @@ final class SandboxBattleRunner {
      */
     List<BattleResult> run(UUID battleId, Path robotJar1, Path robotJar2,
                            BattleConfig config) throws IOException {
+        IsolationPlan plan = isolationPlan(sandboxUid, netnsMode, deadline);
+        if (netnsMode == NetnsMode.REQUIRED && !plan.netns()) {
+            throw new IOException("BATTLE_SANDBOX_NETNS=required but no "
+                    + "network namespace is available on this platform ("
+                    + plan.summary() + "); refusing to run battle "
+                    + "with network access");
+        }
         Path tempDir = Files.createTempDirectory("battle-sandbox-" + battleId + "-");
         try {
+            prepareTempDir(tempDir, plan);
+            ensureJarReadable(robotJar1);
+            ensureJarReadable(robotJar2);
             Path stdoutFile = tempDir.resolve("stdout.log");
             Path stderrFile = tempDir.resolve("stderr.log");
             // Always recorded: slice 2 validation needs the
             // recording even when no store is wired in.
             Path recordingFile = tempDir.resolve("recording.jsonl");
             Path javaBinary = Path.of(System.getProperty("java.home"), "bin", "java");
-            List<String> command = buildCommand(javaBinary, xmx, engineJar,
-                    tempDir, battleId, robotJar1, robotJar2, config, recordingFile);
+            List<String> command = wrapCommand(
+                    buildCommand(javaBinary, xmx, engineJar,
+                            tempDir, battleId, robotJar1, robotJar2, config,
+                            recordingFile),
+                    plan, deadline);
             ProcessOutcome outcome = execute(command, tempDir,
                     scrubbedEnvironment(tempDir), deadline,
                     stdoutFile, stderrFile, recordingFile);
@@ -244,6 +691,54 @@ final class SandboxBattleRunner {
             throw new IOException("interrupted while waiting for sandbox", e);
         } finally {
             deleteRecursively(tempDir);
+        }
+    }
+
+    /**
+     * The per-battle temp dir is the sandbox's HOME/TMPDIR and
+     * holds the recording it writes. When the sandbox drops to
+     * its own UID the dir is chowned to that UID and kept 0700:
+     * writable by the sandbox, by nobody else except the root
+     * supervisor that reads the recording back and deletes it.
+     * Without a drop it stays supervisor-owned 0700 (the default
+     * createTempDirectory mode).
+     */
+    private static void prepareTempDir(Path tempDir, IsolationPlan plan)
+            throws IOException {
+        if (plan.sandboxUid() == null) {
+            return;
+        }
+        Files.setAttribute(tempDir, "unix:uid", plan.sandboxUid());
+        try {
+            Files.setAttribute(tempDir, "unix:gid", plan.sandboxUid());
+        } catch (Exception e) {
+            // Group ownership is cosmetic next to the 0700 mode.
+            System.err.println("WARNING: could not chgrp sandbox temp dir "
+                    + tempDir + ": " + e);
+        }
+        Files.setPosixFilePermissions(tempDir, EnumSet.of(
+                PosixFilePermission.OWNER_READ,
+                PosixFilePermission.OWNER_WRITE,
+                PosixFilePermission.OWNER_EXECUTE));
+    }
+
+    /**
+     * Robot jars are downloaded by the supervisor (root) but read
+     * by the sandbox UID: make them world-readable, never
+     * sandbox-writable. Best-effort: a jar already readable needs
+     * nothing, and an unreadable one fails the battle loudly in
+     * the sandbox either way.
+     */
+    private static void ensureJarReadable(Path jar) {
+        try {
+            Set<PosixFilePermission> permissions =
+                    Files.getPosixFilePermissions(jar);
+            if (permissions.add(PosixFilePermission.OTHERS_READ)) {
+                Files.setPosixFilePermissions(jar, permissions);
+            }
+        } catch (Exception e) {
+            System.err.println("WARNING: could not make robot jar "
+                    + jar + " readable: " + e);
         }
     }
 

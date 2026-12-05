@@ -18,6 +18,9 @@ import static org.junit.jupiter.api.Assertions.*;
  * Battle-runner slice 1: result-line parsing, environment
  * scrubbing, deadline/heap env parsing, and the process
  * deadline kill — all without Docker or a real engine jar.
+ * Slice 5 adds sandbox UID/netns env parsing, isolation-chain
+ * command construction, and probe-based plan resolution with a
+ * fake probe.
  */
 class SandboxBattleRunnerTest {
 
@@ -124,6 +127,168 @@ class SandboxBattleRunnerTest {
         // Robot jars are absolutized: the sandbox cwd is the temp dir.
         assertTrue(command.stream().anyMatch(arg -> arg.endsWith("robots/a.jar")
                 && Path.of(arg).isAbsolute()), command.toString());
+    }
+
+    @Test
+    void sandboxUidAndNetnsEnvParsing() {
+        assertEquals(10001, SandboxBattleRunner.sandboxUidFromEnv(Map.of()));
+        assertEquals(12345, SandboxBattleRunner.sandboxUidFromEnv(
+                Map.of("BATTLE_SANDBOX_UID", "12345")));
+        assertNull(SandboxBattleRunner.sandboxUidFromEnv(
+                Map.of("BATTLE_SANDBOX_UID", "off")));
+        // Invalid values (incl. 0) fall back to the default UID,
+        // never silently to no isolation.
+        assertEquals(10001, SandboxBattleRunner.sandboxUidFromEnv(
+                Map.of("BATTLE_SANDBOX_UID", "0")));
+        assertEquals(10001, SandboxBattleRunner.sandboxUidFromEnv(
+                Map.of("BATTLE_SANDBOX_UID", "sandbox;rm -rf")));
+
+        assertEquals(SandboxBattleRunner.NetnsMode.AUTO,
+                SandboxBattleRunner.netnsModeFromEnv(Map.of()));
+        assertEquals(SandboxBattleRunner.NetnsMode.OFF,
+                SandboxBattleRunner.netnsModeFromEnv(
+                        Map.of("BATTLE_SANDBOX_NETNS", "off")));
+        assertEquals(SandboxBattleRunner.NetnsMode.REQUIRED,
+                SandboxBattleRunner.netnsModeFromEnv(
+                        Map.of("BATTLE_SANDBOX_NETNS", "required")));
+        assertEquals(SandboxBattleRunner.NetnsMode.AUTO,
+                SandboxBattleRunner.netnsModeFromEnv(
+                        Map.of("BATTLE_SANDBOX_NETNS", "sometimes")));
+    }
+
+    private static SandboxBattleRunner.IsolationPlan plan(
+            Integer uid, SandboxBattleRunner.NetnsStrategy strategy,
+            boolean prlimit) {
+        return new SandboxBattleRunner.IsolationPlan(uid, strategy, prlimit,
+                Path.of("/usr/bin/setpriv"), Path.of("/usr/bin/unshare"),
+                Path.of("/usr/bin/prlimit"), "");
+    }
+
+    @Test
+    void wrapCommandDropThenUserns() {
+        List<String> wrapped = SandboxBattleRunner.wrapCommand(
+                List.of("/usr/bin/java", "-jar", "/battle-engine.jar"),
+                plan(10001, SandboxBattleRunner.NetnsStrategy.DROP_THEN_USERNS,
+                        true),
+                Duration.ofSeconds(180));
+        assertEquals(List.of(
+                "/usr/bin/setpriv", "--reuid=10001", "--regid=10001",
+                "--clear-groups", "--no-new-privs", "--inh-caps=-all",
+                "--ambient-caps=-all", "--bounding-set=-all",
+                "/usr/bin/unshare", "--user", "--map-root-user", "--net",
+                "/usr/bin/prlimit", "--cpu=390",
+                "--fsize=" + SandboxBattleRunner.MAX_RECORDING_BYTES,
+                "--nproc=1024", "--nofile=512", "--core=0",
+                "/usr/bin/java", "-jar", "/battle-engine.jar"), wrapped);
+    }
+
+    @Test
+    void wrapCommandNetnsThenDropAndDropOnlyAndPlain() {
+        List<String> netnsThenDrop = SandboxBattleRunner.wrapCommand(
+                List.of("java"),
+                plan(10001, SandboxBattleRunner.NetnsStrategy.NETNS_THEN_DROP,
+                        false),
+                Duration.ofSeconds(180));
+        assertEquals("/usr/bin/unshare", netnsThenDrop.get(0));
+        assertEquals("--net", netnsThenDrop.get(1));
+        assertEquals("/usr/bin/setpriv", netnsThenDrop.get(2));
+        assertTrue(netnsThenDrop.contains("--reuid=10001"));
+        assertFalse(netnsThenDrop.contains("/usr/bin/prlimit"));
+
+        List<String> dropOnly = SandboxBattleRunner.wrapCommand(
+                List.of("java"),
+                plan(10001, SandboxBattleRunner.NetnsStrategy.NONE, false),
+                Duration.ofSeconds(180));
+        assertEquals("/usr/bin/setpriv", dropOnly.get(0));
+        assertFalse(dropOnly.contains("/usr/bin/unshare"));
+
+        // No drop, no netns, no prlimit: command untouched.
+        assertEquals(List.of("java"), SandboxBattleRunner.wrapCommand(
+                List.of("java"),
+                plan(null, SandboxBattleRunner.NetnsStrategy.NONE, false),
+                Duration.ofSeconds(180)));
+    }
+
+    @Test
+    void resolvePicksFirstVerifiedNetnsStrategy() {
+        // DROP_THEN_USERNS probe fails (e.g. Docker blocks
+        // unprivileged user namespaces), NETNS_THEN_DROP verifies.
+        var resolved = SandboxBattleRunner.resolveIsolation(
+                10001, SandboxBattleRunner.NetnsMode.AUTO,
+                Duration.ofSeconds(180), 0,
+                Path.of("/usr/bin/setpriv"), Path.of("/usr/bin/unshare"),
+                Path.of("/usr/bin/prlimit"), "net:[1]",
+                command -> command.contains("--map-root-user")
+                        ? SandboxBattleRunner.ProbeResult.failed()
+                        : new SandboxBattleRunner.ProbeResult(
+                                true, 10001, "net:[2]"));
+        assertEquals(SandboxBattleRunner.NetnsStrategy.NETNS_THEN_DROP,
+                resolved.netnsStrategy());
+        assertEquals(10001, resolved.sandboxUid());
+        assertTrue(resolved.netns());
+        assertTrue(resolved.summary().contains("uid=10001"),
+                resolved.summary());
+        assertTrue(resolved.summary().contains("netns=on"),
+                resolved.summary());
+    }
+
+    @Test
+    void resolveNeverClaimsUnverifiedNetns() {
+        // Probe "succeeds" but reports the supervisor's own netns:
+        // not isolated, must not be claimed. Falls back to
+        // drop-only with a loud warning in the summary.
+        var resolved = SandboxBattleRunner.resolveIsolation(
+                10001, SandboxBattleRunner.NetnsMode.AUTO,
+                Duration.ofSeconds(180), 0,
+                Path.of("/usr/bin/setpriv"), Path.of("/usr/bin/unshare"),
+                null, "net:[1]",
+                command -> new SandboxBattleRunner.ProbeResult(
+                        true, command.contains("--map-root-user") ? 0 : 10001,
+                        "net:[1]"));
+        assertEquals(SandboxBattleRunner.NetnsStrategy.NONE,
+                resolved.netnsStrategy());
+        assertFalse(resolved.netns());
+        assertEquals(10001, resolved.sandboxUid());
+        assertTrue(resolved.summary().contains("netns=off"),
+                resolved.summary());
+        assertTrue(resolved.summary().contains("WARNING"),
+                resolved.summary());
+    }
+
+    @Test
+    void resolveNonRootSupervisorCannotDropUid() {
+        var resolved = SandboxBattleRunner.resolveIsolation(
+                10001, SandboxBattleRunner.NetnsMode.AUTO,
+                Duration.ofSeconds(180), 1000,
+                Path.of("/usr/bin/setpriv"), Path.of("/usr/bin/unshare"),
+                null, "net:[1]",
+                command -> new SandboxBattleRunner.ProbeResult(
+                        true, command.contains("--map-root-user") ? 0 : 1000,
+                        "net:[2]"));
+        assertNull(resolved.sandboxUid());
+        assertEquals(SandboxBattleRunner.NetnsStrategy.USERNS_NO_DROP,
+                resolved.netnsStrategy());
+        assertTrue(resolved.summary().contains("NOT dropped"),
+                resolved.summary());
+        assertTrue(resolved.summary().contains("not root"),
+                resolved.summary());
+    }
+
+    @Test
+    void resolveRequiredNetnsFailureIsVisibleInPlan() {
+        var resolved = SandboxBattleRunner.resolveIsolation(
+                10001, SandboxBattleRunner.NetnsMode.REQUIRED,
+                Duration.ofSeconds(180), 0,
+                Path.of("/usr/bin/setpriv"), Path.of("/usr/bin/unshare"),
+                null, "net:[1]",
+                command -> command.contains("/usr/bin/unshare")
+                        ? SandboxBattleRunner.ProbeResult.failed()
+                        : new SandboxBattleRunner.ProbeResult(
+                                true, 10001, "net:[1]"));
+        // run() turns this plan + REQUIRED into a failed battle.
+        assertFalse(resolved.netns());
+        assertTrue(resolved.summary().contains("required"),
+                resolved.summary());
     }
 
     @Test

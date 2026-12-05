@@ -178,6 +178,11 @@ services:
             dockerfile: battle-service/Dockerfile
         environment:
             - BATTLE_ROLE=runner
+            # Slice 5 sandbox OS hardening: drop to uid 10001,
+            # network namespace if the platform allows it (auto:
+            # probed at startup, logged, never silently claimed).
+            - BATTLE_SANDBOX_UID=${BATTLE_SANDBOX_UID:-10001}
+            - BATTLE_SANDBOX_NETNS=${BATTLE_SANDBOX_NETNS:-auto}
         depends_on:
             kafka:
                 condition: service_started
