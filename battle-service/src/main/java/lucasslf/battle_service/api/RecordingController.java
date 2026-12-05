@@ -93,14 +93,14 @@ public class RecordingController {
         }
     }
 
-    @Autowired
-    public RecordingController() {
-        this(envInt("RECORDING_CACHE_MAX_ENTRIES", 32),
-                envLong("RECORDING_CACHE_MAX_BYTES",
-                        64L * 1024 * 1024));
+    RecordingController(int cacheMaxEntries, long cacheMaxBytes) {
+        this(null, cacheMaxEntries, cacheMaxBytes);
     }
 
-    RecordingController(int cacheMaxEntries, long cacheMaxBytes) {
+    private RecordingController(RecordingStore recordingStore,
+                                int cacheMaxEntries,
+                                long cacheMaxBytes) {
+        this.recordingStore = recordingStore;
         this.cacheMaxEntries = cacheMaxEntries;
         this.cacheMaxBytes = cacheMaxBytes;
     }
@@ -177,7 +177,10 @@ public class RecordingController {
     private final RecordingStore recordingStore;
 
     public RecordingController(RecordingStore recordingStore) {
-        this.recordingStore = recordingStore;
+        this(recordingStore,
+                envInt("RECORDING_CACHE_MAX_ENTRIES", 32),
+                envLong("RECORDING_CACHE_MAX_BYTES",
+                        64L * 1024 * 1024));
     }
 
     @GetMapping(value = "/battles/{battleId}/recording",

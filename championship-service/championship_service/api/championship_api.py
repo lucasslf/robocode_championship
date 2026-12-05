@@ -15,7 +15,7 @@ from championship_service.infra.auth import (
     require_auth)
 from championship_service.infra.db import db
 from championship_service.infra.errors import (
-    ConflictError, ForbiddenError, ValidationError)
+    ApiError, ConflictError, ForbiddenError, ValidationError)
 from championship_service.infra.kafka import championship_message_sender
 from championship_service.infra.rate_limit import (
     RateLimitExceeded, check_rate_limit)
@@ -166,20 +166,6 @@ def _check_start_budgets(owner_id, total_battles):
                 f'({used} of {global_budget} battle-rounds used '
                 'today across all users); try again tomorrow',
                 status=429, code='compute_budget_exceeded')
-
-
-def _repo():
-    return ChampionshipEventRepository(
-        championship_event_one_time_consumer_factory(),
-        championship_message_sender,
-    )
-
-
-def _bad_request(e):
-    # Unexpected failure: traceback server-side, generic 500 out.
-    logger.exception('request failed')
-    raise ApiError('internal server error', status=500,
-                   code='internal_error') from e
 
 
 def _visible(championship, claims=None):
