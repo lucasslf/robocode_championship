@@ -20,7 +20,7 @@
         "dev": "next dev",
         "start": "next start",
         "typecheck": "tsc --noEmit",
-        "test": "node --test \"test/*.test.mjs\""
+        "test": "node --test src/lib/*.test.ts \"test/*.test.mjs\""
     },
     "version": "0.1.0"
 }

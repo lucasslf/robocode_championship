@@ -1,15 +1,15 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 
+import { EmptyState } from "@/components/PageState";
 import { ResponsiveTable } from "@/components/ResponsiveTable";
+import { ApiError, getPublicLadderRobotDetails } from "@/lib/api";
 
-import {
-  ApiError,
-  getPublicLadderRobotDetails,
-} from "@/lib/api";
+export const metadata: Metadata = { title: "Robot standings detail" };
 
 function percent(value: number | null) {
-  return value === null ? "—" : value.toFixed(2);
+  return value === null ? "—" : value.toFixed(1);
 }
 
 function dateTime(value: string | null) {
@@ -48,6 +48,12 @@ export default async function PublicLadderRobotPage({
           {robot.rank} · owner {robot.owner_username ?? "—"}
           {robot.provisional ? ` · provisional (faced ${robot.pairings} of ${robot.pairings_possible} opponents; rank uses coverage-adjusted APS)` : ""}
         </p>
+        <p className="tip">
+          APS and PWIN compare this robot with each opponent (50 is even).
+          Survival and bullet damage share show where its score comes from.
+          Values are rounded to one decimal; small differences are noise
+          until pairing coverage is high.
+        </p>
         <ResponsiveTable compact label="Robot summary">
           <table>
           <tbody>
@@ -58,7 +64,7 @@ export default async function PublicLadderRobotPage({
               <td>
                 {percent(robot.aps)}
                 {summary.aps_ci !== null
-                  ? ` ±${summary.aps_ci.toFixed(2)}`
+                  ? ` ±${summary.aps_ci.toFixed(1)}`
                   : ""}
               </td>
             </tr>
@@ -105,11 +111,41 @@ export default async function PublicLadderRobotPage({
           </tbody>
           </table>
         </ResponsiveTable>
-        <p className="muted">
-          APS is the average percentage score across opponents; rank uses
-          coverage-adjusted APS, shrunk toward 50 at low pairing coverage.
-          PWIN is the percentage of opponents this robot outscores on APS.
-        </p>
+        <details className="standings-definitions">
+          <summary>What these metrics mean</summary>
+          <dl>
+            <dt>APS</dt>
+            <dd>
+              Average percentage score across opponents; rank uses
+              coverage-adjusted APS, shrunk toward 50 at low pairing
+              coverage.
+            </dd>
+            <dt>PWIN</dt>
+            <dd>Percentage of opponents this robot outscores on APS.</dd>
+            <dt>Survival</dt>
+            <dd>
+              Share of survival score earned across counted battles. Higher
+              means the robot stays alive longer.
+            </dd>
+            <dt>Bullet damage share</dt>
+            <dd>
+              Share of bullet-damage score earned across counted battles.
+              Higher means more of its score comes from shooting.
+            </dd>
+            <dt>Pairings</dt>
+            <dd>
+              Distinct opponents faced out of the division size. Rank is
+              coverage-adjusted until most opponents are faced.
+            </dd>
+            <dt>Battles</dt>
+            <dd>Individual counted battles fought in this ladder.</dd>
+            <dt>Total score</dt>
+            <dd>
+              Raw accumulated battle score. APS, not total score, drives
+              rank because totals grow with battle count.
+            </dd>
+          </dl>
+        </details>
         <p>
           <Link href={`/robots/${robot.robot_id}`}>Robot profile</Link>
         </p>
@@ -118,8 +154,21 @@ export default async function PublicLadderRobotPage({
       <section className="card" aria-labelledby="opponents-heading">
         <h2 id="opponents-heading">Opponents</h2>
         {opponents.length === 0 ? (
-          <p className="muted">No counted battles yet.</p>
+          <EmptyState
+            title="No counted battles yet."
+            actionHref="/"
+            actionLabel="Back to standings"
+          >
+            Opponent metrics appear after this robot finishes scheduled
+            ladder battles.
+          </EmptyState>
         ) : (
+          <>
+          <p className="muted">
+            APS here is this robot&apos;s average percentage score against
+            that opponent (50 is even); bullet dmg is its bullet-damage
+            score share against that opponent.
+          </p>
           <ResponsiveTable label="Opponents">
             <table>
             <thead>
@@ -174,6 +223,7 @@ export default async function PublicLadderRobotPage({
             </tbody>
             </table>
           </ResponsiveTable>
+          </>
         )}
       </section>
     </div>

@@ -1,8 +1,11 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 
 import { LoginForm } from "@/components/AuthForms";
 import { getCurrentUser } from "@/lib/session";
+
+export const metadata: Metadata = { title: "Log in" };
 
 export default async function LoginPage({
   searchParams,
@@ -20,6 +23,8 @@ export default async function LoginPage({
       <LoginForm initialError={error} />
       <p>
         No account? <Link href="/register">Register with an invite code</Link>
+        {" · "}
+        <Link href="/reset-password">Reset password</Link>
       </p>
     </section>
   );

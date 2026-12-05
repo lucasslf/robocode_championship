@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 
@@ -14,6 +15,8 @@ import {
 import { getCurrentUser } from "@/lib/session";
 
 import { activateVersionAction, deleteRobotAction } from "../../actions";
+
+export const metadata: Metadata = { title: "Robot profile" };
 
 export default async function RobotPage({
   params,

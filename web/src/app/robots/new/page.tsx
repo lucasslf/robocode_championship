@@ -1,5 +1,9 @@
+import type { Metadata } from "next";
+
 import { NewRobotForm } from "@/components/RobotForms";
 import { requireUser } from "@/lib/session";
+
+export const metadata: Metadata = { title: "New robot" };
 
 export default async function NewRobotPage({
   searchParams,

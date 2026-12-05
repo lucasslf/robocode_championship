@@ -82,15 +82,17 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
   if (options.token) {
     requestHeaders.set("Authorization", `Bearer ${options.token}`);
   }
-  // Forward the browser's address (set by Caddy in production) so
-  // backend rate limits bucket by client, not by this web server.
-  // robot-service only trusts it when TRUST_PROXY_HEADERS=true.
+  // Forward the browser's address so backend rate limits bucket by
+  // client, not by this web server. Caddy appends the real client
+  // as the LAST X-Forwarded-For hop; forwarding only that hop means
+  // a spoofed client-supplied prefix cannot pick a fresh bucket
+  // (#94). robot-service only trusts it when TRUST_PROXY_HEADERS=true.
   try {
     const incoming = await headers();
-    const forwardedFor =
-      incoming.get("x-forwarded-for") ?? incoming.get("x-real-ip");
-    if (forwardedFor) {
-      requestHeaders.set("X-Forwarded-For", forwardedFor);
+    const forwardedFor = incoming.get("x-forwarded-for");
+    const lastHop = forwardedFor?.split(",").at(-1)?.trim();
+    if (lastHop) {
+      requestHeaders.set("X-Forwarded-For", lastHop);
     }
   } catch {
     // Outside a request scope (build/prerender): nothing to forward.
@@ -166,6 +168,35 @@ export function register(username: string, password: string, inviteCode: string)
     method: "POST",
     json: { username, password, invite_code: inviteCode },
   });
+}
+
+export function changePassword(
+  token: string,
+  currentPassword: string,
+  newPassword: string,
+) {
+  return request<AuthResponse>("/auth/password", {
+    method: "POST",
+    token,
+    json: {
+      current_password: currentPassword,
+      new_password: newPassword,
+    },
+  });
+}
+
+export function resetPassword(token: string, newPassword: string) {
+  return request<{ reset: boolean }>("/auth/password-reset", {
+    method: "POST",
+    json: { token, new_password: newPassword },
+  });
+}
+
+export function createPasswordReset(token: string, userId: string) {
+  return request<{ reset_token: string; expires_at: string }>(
+    `/admin/users/${encodeURIComponent(userId)}/password-reset`,
+    { method: "POST", token },
+  );
 }
 
 export async function currentUser(token: string): Promise<User> {
