@@ -484,6 +484,20 @@ rollback() {
 main() {
   SHA="${1:?usage: deploy-host.sh <target-sha>}"
   cd "$DEPLOY_ROOT" || exit 1
+  # Host-side deploy lock (issue #159): if the workflow job is
+  # killed while this script keeps running under SSM, the freed
+  # concurrency slot must not let a second deploy checkout/compose
+  # concurrently with the orphan. Non-blocking: a concurrent deploy
+  # fails loudly instead of queueing behind an unknown state.
+  if command -v flock >/dev/null 2>&1; then
+    exec 9>"$DEPLOY_ROOT/.deploy.lock"
+    if ! flock -n 9; then
+      echo "deploy: another deploy holds $DEPLOY_ROOT/.deploy.lock; aborting" >&2
+      exit 1
+    fi
+  else
+    echo "deploy: WARNING flock not found; deploy lock not held" >&2
+  fi
   PREV_SHA=$("${GIT[@]}" rev-parse HEAD 2>/dev/null || echo "")
   echo "deploy: $PREV_SHA -> $SHA"
 

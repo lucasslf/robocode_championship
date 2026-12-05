@@ -17,6 +17,12 @@ on:
     branches: [master]
   workflow_dispatch:
 
+# Superseded PR pushes (Dependabot rebases especially, issue #158)
+# cancel instead of burning a full suite; master runs never cancel.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   python-tests:
     name: Python tests
@@ -31,10 +37,21 @@ jobs:
           python-version: "3.13"
 
       - name: Install service dependencies and test tools
+        # Per-service venvs (issue #158): installing both services
+        # into one environment masked per-service version conflicts
+        # (they pinned different pytest/gunicorn versions). Test
+        # tools are pinned in requirements-dev.txt (issue #159),
+        # never installed unpinned and never in the prod image.
         run: |
-          pip install -r robot-service/requirements.txt
-          pip install -r championship-service/requirements.txt
-          pip install pytest-cov ruff
+          python -m venv .venv-robot
+          .venv-robot/bin/pip install -q -r robot-service/requirements.txt -r robot-service/requirements-dev.txt
+          python -m venv .venv-championship
+          .venv-championship/bin/pip install -q -r championship-service/requirements.txt -r championship-service/requirements-dev.txt
+
+      - name: Audit Python dependencies (issue #159)
+        run: |
+          .venv-robot/bin/pip-audit -r robot-service/requirements.txt -r robot-service/requirements-dev.txt
+          .venv-championship/bin/pip-audit -r championship-service/requirements.txt -r championship-service/requirements-dev.txt
 
       - name: Check battle-runner seccomp profile
         # Guards the custom profile's denied/required syscall sets;
@@ -46,7 +63,7 @@ jobs:
         # import order and style; the pyflakes subset (unused imports,
         # undefined names, ...) is clean and is the gate. Widen the rule
         # set only after a dedicated formatting pass.
-        run: ruff check --select F robot-service championship-service cli
+        run: .venv-robot/bin/ruff check --select F robot-service championship-service cli
 
       - name: Test deploy backup/restore drill (issue #151)
         # Stubbed-docker drill: backup all state, mutate it, roll
@@ -54,22 +71,26 @@ jobs:
         # no-migration rollback preserves live data).
         run: bash scripts/test-deploy-host.sh
 
+      # Coverage gates near actual (issue #158): 86.3% / 86.6% on
+      # master at the time of raising, so 84 leaves ~2 points of
+      # headroom instead of the old 60, which let a quarter of the
+      # tested surface be deleted while staying green.
       - name: Test robot-service
         working-directory: robot-service
         run: |
-          python -m pytest test -q \
+          ../.venv-robot/bin/python -m pytest test -q \
             --cov=robot_service --cov-report=term-missing \
-            --cov-report=xml:coverage-robot.xml --cov-fail-under=60
+            --cov-report=xml:coverage-robot.xml --cov-fail-under=84
 
       - name: Test championship-service
         working-directory: championship-service
         run: |
-          python -m pytest test -q \
+          ../.venv-championship/bin/python -m pytest test -q \
             --cov=championship_service --cov-report=term-missing \
-            --cov-report=xml:coverage-championship.xml --cov-fail-under=60
+            --cov-report=xml:coverage-championship.xml --cov-fail-under=84
 
       - name: Test agent CLI
-        run: python -m pytest cli/test -q
+        run: .venv-robot/bin/python -m pytest cli/test -q
 
       - name: Upload coverage reports
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -101,9 +122,11 @@ jobs:
         with:
           python-version: "3.13"
       - run: |
-          pip install -r robot-service/requirements.txt
-          pip install -r championship-service/requirements.txt
-          python - <<'PYEOF'
+          python -m venv .venv-robot
+          .venv-robot/bin/pip install -q -r robot-service/requirements.txt -r robot-service/requirements-dev.txt
+          python -m venv .venv-championship
+          .venv-championship/bin/pip install -q -r championship-service/requirements.txt -r championship-service/requirements-dev.txt
+          .venv-robot/bin/python - <<'PYEOF'
           import pymysql
           conn = pymysql.connect(host='127.0.0.1', user='root')
           with conn.cursor() as cur:
@@ -111,9 +134,9 @@ jobs:
               cur.execute('CREATE DATABASE migration_test_championship')
           PYEOF
       - working-directory: robot-service
-        run: python -m pytest test/unit/infra/test_migrations.py -q
+        run: ../.venv-robot/bin/python -m pytest test/unit/infra/test_migrations.py -q
       - working-directory: championship-service
-        run: python -m pytest test/unit/infra/test_migrations.py -q
+        run: ../.venv-championship/bin/python -m pytest test/unit/infra/test_migrations.py -q
 
   web-build:
     name: Web build
@@ -132,6 +155,10 @@ jobs:
       - name: Install web dependencies
         working-directory: web
         run: npm ci
+
+      - name: Audit web dependencies (issue #159)
+        working-directory: web
+        run: npm audit --audit-level=high
 
       - name: Test web
         working-directory: web
@@ -189,6 +216,17 @@ jobs:
         # egress proxy). CI is the verification for this suite.
         run: mvn -B -f battle-service/pom.xml test
 
+      - name: Upload JaCoCo coverage report
+        # Issue #158: publish the report so actual Java coverage is
+        # visible and the pom gate can be raised to actual-minus-2
+        # from evidence instead of guessed.
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: battle-service-jacoco-report
+          path: battle-service/target/site/jacoco/
+          if-no-files-found: ignore
+
       - name: Upload test reports on failure
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -223,7 +261,7 @@ jobs:
         # needs the .properties file in the jar, exactly like Robocode.
         run: |
           mkdir -p smoke-test/build
-          javac -cp battle-engine/build/classes -d smoke-test/build smoke-test/SmokeBotA.java smoke-test/SmokeBotB.java smoke-test/SmokeBotC.java smoke-test/MaliciousBot.java
+          javac -cp battle-engine/build/classes -d smoke-test/build smoke-test/SmokeBotA.java smoke-test/SmokeBotB.java smoke-test/SmokeBotC.java smoke-test/MaliciousBot.java smoke-test/HostileBot.java
           # The engine only recognises a robot jar that contains its
           # .properties file alongside the class; a jar with the class
           # alone is rejected as having no robot.classname.
@@ -231,11 +269,15 @@ jobs:
           cp smoke-test/SmokeBotB.properties smoke-test/build/smoke/
           cp smoke-test/SmokeBotC.properties smoke-test/build/smoke/
           cp smoke-test/MaliciousBot.properties smoke-test/build/smoke/
+          cp smoke-test/HostileBot.properties smoke-test/build/smoke/
           (cd smoke-test/build && jar cf ../smoke.SmokeBotA_1.0.jar smoke/SmokeBotA.class smoke/SmokeBotA.properties)
           (cd smoke-test/build && jar cf ../smoke.SmokeBotB_1.0.jar smoke/SmokeBotB.class smoke/SmokeBotB.properties)
           (cd smoke-test/build && jar cf ../smoke.SmokeBotC_1.0.jar smoke/SmokeBotC.class smoke/SmokeBotC.properties)
           # Hostile jar: smoke asserts the upload scanner rejects it.
           (cd smoke-test/build && jar cf ../smoke.MaliciousBot_1.0.jar smoke/MaliciousBot.class smoke/MaliciousBot.properties)
+          # Waivable-hostile jar (issue #159): legacy-imported in
+          # extended smoke and asserted contained by the sandbox.
+          (cd smoke-test/build && jar cf ../smoke.HostileBot_1.0.jar smoke/HostileBot.class smoke/HostileBot.properties)
           ls -l smoke-test/*.jar
 
       - name: Create .env for compose
@@ -252,6 +294,11 @@ jobs:
           printf 'AUTH_VERIFY_PUBLIC_KEY=bxmXDDJcQIvfNgVIneD-ep3CtUvA1f0b_bNRia2GLtQ\n' >> .env
           printf 'EVENT_SIGNING_KEYS=championship-service=smoke-championship-secret-000000,battle-service=smoke-battle-secret-0000000000,robot-service=smoke-robot-secret-00000000000\n' >> .env
           printf 'PUBLIC_LADDER_ACCESS_ROUNDS=35\n' >> .env
+          # Issue #158: background scheduler OFF in CI. Its 60s tick
+          # raced the extended smoke's manual schedule call (tick
+          # pre-scheduled the pairing, manual call returned 0).
+          # The manual endpoint still exercises scheduling.
+          printf 'PUBLIC_LADDER_SCHEDULER_INTERVAL_SECONDS=0\n' >> .env
           printf 'ADMIN_USERNAME=smoke-admin\n' >> .env
           printf 'ADMIN_PASSWORD=smoke-admin-password\n' >> .env
 
@@ -263,6 +310,7 @@ jobs:
           DOMAIN: robocode.example.com
           AUTH_VERIFY_PUBLIC_KEY: smoke-verify-public-key
           EVENT_SIGNING_KEYS: championship-service=smoke-championship-secret-000000,battle-service=smoke-battle-secret-0000000000,robot-service=smoke-robot-secret-00000000000
+          RECORDING_S3_BUCKET: smoke-recordings-bucket
           MYSQL_DATABASE: robot-service
           MYSQL_USER: robot-service
           MYSQL_PASSWORD: <redacted>
@@ -290,6 +338,21 @@ jobs:
           assert env['battle-runner']['BATTLE_ROLE'] == 'runner', env['battle-runner']
           assert env['battle-service']['RECORDING_STORE'] == 's3', env['battle-service']
           assert env['battle-runner']['RECORDING_STORE'] == 's3', env['battle-runner']
+          # Prod-only paths (issue #159): secure session cookie
+          # behind Caddy, S3 bucket actually wired through to both
+          # battle roles, Caddy digest-pinned with the domain, and
+          # the runner's required-isolation controls not relaxed
+          # by the prod override.
+          assert env['web']['SESSION_COOKIE_SECURE'] == 'true', env['web']
+          for role in ('battle-service', 'battle-runner'):
+              assert env[role]['RECORDING_S3_BUCKET'] == \
+                  'smoke-recordings-bucket', env[role]
+              assert env[role]['RECORDING_S3_REGION'], env[role]
+          assert '@sha256:' in services['caddy']['image'], services['caddy']
+          assert env['caddy']['DOMAIN'] == 'robocode.example.com', env['caddy']
+          assert env['battle-runner']['BATTLE_SANDBOX_ISOLATION'] == 'required'
+          assert env['battle-runner']['BATTLE_SANDBOX_FIREWALL'] == 'required'
+          assert env['battle-runner']['BATTLE_ALLOW_IN_PROCESS_BATTLES'] == 'false'
           print('prod compose ok:', published)
           PYEOF
 
