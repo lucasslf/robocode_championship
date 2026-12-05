@@ -62,16 +62,29 @@ def championship_event_one_time_consumer_factory():
     return ChampionshipKafkaConsumer()
 
 
-def init_championship_event_listening(app):
-    from championship_service.domain.results import record_event
-    from championship_service.messaging.championship_event_handler import ChampionshipKafkaListener
-    logger.info('Initializing message listening')
-    championship_event_consumer = ChampionshipKafkaListener(KafkaConsumer(
+# The running listener, for the /health route's liveness report.
+active_listener = None
+
+
+def _make_championship_consumer():
+    return KafkaConsumer(
         'robot-championship.championships',
         value_deserializer=lambda m: loads(m.decode('utf-8')),
         bootstrap_servers='robot-championship-kafka:9092',
         group_id='championship-service'
-    ), championship_message_sender, app, recorder=record_event)
+    )
+
+
+def init_championship_event_listening(app):
+    global active_listener
+    from championship_service.domain.results import record_event
+    from championship_service.messaging.championship_event_handler import ChampionshipKafkaListener
+    logger.info('Initializing message listening')
+    championship_event_consumer = ChampionshipKafkaListener(
+        _make_championship_consumer(),
+        championship_message_sender, app, recorder=record_event,
+        consumer_factory=_make_championship_consumer)
+    active_listener = championship_event_consumer
     championship_event_consumer.start()
     # Public-ladder scheduler loop (slice 6); no-op unless
     # PUBLIC_LADDER_SCHEDULER_INTERVAL_SECONDS is set.

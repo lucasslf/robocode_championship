@@ -1,5 +1,8 @@
 package lucasslf.battle_service.core;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import lucasslf.battle_service.event.BattleFinishedEvent;
 import org.junit.jupiter.api.Test;
 
 import java.util.UUID;
@@ -36,5 +39,41 @@ class BattleResultMappingTest {
         assertEquals(0, result.getRamBonus());
         assertEquals(25, result.getFirsts());
         assertEquals(25, result.getSeconds());
+    }
+
+    /**
+     * Adversarial review 2026-12-04: a robot name with a quote or
+     * backslash used to produce invalid JSON (hand-rolled
+     * concatenation) and the result vanished downstream. Jackson
+     * must escape it, and scores must be numbers, not strings.
+     */
+    @Test
+    void quoteInRobotNameSerializesAsValidJson() throws Exception {
+        UUID battleId = UUID.randomUUID();
+        String nastyName = "evil\"Bot\\Name";
+        BattleResult result1 = new BattleResult(
+                battleId.toString(), nastyName, 100, 50, 10, 40, 0, 0, 1, 0);
+        BattleResult result2 = new BattleResult(
+                battleId.toString(), "test.B", 0, 0, 0, 0, 0, 0, 0, 1);
+        BattleFinishedEvent event = new BattleFinishedEvent(
+                UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(),
+                result1, result2);
+
+        JsonNode node = new ObjectMapper().readTree(event.toJson());
+
+        assertEquals("BattleFinished", node.path("event").asText());
+        assertEquals(battleId.toString(), node.path("battle_id").asText());
+        JsonNode r1 = node.path("battle_result_robot_1");
+        assertEquals(nastyName, r1.path("robot_name").asText());
+        assertTrue(r1.path("score").isNumber());
+        assertEquals(100, r1.path("score").asInt());
+        assertFalse(r1.path("forfeit").asBoolean());
+        // Engine stdout line escapes the same way.
+        String engineLine = new lucasslf.battle_engine.BattleResult(
+                battleId, nastyName, 100, 50, 10, 40, 0, 0, 1, 0).toString();
+        JsonNode engineNode = new ObjectMapper().readTree(engineLine)
+                .path("BattleResult");
+        assertEquals(nastyName, engineNode.path("robotName").asText());
+        assertTrue(engineNode.path("score").isNumber());
     }
 }
