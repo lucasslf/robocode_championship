@@ -51,10 +51,15 @@ _ROBOT_BASE_CLASSES = frozenset({
     'robocode/BorderSentry',
 })
 
-# Legacy data-file classes waived only for admin legacy imports:
+# Legacy data-file classes waived only for admin legacy imports
+# (reviewed #105; each waiver justified, none removed because
+# curated bots in the live ladder use them and the sandbox +
+# allowlist classloader + UID firewall contain the file access):
 # curated RoboRumble bots read/write their Robocode data directory
 # with these. Public uploads stay strict. Network, thread and
-# reflection references are never waived.
+# reflection references are never waived. Formatter is waived
+# only as a class reference (data-file formatting); its file
+# constructors remain reachable only inside the sandbox.
 _LEGACY_IMPORT_WAIVED_CLASSES = frozenset({
     'java/io/File',
     'java/io/FileInputStream',
