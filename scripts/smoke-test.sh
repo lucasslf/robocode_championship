@@ -47,6 +47,19 @@ TOKEN=$($CURL -X POST -H 'Content-Type: application/json' \
   "$ROBOT_URL/auth/login" | json_field "['token']")
 AUTH=(-H "Authorization: Bearer $TOKEN")
 
+echo "== malicious robot upload must be rejected =="
+# MaliciousBot attempts file read + network + thread spawn; the
+# scanner must reject it at upload (400) and create no robot.
+MAL_CODE=$(curl -s --max-time 10 -o /tmp/malicious-upload.json -w '%{http_code}' \
+  "${AUTH[@]}" -F "name=MaliciousBot" -F "ai_built=false" \
+  -F "file=@smoke-test/smoke.MaliciousBot_1.0.jar" "$ROBOT_URL/robots/")
+echo "malicious upload HTTP $MAL_CODE: $(cat /tmp/malicious-upload.json)"
+[ "$MAL_CODE" = "400" ] || { echo "malicious robot was not rejected"; exit 1; }
+if $CURL "$ROBOT_URL/robots/" | grep -q MaliciousBot; then
+  echo "malicious robot row was created despite rejection"; exit 1
+fi
+echo "malicious robot rejected, no row created"
+
 echo "== uploading smoke robots =="
 ROBOT_A_ID=$($CURL "${AUTH[@]}" -F "name=SmokeBotA" -F "ai_built=false" -F "file=@smoke-test/smoke.SmokeBotA_1.0.jar" "$ROBOT_URL/robots/" | json_field "['id']")
 ROBOT_B_ID=$($CURL "${AUTH[@]}" -F "name=SmokeBotB" -F "ai_built=false" -F "file=@smoke-test/smoke.SmokeBotB_1.0.jar" "$ROBOT_URL/robots/" | json_field "['id']")

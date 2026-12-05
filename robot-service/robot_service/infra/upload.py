@@ -45,3 +45,24 @@ def robot_file_url(file_name):
     # `new URL(...)`, which needs a scheme and host, and it rewrites
     # "localhost" to "robot-service" for in-network fetching.
     return f'http://localhost:8080/_uploads/robots/{file_name}'
+
+
+def stored_robot_file_size(file_name):
+    """Size of a stored jar, 0 when the file is gone."""
+    try:
+        return os.path.getsize(os.path.join(_upload_dest(), file_name))
+    except OSError:
+        return 0
+
+
+def uploaded_file_size(file):
+    """Size of an uploaded file without consuming it."""
+    stream = getattr(file, 'stream', file)
+    try:
+        position = stream.tell()
+        stream.seek(0, os.SEEK_END)
+        size = stream.tell()
+        stream.seek(position)
+        return size
+    except (OSError, ValueError, AttributeError):
+        return 0
