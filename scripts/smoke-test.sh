@@ -108,8 +108,17 @@ for _ in $(seq 1 300); do
       sleep 2
     done
     [ "$FINISHED" = "finished" ] || { echo "battle result not persisted"; exit 1; }
-    APS=$($CURL "${AUTH[@]}" "$CHAMP_URL/championship/$CHAMP_ID/standings" | json_field "[0]['aps']")
-    echo "standings leader APS: $APS"
+    # APS asserted, not just printed (issue #158): two robots, APS
+    # is average percent score, so the leader is in [50, 100] and
+    # the pair sums to ~100.
+    $CURL "${AUTH[@]}" "$CHAMP_URL/championship/$CHAMP_ID/standings" | python3 -c "
+import sys, json
+rows = json.load(sys.stdin)
+assert len(rows) == 2, rows
+aps = sorted((r['aps'] for r in rows), reverse=True)
+assert 50 <= aps[0] <= 100, aps
+assert abs(sum(aps) - 100) < 1, aps
+print('standings APS asserted:', aps)" || { echo "APS assertion failed"; exit 1; }
     # Slice 5 + #85 + custom seccomp profile: the runner logs the
     # sandbox isolation actually in effect at startup. In Docker
     # with required isolation, the per-battle UID lease pool,
@@ -161,6 +170,24 @@ for _ in $(seq 1 300); do
     RECORDINGS=$(docker compose exec -T battle-service sh -c 'ls /recordings/recordings/*.jsonl.gz 2>/dev/null' || true)
     echo "$RECORDINGS"
     [ -n "$RECORDINGS" ] || { echo "no gzipped recording on shared volume"; exit 1; }
+    # Fetch and parse this battle's recording (issue #158), not just
+    # "a .jsonl.gz exists": every line is JSON, and the battle
+    # lifecycle events are present in order.
+    BATTLE_ID=$($CURL "${AUTH[@]}" "$CHAMP_URL/championship/$CHAMP_ID/results" | json_field "['battles'][0]['battle_id']")
+    docker compose exec -T battle-service cat "/recordings/recordings/$BATTLE_ID.jsonl.gz" > /tmp/smoke-recording.jsonl.gz
+    python3 - <<'PYEOF2'
+import gzip, json
+types = []
+with gzip.open('/tmp/smoke-recording.jsonl.gz', 'rt') as fh:
+    for line in fh:
+        if line.strip():
+            types.append(json.loads(line)['type'])
+assert types[0] == 'battle_started', types[:3]
+assert 'round_started' in types and 'turn' in types, types[:10]
+assert 'battle_ended' in types, types[-3:]
+print(f'recording parsed: {len(types)} events, '
+      f'{types.count("turn")} turns')
+PYEOF2
     echo "SMOKE TEST PASSED"
     exit 0
   fi

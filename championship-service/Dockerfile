@@ -2,10 +2,13 @@
 FROM python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
 
 # Add gcc for python libraries and add media-types to support extra mime-types in python
+# Issue #159: no unpinned pip self-upgrade (the digest-pinned base
+# image's pip is the reproducible one) and no apt recommends/lists
+# left in the layer. apt package versions still float with the base
+# image digest, which Dependabot tracks.
 RUN apt-get update \
- && apt-get install gcc -y \
- && apt-get install media-types -y \
- && apt-get clean
+ && apt-get install -y --no-install-recommends gcc media-types \
+ && rm -rf /var/lib/apt/lists/*
 
 RUN mkdir /var/files \
  && groupadd --gid 10001 app \
@@ -21,8 +24,7 @@ ENV LANG C.UTF-8
 
 # install app dependencies
 COPY requirements.txt requirements.txt
-RUN python -m pip install --upgrade pip \
- && pip install -r requirements.txt
+RUN pip install --no-cache-dir -r requirements.txt
 
 # add app
 COPY . ./
