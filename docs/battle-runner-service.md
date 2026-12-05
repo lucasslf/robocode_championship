@@ -122,13 +122,27 @@ integrity needs defense in depth:
 
 Until (3), results are *contained, not trustworthy* (see hard gate
 above). Mitigations that raise the bar without closing it:
-- **Allowlist classloading**, not denylist scanning: a custom
-  classloader loads only the robot's own packages + the `robocode.*`
-  API surface; blocks `java.lang.invoke`, threads, IO, management,
-  scripting, deserialization gadgets at load time. The upload scanner
-  is a constant-pool denylist with known bypasses (invokedynamic
-  bootstraps, `VarHandle`, `ServiceLoader`, `SocketChannel` via
-  `java.nio.channels`, plain `Thread`) — layer one only.
+- **Allowlist classloading**, not denylist scanning (implemented,
+  issue #86): `AllowlistClassLoader` resolves only the robot jar's
+  own classes (jar-only, no engine-classpath fallback), the
+  `robocode.*` API except the peer interfaces, and an enumerated
+  JDK surface (collections, math, geometry, painting, in-memory
+  streams, the waived legacy data-file classes) with dangerous
+  classes inside allowed packages named and denied. Threads,
+  network, reflection, scripting, management, `ServiceLoader`,
+  XMLDecoder and JDK/engine internals fail to load even by
+  runtime-assembled name; resources are jar-only; the robot
+  thread's TCCL is pinned to the robot loader. Lambda/string-concat
+  bootstrap classes and serialization accessors must load (the JVM
+  resolves them through the robot loader) — the scanner's member
+  rules keep them uncallable from robot code. Measured on the
+  56-jar legacy corpus: 53 jars reference only allowlisted classes;
+  the exceptions are ScalarR (not a robot), Toad (`Thread`, already
+  scanner-rejected) and Garm (`javax.imageio.ImageIO`). Scanner
+  pass rates unchanged: public 23/56, legacy-waiver 54/56. The
+  upload scanner remains a constant-pool denylist — layer one
+  only; the loader controls which classes load, not which methods
+  are called on an allowed class.
 - Strip/ignore jar manifest `Class-Path:` (never load unscanned
   code); reject duplicate jar entries at upload (scanner/loader
   parser differential); `robot.classname` must be in the robot's
