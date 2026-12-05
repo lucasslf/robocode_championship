@@ -5,6 +5,9 @@ import java.awt.Graphics2D;
 import java.awt.image.BufferedImage;
 import java.io.File;
 import java.io.IOException;
+import java.io.OutputStream;
+import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
 import java.io.Serializable;
 import java.lang.management.ManagementFactory;
 import java.lang.management.ThreadMXBean;
@@ -217,6 +220,101 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
     private final List<MessageEvent> messageEvents = new ArrayList<>();
     private File dataDirectory;
 
+    // Recording schema v2 capture bounds (docs/recording-schema.md).
+    static final int MAX_CONSOLE_CHARS_PER_BATTLE = 32_768;
+    static final int MAX_CONSOLE_LINE_CHARS = 512;
+    static final long MAX_PAINT_OPS_PER_BATTLE = 50_000;
+    final CapturingGraphics2D.PaintBuffer paintBuffer =
+            new CapturingGraphics2D.PaintBuffer();
+    private long consoleChars;
+    private long lastPaintRoundTurn = -1;
+    private boolean paintDisabled;
+    private final PrintStream consoleOut = new PrintStream(
+            new ConsoleOutputStream(), true, StandardCharsets.UTF_8);
+
+    /** Line-buffered capture of robot.out into console events. */
+    private final class ConsoleOutputStream extends OutputStream {
+        private final StringBuilder line = new StringBuilder();
+
+        @Override
+        public synchronized void write(int b) {
+            write(new byte[] {(byte) b}, 0, 1);
+        }
+
+        @Override
+        public synchronized void write(byte[] bytes, int off, int len) {
+            String text = new String(bytes, off, len,
+                    StandardCharsets.UTF_8);
+            for (int i = 0; i < text.length(); i++) {
+                char c = text.charAt(i);
+                if (c == '\n') {
+                    emitLine();
+                } else if (c != '\r'
+                        && line.length() < MAX_CONSOLE_LINE_CHARS) {
+                    line.append(c);
+                }
+            }
+        }
+
+        @Override
+        public synchronized void flush() {
+            if (line.length() > 0) {
+                emitLine();
+            }
+        }
+
+        private void emitLine() {
+            String text = line.toString();
+            line.setLength(0);
+            synchronized (RobotHost.this) {
+                if (consoleChars >= MAX_CONSOLE_CHARS_PER_BATTLE) {
+                    return;
+                }
+                consoleChars += text.length();
+            }
+            engine.recordConsole(RobotHost.this, text);
+        }
+    }
+
+    void flushConsole() {
+        consoleOut.flush();
+    }
+
+    Map<String, String> debugPropertiesSnapshot() {
+        synchronized (engine.lock) {
+            return new HashMap<>(debugProperties);
+        }
+    }
+
+    /**
+     * Dispatch onPaint once per turn (after a batch carrying a
+     * StatusEvent) and flush captured paint ops — including any
+     * drawn via getGraphics() in handlers — as one paint event.
+     * Paint exceptions disable painting for this robot instead of
+     * killing its thread.
+     */
+    private void dispatchPaint(List<Event> events) {
+        boolean hasStatus = events.stream()
+                .anyMatch(e -> e instanceof StatusEvent);
+        long roundTurn = engine.round * 1_000_000L + engine.turn;
+        if (hasStatus && !paintDisabled && !paintBuffer.exhausted()
+                && roundTurn != lastPaintRoundTurn) {
+            lastPaintRoundTurn = roundTurn;
+            try {
+                if (robot instanceof robocode.robotinterfaces.IPaintEvents painter) {
+                    painter.onPaint(new CapturingGraphics2D(paintBuffer));
+                }
+            } catch (Throwable t) {
+                paintDisabled = true;
+                engine.recordRobotError(this, t);
+            }
+        }
+        List<String> ops = paintBuffer.drain();
+        if (!ops.isEmpty()) {
+            engine.recordPaint(this, ops);
+        }
+    }
+
     /** Last robot that damaged this one, and how (bullet/ram/wall/self). */
     String lastDamager;
     String lastDamageKind;
@@ -274,7 +372,7 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
             lastCustomTestClock = Long.MIN_VALUE;
         }
         robot.setPeer(this);
-        robot.setOut(System.out);
+        robot.setOut(consoleOut);
     }
 
 
@@ -674,6 +772,7 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
         }
         currentHandlerPriority = null;
         dispatchQueue = List.of();
+        dispatchPaint(events);
         if (deferred != null) {
             throw deferred;
         }
@@ -1361,15 +1460,10 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
 
     @Override
     public Graphics2D getGraphics() {
-        // Placeholder, pending the visualizer: the old engine always
-        // hands the bot a non-null Graphics2D, and real bots paint
-        // into it every turn (HariSeldon NPEs on a null one). Return a
-        // real Graphics2D backed by a throwaway 1x1 image, so every
-        // Graphics2D call works and nothing is displayed or recorded.
-        // Keep this API and the onPaint dispatch path in place: when
-        // the visualizer is built, back this with its surface so
-        // onPaint output becomes visible instead of discarded.
-        return new BufferedImage(1, 1, BufferedImage.TYPE_INT_ARGB).createGraphics();
+        // Schema v2: captured into the paint event for this turn
+        // (bounded; see CapturingGraphics2D). Non-null always —
+        // real bots paint into it every turn.
+        return new CapturingGraphics2D(paintBuffer);
     }
 
     @Override

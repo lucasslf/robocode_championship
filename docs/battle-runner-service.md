@@ -326,12 +326,22 @@ cheap battles and replay/storage volume.
 
 ## Failure handling
 
-- **Crash after start = forfeit, never a reroll**: if the sandbox
-  dies after the battle starts (crash, OOM, deadline kill), the
-  robot that caused it loses; partial recording is kept for
-  attribution. Retry only for supervisor/host failure *before*
-  sandbox start, proven by supervisor attestation. Otherwise a
-  losing robot crashes its way to fresh dice rolls.
+- **Crash after start = forfeit, never a reroll** (implemented
+  2026-12-04): if the sandbox dies after the battle starts
+  (crash, OOM, deadline kill, invalid output/recording), the
+  battle finishes with a forfeit result instead of being voided.
+  Attribution is best-effort from supervisor-visible evidence
+  (instantiate failure naming a robot in stderr, trailing
+  `robot_error` recording event, unloadable jar): the attributed
+  robot scores 0 and is flagged `forfeit`/`forfeit_reason`, the
+  opponent wins every round (60×rounds). Unattributable failures
+  are double forfeits (both 0, both flagged) — voiding would
+  reward a losing robot that crashes its way out, and awarding a
+  win to either side would be a coin flip. Supervisor/host
+  failure *before* sandbox start (netns unavailable in required
+  mode, temp dir, spawn failure) records no result and stays
+  retryable via pending expiry. Otherwise a losing robot crashes
+  its way to fresh dice rolls.
 - Poison battles: circuit breaker per robot version — first crash
   flags it; no repeated full-deadline retries burning worker time.
 - Per-user battle budgets count *all* sources (public, private,

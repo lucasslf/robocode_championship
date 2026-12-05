@@ -193,6 +193,57 @@ class RecordingValidatorTest {
     }
 
     @Test
+    void schemaV2CaptureEventsPass(@TempDir Path dir) throws Exception {
+        List<String> lines = new ArrayList<>(validRecording());
+        lines.set(0, lines.get(0).replace("\"battle_started\"",
+                "\"battle_started\",\"schemaVersion\":2"));
+        String id = BATTLE_ID.toString();
+        lines.add(2, "{\"type\":\"console\",\"battleId\":\"" + id
+                + "\",\"round\":1,\"turn\":0,\"robot\":\"test.A\""
+                + ",\"text\":\"hello\"}");
+        lines.add(3, "{\"type\":\"paint\",\"battleId\":\"" + id
+                + "\",\"round\":1,\"turn\":0,\"robot\":\"test.A\""
+                + ",\"ops\":[{\"op\":\"line\",\"x1\":0,\"y1\":0,"
+                + "\"x2\":10,\"y2\":10,\"color\":\"#ff0000\"}]}");
+        lines.add(lines.size() - 2,
+                "{\"type\":\"debug_properties\",\"battleId\":\"" + id
+                + "\",\"round\":1,\"turn\":31,\"robot\":\"test.A\""
+                + ",\"properties\":{\"k\":\"v\"}}");
+        assertEquals(2, validate(writeRecording(dir, lines),
+                CONFIG, stdoutResults()).size());
+    }
+
+    @Test
+    void schemaV1RejectsCaptureEvents(@TempDir Path dir) throws Exception {
+        List<String> lines = new ArrayList<>(validRecording());
+        lines.add(2, "{\"type\":\"console\",\"battleId\":\""
+                + BATTLE_ID + "\",\"round\":1,\"turn\":0,"
+                + "\"robot\":\"test.A\",\"text\":\"hello\"}");
+        assertRejected(dir, lines, "schema v1");
+    }
+
+    @Test
+    void unsupportedSchemaVersionRejected(@TempDir Path dir)
+            throws Exception {
+        List<String> lines = new ArrayList<>(validRecording());
+        lines.set(0, lines.get(0).replace("\"battle_started\"",
+                "\"battle_started\",\"schemaVersion\":3"));
+        assertRejected(dir, lines, "unsupported recording schemaVersion");
+    }
+
+    @Test
+    void oversizedConsoleRejected(@TempDir Path dir) throws Exception {
+        List<String> lines = new ArrayList<>(validRecording());
+        lines.set(0, lines.get(0).replace("\"battle_started\"",
+                "\"battle_started\",\"schemaVersion\":2"));
+        lines.add(2, "{\"type\":\"console\",\"battleId\":\""
+                + BATTLE_ID + "\",\"round\":1,\"turn\":0,"
+                + "\"robot\":\"test.A\",\"text\":\""
+                + "x".repeat(513) + "\"}");
+        assertRejected(dir, lines, "console text");
+    }
+
+    @Test
     void validSyntheticRecordingPasses(@TempDir Path dir) throws Exception {
         List<BattleResult> results = validate(
                 writeRecording(dir, validRecording()),

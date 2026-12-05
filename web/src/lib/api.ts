@@ -284,7 +284,10 @@ export type Standing = {
   owner_id?: string | null;
   robot_name: string | null;
   aps: number | null;
+  rank_score: number | null;
+  coverage: number;
   pairings: number;
+  pairings_possible: number;
   battles: number;
   total_score: number;
 };
@@ -346,7 +349,10 @@ export type PublicLadderStanding = {
   version_label: string | null;
   division: string;
   aps: number | null;
+  rank_score: number | null;
+  coverage: number;
   pairings: number;
+  pairings_possible: number;
   battles: number;
   total_score: number;
   provisional: boolean;
@@ -532,6 +538,32 @@ export type ReplayRobot = {
   energy: number;
   gunHeat: number;
   score: number;
+  colors?: Partial<Record<"body" | "gun" | "radar" | "bullet" | "scan", string>>;
+};
+
+export type PaintOp = {
+  op: "line" | "rect" | "oval" | "arc" | "polygon" | "polyline" | "text";
+  x?: number; y?: number; w?: number; h?: number;
+  x1?: number; y1?: number; x2?: number; y2?: number;
+  points?: [number, number][];
+  text?: string;
+  color?: string;
+  width?: number;
+  fill?: boolean;
+  start?: number;
+  extent?: number;
+};
+
+export type ReplayCaptureEvent = {
+  type: "console" | "paint" | "robot_error" | "debug_properties";
+  round: number;
+  turn: number;
+  robot: string;
+  text?: string;
+  error?: string;
+  stackTrace?: string;
+  ops?: PaintOp[];
+  properties?: Record<string, string>;
 };
 
 export type ReplayBullet = {
@@ -562,6 +594,8 @@ export type BattleReplay = {
   rounds: number;
   stride: number;
   frames: ReplayFrame[];
+  schemaVersion?: number;
+  events?: ReplayCaptureEvent[];
 };
 
 export function getBattleResult(

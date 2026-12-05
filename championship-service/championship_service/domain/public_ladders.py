@@ -25,6 +25,7 @@ from itertools import combinations
 from uuid import UUID, uuid5, NAMESPACE_URL
 
 from championship_service.data.events import BattleEvent
+from championship_service.domain import aps as aps_module
 from championship_service.domain.results import BattleResultRecord
 from championship_service.infra import robot_client
 from championship_service.infra.db import db
@@ -302,9 +303,8 @@ def _counted_battles(ladder, entries_by_robot, records=None):
 def ladder_standings(ladder, records=None):
     """Division standings with APS, pairings/battles, provisional flag.
 
-    APS is the mean percent score per opponent (summed scores across
-    their battles), as in championship standings. A robot is
-    provisional until it has faced every other robot in its division.
+    APS/ranking come from domain.aps: ranking uses coverage-adjusted
+    APS, provisional means under half the division faced.
     """
     all_entries = _entries(ladder, active_only=False)
     by_robot = {entry.robot_id: entry for entry in all_entries}
@@ -335,10 +335,6 @@ def ladder_standings(ladder, records=None):
         rows = []
         for entry in members:
             row = stats[entry.robot_id]
-            percents = []
-            for own, opponent in row['vs'].values():
-                total = own + opponent
-                percents.append(100.0 * own / total if total > 0 else 50.0)
             rows.append({
                 'robot_id': entry.robot_id,
                 'robot_name': entry.robot_name,
@@ -348,15 +344,11 @@ def ladder_standings(ladder, records=None):
                 'version_id': entry.version_id,
                 'version_label': entry.version_label,
                 'division': division,
-                'aps': round(sum(percents) / len(percents), 2)
-                       if percents else None,
-                'pairings': len(row['vs']),
-                'battles': row['battles'],
-                'total_score': row['total_score'],
-                'provisional': not row['vs'] or len(row['vs']) < len(members) - 1,
+                **aps_module.standing_fields(
+                    row['vs'], row['battles'], row['total_score'],
+                    possible=len(members) - 1),
             })
-        rows.sort(key=lambda r: (r['aps'] is None, -(r['aps'] or 0),
-                                 -r['total_score'], r['robot_id']))
+        rows.sort(key=aps_module.sort_key)
         for index, row in enumerate(rows, start=1):
             row['rank'] = index
         divisions[division] = rows
@@ -392,8 +384,8 @@ def _result_number(result, *keys):
 
 
 def _share(own, opponent):
-    total = own + opponent
-    return round(100.0 * own / total, 2) if total > 0 else None
+    percent = aps_module.pairing_percent(own, opponent)
+    return round(percent, 2) if percent is not None else None
 
 
 def robot_details(ladder, robot_id):
@@ -463,8 +455,10 @@ def robot_details(ladder, robot_id):
         opponent = rows.get(opponent_id, {})
         entry = by_robot.get(opponent_id)
         aps = _share(row['own_score'], row['opponent_score'])
-        if aps is not None:
-            percents.append(aps)
+        percent = aps_module.pairing_percent(
+            row['own_score'], row['opponent_score'])
+        if percent is not None:
+            percents.append(percent)
         opponent_rows.append({
             'robot_id': opponent_id,
             'robot_name': opponent.get('robot_name')
