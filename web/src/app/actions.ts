@@ -5,6 +5,8 @@ import { redirect } from "next/navigation";
 
 import {
   activateVersion,
+  changePassword,
+  createPasswordReset,
   createInvite,
   createPrivateLadder,
   createRobot,
@@ -16,6 +18,7 @@ import {
   login,
   reactivateUser,
   register,
+  resetPassword,
   revokeInvite,
   startChampionship,
   updateRobot,
@@ -327,6 +330,59 @@ export async function createInviteAction(
     // Returned to the form state only — never put in a URL, since the
     // plaintext code is shown exactly once.
     return { inviteCode: invite_code };
+  } catch (error) {
+    return { error: errorMessage(error) };
+  }
+}
+
+
+export async function changePasswordAction(
+  formData: FormData,
+): Promise<void> {
+  const { token } = await requireUser();
+  try {
+    const { token: freshToken } = await changePassword(
+      token,
+      String(formData.get("current_password") ?? ""),
+      String(formData.get("new_password") ?? ""),
+    );
+    // The old session token was revoked by the change; swap cookie.
+    await setSession(freshToken);
+  } catch (error) {
+    redirect(withError("/account", error));
+  }
+  redirect("/account?saved=1");
+}
+
+export async function resetPasswordAction(
+  formData: FormData,
+): Promise<void> {
+  try {
+    await resetPassword(
+      field(formData, "token"),
+      String(formData.get("new_password") ?? ""),
+    );
+  } catch (error) {
+    redirect(withError("/reset-password", error));
+  }
+  redirect("/login");
+}
+
+export type PasswordResetFormState = {
+  resetToken?: string;
+  error?: string;
+};
+
+export async function createPasswordResetAction(
+  userId: string,
+  _previous: PasswordResetFormState,
+  _formData: FormData,
+): Promise<PasswordResetFormState> {
+  const { token } = await requireAdmin();
+  try {
+    const { reset_token } = await createPasswordReset(token, userId);
+    // Returned to form state only, never a URL: shown exactly once.
+    return { resetToken: reset_token };
   } catch (error) {
     return { error: errorMessage(error) };
   }

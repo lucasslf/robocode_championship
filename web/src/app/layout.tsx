@@ -31,6 +31,7 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
               <>
                 <Link href="/robots" title="Upload and manage your robot jars and versions">My robots</Link>
                 <Link href="/ladders" title="Private, finite comparisons only participants can see">My ladders</Link>
+                <Link href="/account" title="Change your password">Account</Link>
                 {user.role === "admin" ? (
                   <Link href="/admin">Admin</Link>
                 ) : null}

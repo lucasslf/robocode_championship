@@ -2,7 +2,8 @@
 
 Reads are guest-readable for public championships and participant-only
 for private ladders; writes require a Bearer JWT issued by
-robot-service, validated locally with the shared AUTH_SECRET_KEY.
+robot-service, validated locally with robot-service's Ed25519 public key
+(AUTH_VERIFY_PUBLIC_KEY); this service cannot mint tokens (#94).
 API keys are not accepted here yet — their hashes live in
 robot-service's database.
 
@@ -19,24 +20,33 @@ import os
 
 from flask import g, jsonify, request
 
-from championship_service.auth_tokens import TokenError, verify_token
+from championship_service.auth_tokens import (
+    TokenError,
+    public_key_from_b64,
+    verify_token,
+)
 from championship_service.infra import robot_client
 
 
-def _secret():
-    secret = os.environ.get('AUTH_SECRET_KEY', '')
-    return secret if len(secret) >= 32 else None
+def _public_key():
+    value = os.environ.get('AUTH_VERIFY_PUBLIC_KEY', '').strip()
+    if not value:
+        return None
+    try:
+        return public_key_from_b64(value)
+    except TokenError:
+        return None
 
 
 def _verified_claims():
     """(claims, token) for a locally valid Bearer JWT, else (None, None)."""
-    secret = _secret()
+    public_key = _public_key()
     header = request.headers.get('Authorization', '')
-    if secret is None or not header.startswith('Bearer '):
+    if public_key is None or not header.startswith('Bearer '):
         return None, None
     token = header[len('Bearer '):].strip()
     try:
-        return verify_token(token, secret), token
+        return verify_token(token, public_key), token
     except TokenError:
         return None, None
 
@@ -53,7 +63,7 @@ def _current_user(claims, token):
 def require_auth(view):
     @functools.wraps(view)
     def wrapper(*args, **kwargs):
-        if _secret() is None:
+        if _public_key() is None:
             return jsonify(error='auth is not configured'), 503
         claims, token = _verified_claims()
         if claims is None:

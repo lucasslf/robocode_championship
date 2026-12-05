@@ -1,9 +1,11 @@
 import pytest
 from flask import Flask
 
+from robot_service.api import admin as admin_api
 from robot_service.api import auth as auth_api
 from robot_service.api import robot as robot_api
-from robot_service.auth_tokens import issue_token
+from robot_service.auth_tokens import (
+    derive_private_key, issue_token)
 from robot_service.domain.account import ApiKey, InviteCode, User
 from robot_service.infra.db import db
 from robot_service.service import auth as auth_service
@@ -23,6 +25,7 @@ def client(tmp_path, monkeypatch):
     app.config['UPLOADED_ROBOTS_DEST'] = str(tmp_path)
     db.init_app(app)
     app.register_blueprint(auth_api.bp)
+    app.register_blueprint(admin_api.bp)
     app.register_blueprint(robot_api.bp)
     with app.app_context():
         db.create_all()
@@ -173,7 +176,7 @@ class TestLoginAndTokens:
             '/auth/me', headers={'Authorization': 'Bearer ' + tampered})
         assert resp.status_code == 401
         expired = issue_token(
-            {'sub': body['user']['id']}, SECRET, ttl_seconds=-10)
+            {'sub': body['user']['id']}, derive_private_key(SECRET), ttl_seconds=-10)
         resp = client.get(
             '/auth/me', headers={'Authorization': 'Bearer ' + expired})
         assert resp.status_code == 401
@@ -253,3 +256,125 @@ class TestExistingEndpointsUntouched:
         resp = client.get('/robots/')
         assert resp.status_code == 200
         assert resp.get_json() == []
+
+
+class TestCredentialLifecycle:
+    """Issue #94: password change/reset, scoped+expirable keys,
+    invite default expiry."""
+
+    def test_password_change_revokes_existing_tokens(self, client):
+        body = _register_player(client)
+        old_token = body['token']
+        resp = client.post(
+            '/auth/password',
+            json={'current_password': PLAYER_PASSWORD,
+                  'new_password': 'new-player-password-1'},
+            headers={'Authorization': 'Bearer ' + old_token})
+        assert resp.status_code == 200, resp.data
+        new_token = resp.get_json()['token']
+        assert client.get(
+            '/auth/me',
+            headers={'Authorization': 'Bearer ' + old_token},
+        ).status_code == 401
+        assert client.get(
+            '/auth/me',
+            headers={'Authorization': 'Bearer ' + new_token},
+        ).status_code == 200
+        assert _login(client, 'player1', PLAYER_PASSWORD) \
+            .status_code == 401
+        assert _login(client, 'player1', 'new-player-password-1') \
+            .status_code == 200
+
+    def test_password_change_wrong_current_rejected(self, client):
+        body = _register_player(client)
+        resp = client.post(
+            '/auth/password',
+            json={'current_password': 'wrong-password-1',
+                  'new_password': 'new-player-password-1'},
+            headers={'Authorization': 'Bearer ' + body['token']})
+        assert resp.status_code == 401
+
+    def test_admin_issued_password_reset_single_use(self, client):
+        body = _register_player(client)
+        # Player cannot mint a reset token for themselves.
+        resp = client.post(
+            '/admin/users/%s/password-reset' % body['user']['id'],
+            headers={'Authorization': 'Bearer ' + body['token']})
+        assert resp.status_code == 403
+        resp = client.post(
+            '/admin/users/%s/password-reset' % body['user']['id'],
+            headers={'Authorization': 'Bearer ' + _admin_token(client)})
+        assert resp.status_code == 201, resp.data
+        reset_token = resp.get_json()['reset_token']
+        assert resp.get_json()['expires_at'] is not None
+        resp = client.post('/auth/password-reset', json={
+            'token': reset_token,
+            'new_password': 'reset-player-password-1'})
+        assert resp.status_code == 200, resp.data
+        # Old JWT revoked, old password dead, token single-use.
+        assert client.get(
+            '/auth/me',
+            headers={'Authorization': 'Bearer ' + body['token']},
+        ).status_code == 401
+        assert _login(client, 'player1', PLAYER_PASSWORD) \
+            .status_code == 401
+        assert _login(client, 'player1', 'reset-player-password-1') \
+            .status_code == 200
+        resp = client.post('/auth/password-reset', json={
+            'token': reset_token,
+            'new_password': 'another-password-123'})
+        assert resp.status_code == 403
+
+    def test_invite_expires_by_default(self, client):
+        resp = client.post(
+            '/auth/invites', json={},
+            headers={'Authorization': 'Bearer ' + _admin_token(client)})
+        assert resp.status_code == 201
+        assert resp.get_json()['expires_at'] is not None
+
+    def test_api_key_scopes_and_expiry(self, client):
+        body = _register_player(client)
+        headers = {'Authorization': 'Bearer ' + body['token']}
+        created = client.post(
+            '/auth/api-keys',
+            json={'name': 'readonly', 'scopes': ['robots:read'],
+                  'expires_in_days': 30},
+            headers=headers)
+        assert created.status_code == 201, created.data
+        key = created.get_json()
+        assert key['scopes'] == ['robots:read']
+        assert key['expires_at'] is not None
+        # Read-scope key cannot write robots.
+        resp = client.post(
+            '/robots/', data={},
+            headers={'X-Api-Key': key['api_key']},
+            content_type='multipart/form-data')
+        assert resp.status_code == 403
+        # Invalid scope / permanent key rejected.
+        assert client.post(
+            '/auth/api-keys',
+            json={'name': 'bad', 'scopes': ['admin']},
+            headers=headers).status_code == 400
+        assert client.post(
+            '/auth/api-keys',
+            json={'name': 'bad', 'expires_in_days': 0},
+            headers=headers).status_code == 400
+        # Expired key stops authenticating.
+        with client.application.app_context():
+            from datetime import datetime, timedelta, timezone
+            stored = db.session.execute(db.select(ApiKey)).scalars().one()
+            stored.expires_at = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=1)
+            db.session.commit()
+        assert client.get(
+            '/auth/me', headers={'X-Api-Key': key['api_key']},
+        ).status_code == 401
+
+    def test_api_key_defaults_scoped_and_expiring(self, client):
+        body = _register_player(client)
+        created = client.post(
+            '/auth/api-keys', json={'name': 'ci'},
+            headers={'Authorization': 'Bearer ' + body['token']})
+        assert created.status_code == 201
+        assert created.get_json()['scopes'] == [
+            'robots:read', 'robots:write']
+        assert created.get_json()['expires_at'] is not None

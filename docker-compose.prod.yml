@@ -11,7 +11,8 @@
 # secrets required from .env (compose fails fast when one is missing
 # instead of starting with a dev default).
 #
-# Required in .env: DOMAIN, AUTH_SECRET_KEY (32+ chars),
+# Required in .env: DOMAIN, AUTH_SECRET_KEY (32+ chars, robot-service
+# only) or AUTH_SIGNING_PRIVATE_KEY, AUTH_VERIFY_PUBLIC_KEY,
 # MYSQL_ROOT_PASSWORD, MYSQL_DATABASE, MYSQL_USER, MYSQL_PASSWORD.
 # Optional: ADMIN_USERNAME/ADMIN_PASSWORD (first-admin seed; remove
 # the password after seeding), rate-limit and recording-retention
@@ -56,7 +57,9 @@ services:
         restart: unless-stopped
         logging: *default-logging
         environment:
+            # Only JWT signer (#94): secret/private key stays here.
             - AUTH_SECRET_KEY=${AUTH_SECRET_KEY:?set AUTH_SECRET_KEY in .env}
+            - AUTH_SIGNING_PRIVATE_KEY=${AUTH_SIGNING_PRIVATE_KEY:-}
             - DATABASE_URL=mysql+pymysql://${MYSQL_USER:?set MYSQL_USER in .env}:${MYSQL_PASSWORD:?set MYSQL_PASSWORD in .env}@robot-service-db:3306/${MYSQL_DATABASE:?set MYSQL_DATABASE in .env}
             # Web forwards the browser IP; this service is internal
             # only, so the header cannot be spoofed by clients.
@@ -73,7 +76,8 @@ services:
         restart: unless-stopped
         logging: *default-logging
         environment:
-            - AUTH_SECRET_KEY=${AUTH_SECRET_KEY:?set AUTH_SECRET_KEY in .env}
+            # Verify-only public key (#94); never the signing secret.
+            - AUTH_VERIFY_PUBLIC_KEY=${AUTH_VERIFY_PUBLIC_KEY:?set AUTH_VERIFY_PUBLIC_KEY in .env, see scripts/auth-keys.py}
         ports: !override []
         volumes: !override
             - championship-data:/data

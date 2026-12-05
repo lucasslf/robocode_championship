@@ -14,7 +14,7 @@ export function AdminInviteForm() {
   return (
     <form action={formAction} className="stack">
       <label>
-        Expires in days (optional)
+        Expires in days (default 7)
         <input min="1" name="expires_in_days" type="number" />
       </label>
       <button className="button" disabled={pending} type="submit">

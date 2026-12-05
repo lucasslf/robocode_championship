@@ -16,7 +16,7 @@ def fake_robot_service_current_user(monkeypatch):
     individual tests monkeypatch get_current_user again to simulate
     deactivation, role changes, or outages."""
     def get_current_user(token):
-        claims = verify_token(token, os.environ['AUTH_SECRET_KEY'])
+        claims = verify_token(token, os.environ['AUTH_VERIFY_PUBLIC_KEY'])
         return {
             'id': claims.get('sub'),
             'username': claims.get('username'),

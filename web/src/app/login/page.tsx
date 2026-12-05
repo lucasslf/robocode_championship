@@ -39,6 +39,8 @@ export default async function LoginPage({
       </form>
       <p>
         No account? <Link href="/register">Register with an invite code</Link>
+        {" · "}
+        <Link href="/reset-password">Reset password</Link>
       </p>
     </section>
   );

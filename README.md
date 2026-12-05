@@ -147,19 +147,29 @@ credentials the database expects.
 
 ### Accounts and auth
 
-Accounts live in robot-service. Registration is invite-only; roles are
-`admin` and `player`. Login returns a stateless HS256 JWT
-(`Authorization: Bearer <token>`, 24h by default); programmatic access
-uses per-user API keys (`X-Api-Key: <key>`), stored hashed and shown
-once at creation. Endpoints: `POST /auth/register`, `POST /auth/login`,
-`GET /auth/me`, `POST /auth/invites` (admin), and
-`POST|GET|DELETE /auth/api-keys`.
+Accounts live in robot-service. Registration is invite-only (invites
+expire after 7 days by default); roles are `admin` and `player`.
+Login returns an Ed25519 JWT (`Authorization: Bearer <token>`, 24h by
+default) signed only by robot-service; other services verify with the
+public key and cannot mint tokens. Changing/resetting a password
+revokes all existing JWTs. Programmatic access uses scoped
+(`robots:read`/`robots:write`), expirable per-user API keys
+(hash-only storage, shown once at creation).
+Endpoints: `POST /auth/register`, `POST /auth/login`, `GET /auth/me`,
+`POST /auth/password`, `POST /auth/password-reset` (admin-issued
+one-time token via `POST /admin/users/<id>/password-reset`),
+`POST /auth/invites` (admin), and `POST|GET|DELETE /auth/api-keys`.
 
 Configuration via environment (compose passes these through from
 `.env`):
 
-- `AUTH_SECRET_KEY` — JWT signing secret, at least 32 characters.
-  Required for login/token validation; keep it out of git.
+- `AUTH_SECRET_KEY` — robot-service only, at least 32 characters.
+  The Ed25519 signing key is derived from it unless
+  `AUTH_SIGNING_PRIVATE_KEY` (base64url 32-byte seed) is set.
+  Never give either to another service.
+- `AUTH_VERIFY_PUBLIC_KEY` — Ed25519 public key (base64url) for
+  championship-service. Generate/derive both with
+  `scripts/auth-keys.py` (`--generate` or `--from-secret`).
 - `ADMIN_USERNAME` / `ADMIN_PASSWORD` — seed the first admin at
   startup if that username does not exist yet. The admin then creates
   invite codes for everyone else. Remove `ADMIN_PASSWORD` from the
@@ -260,7 +270,8 @@ docker compose -f docker-compose.yml -f docker-compose.prod.yml \
     up -d --build
 ```
 
-Required `.env` values: `DOMAIN`, `AUTH_SECRET_KEY` (32+ chars),
+Required `.env` values: `DOMAIN`, `AUTH_SECRET_KEY` (32+ chars,
+robot-service only), `AUTH_VERIFY_PUBLIC_KEY` (see `scripts/auth-keys.py`),
 `MYSQL_ROOT_PASSWORD`, `MYSQL_DATABASE`, `MYSQL_USER`,
 `MYSQL_PASSWORD` (compose fails fast if one is missing). Optional:
 `ADMIN_USERNAME`/`ADMIN_PASSWORD` to seed the first admin (remove the
