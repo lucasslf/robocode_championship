@@ -50,6 +50,12 @@ MAX_ENTRIES = 5000
 # other request (including logins) behind it. Generous versus a
 # legitimate scan, which is well under a second.
 MAX_SCAN_SECONDS = 10.0
+# Length caps (issue #156), mirrored in the engine RobotLoader:
+# an unbounded robot.version flows into displayName/scan events/
+# battle_started and can push every recording line over the
+# validator's line cap.
+MAX_CLASSNAME_CHARS = 128
+MAX_VERSION_CHARS = 64
 
 _ROBOT_BASE_CLASSES = frozenset({
     'robocode/Robot',
@@ -145,6 +151,9 @@ _DENYLIST_CLASSES = frozenset({
     # Reflection-equivalents that need no java/lang/reflect.
     'java/util/ServiceLoader',
     'java/lang/invoke/VarHandle',
+    # StackWalker hands robot code live Class objects for engine
+    # frames (issue #156; allowlist loader mirrors this).
+    'java/lang/StackWalker',
     'sun/misc/Unsafe',
     'jdk/internal/misc/Unsafe',
 })
@@ -250,6 +259,15 @@ _DENYLIST_MEMBERS = frozenset({
     ('java/lang/Class', 'getClassLoader'),
     ('java/lang/Class', 'newInstance'),
     ('java/lang/Class', 'getProtectionDomain'),
+    # Class.getResource* on a bootstrap/engine class resolves
+    # against the engine classpath, bypassing the loader's
+    # jar-only resource override (issue #156).
+    ('java/lang/Class', 'getResource'),
+    ('java/lang/Class', 'getResourceAsStream'),
+    # JVM-global defaults are a cross-robot covert channel and a
+    # determinism hazard for default-locale formatting.
+    ('java/util/Locale', 'setDefault'),
+    ('java/util/TimeZone', 'setDefault'),
     ('java/lang/ClassLoader', 'defineClass'),
     ('java/lang/Thread', 'getContextClassLoader'),
     ('java/lang/Thread', 'setContextClassLoader'),
@@ -1016,6 +1034,11 @@ def _scan_jar_bytes(data, legacy_import=False):
         # The engine trims the classname (String.trim); do the same
         # so both validate/instantiate the identical class.
         classname = _java_trim(props.get('robot.classname'))
+        if len(classname) > MAX_CLASSNAME_CHARS:
+            return [f'robot.classname over {MAX_CLASSNAME_CHARS} chars']
+        version = _java_trim(props.get('robot.version') or '')
+        if len(version) > MAX_VERSION_CHARS:
+            return [f'robot.version over {MAX_VERSION_CHARS} chars']
 
         class_names = {
             name for name in names
@@ -1196,6 +1219,12 @@ def extract_robot_metadata(file):
     classname = _java_trim(props.get('robot.classname') or '')
     if not classname:
         raise ValueError('the .properties file has no robot.classname')
+    if len(classname) > MAX_CLASSNAME_CHARS:
+        raise ValueError(
+            f'robot.classname over {MAX_CLASSNAME_CHARS} chars')
+    if len(_java_trim(props.get('robot.version') or '')) \
+            > MAX_VERSION_CHARS:
+        raise ValueError(f'robot.version over {MAX_VERSION_CHARS} chars')
     return {
         'classname': classname,
         'version_label': _java_trim(props.get('robot.version') or '') or None,

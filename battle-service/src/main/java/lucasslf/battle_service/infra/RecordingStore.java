@@ -1,10 +1,17 @@
 package lucasslf.battle_service.infra;
 
+import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.io.UncheckedIOException;
+import java.nio.channels.Channels;
+import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
@@ -46,9 +53,10 @@ public interface RecordingStore {
      * loading it into memory; the default reads the lines.
      */
     default void writeFile(UUID battleId, Path recordingFile) {
-        try (Stream<String> lines = Files.lines(
-                recordingFile, StandardCharsets.UTF_8)) {
-            write(battleId, lines.toList());
+        try (BufferedReader reader = new BufferedReader(
+                new InputStreamReader(openNoFollow(recordingFile),
+                        StandardCharsets.UTF_8))) {
+            write(battleId, reader.lines().toList());
         } catch (IOException e) {
             System.err.println("Failed to read recording file for battle "
                     + battleId + ": " + e);
@@ -75,6 +83,21 @@ public interface RecordingStore {
      * Best-effort: never blocks the battle-failure path.
      */
     default void quarantine(UUID battleId, Path recordingFile) {
+    }
+
+    /**
+     * Opens a sandbox-written recording without following
+     * symlinks (issue #156): the file lives in the
+     * sandbox-writable temp dir, and storing/quarantining must
+     * never copy a symlink target into object storage.
+     */
+    static InputStream openNoFollow(Path file) throws IOException {
+        if (file == null || !Files.isRegularFile(
+                file, LinkOption.NOFOLLOW_LINKS)) {
+            throw new IOException(file + " is not a regular file");
+        }
+        return Channels.newInputStream(FileChannel.open(file,
+                StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS));
     }
 
     static String recordingKey(UUID battleId) {

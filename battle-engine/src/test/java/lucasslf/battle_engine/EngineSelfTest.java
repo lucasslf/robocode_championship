@@ -51,6 +51,8 @@ import lucasslf.battle_engine.test.QuotaRobot;
 import lucasslf.battle_engine.test.OverkillRobot;
 import lucasslf.battle_engine.test.SabotageOutputRobot;
 import lucasslf.battle_engine.test.ConstructorFailRobot;
+import lucasslf.battle_engine.test.HeavyConstructorRobot;
+import lucasslf.battle_engine.test.ResidualsRobot;
 import lucasslf.battle_engine.test.LifecycleProbeRobot;
 import lucasslf.battle_engine.test.MatesProbeRobot;
 import lucasslf.battle_engine.test.ReturnProbeRobot;
@@ -140,6 +142,7 @@ public final class EngineSelfTest {
         testDataQuotaEnforcement();
         testBulletOverkillCap();
         testOutputSabotageRoutedAndFaultAttribution();
+        testEngineResiduals156();
         if (failures == 0) {
             System.out.println("EngineSelfTest: ALL CHECKS PASSED");
         } else {
@@ -2074,6 +2077,13 @@ public final class EngineSelfTest {
                         .equals(RobotLoader.load(jar).name()));
         Files.deleteIfExists(jar);
 
+        // Overlong robot.version rejected (issue #156).
+        jar = robotJar(
+                "lucasslf/battle_engine/test/NoOpRobot.properties",
+                declaration + "robot.version=" + "9".repeat(65) + "\n");
+        check("loader: overlong robot.version rejected", loadThrows(jar));
+        Files.deleteIfExists(jar);
+
         // Jar index (issue #148): INDEX.LIST naming a sibling jar
         // is rejected, case-insensitively, like Class-Path.
         for (String indexName : new String[] {
@@ -2097,6 +2107,55 @@ public final class EngineSelfTest {
      * surface (collections, painting, lambdas' bootstrap classes,
      * the robocode API, the robot's own jar classes) still loads.
      */
+    private static void testEngineResiduals156() throws Exception {
+        // Early budget: 100x turn 0, 10x turns 1-9, 1x after.
+        check("residuals: early multiplier turn 0 is 100x",
+                BattleEngine.earlyCpuMultiplier(0) == 100);
+        check("residuals: early multiplier turns 1-9 are 10x",
+                BattleEngine.earlyCpuMultiplier(1) == 10
+                        && BattleEngine.earlyCpuMultiplier(9) == 10);
+        check("residuals: early multiplier turn 10+ is 1x",
+                BattleEngine.earlyCpuMultiplier(10) == 1
+                        && BattleEngine.earlyCpuMultiplier(500) == 1);
+        // NaN/infinity/null/flooding peer inputs complete cleanly.
+        String recording = runSpecsToString(
+                UUID.fromString("dddddddd-dddd-dddd-dddd-ddddddddddd1"),
+                BattleConfig.builder().seed(5).rounds(1)
+                        .maxTurnsPerRound(40).build(),
+                RobotSpec.fromInstance("Residuals", new ResidualsRobot()),
+                RobotSpec.fromInstance("NoOp", new NoOpRobot()));
+        check("residuals: battle completes with battle_ended",
+                recording.contains("\"type\":\"battle_ended\""));
+        check("residuals: no robot_error from sanitised inputs",
+                !recording.contains("\"type\":\"robot_error\""));
+        check("residuals: debug properties capped and clipped",
+                recording.lines()
+                        .filter(l -> l.contains("debug_properties"))
+                        .allMatch(l -> l.length() < 6000
+                                && !l.contains("v".repeat(129))));
+        // Constructor CPU is charged: heavy constructor skips,
+        // light opponent does not.
+        String heavy = runSpecsToString(
+                UUID.fromString("dddddddd-dddd-dddd-dddd-ddddddddddd2"),
+                BattleConfig.builder().seed(5).rounds(1)
+                        .maxTurnsPerRound(40).maxTurnWallMillis(5000)
+                        .build(),
+                RobotSpec.fromClass(HeavyConstructorRobot.class),
+                RobotSpec.fromInstance("Light", new NoOpRobot()));
+        check("residuals: constructor CPU charged (skipped turns)",
+                heavy.lines()
+                        .filter(l -> l.contains("\"skipped_turn\""))
+                        .anyMatch(l -> l.contains("HeavyConstructorRobot")));
+        check("residuals: light opponent not skipped for constructor",
+                heavy.lines()
+                        .filter(l -> l.contains("\"skipped_turn\""))
+                        .noneMatch(l -> l.contains("\"Light\"")));
+        // Utils.getRandom is per-caller-loader, stable per caller.
+        check("residuals: Utils.getRandom stable for same caller",
+                robocode.util.Utils.getRandom()
+                        == robocode.util.Utils.getRandom());
+    }
+
     private static void testAllowlistClassLoader() throws Exception {
         Path jar = robotJar(
                 "lucasslf/battle_engine/test/NoOpRobot.properties",
@@ -2134,6 +2193,8 @@ public final class EngineSelfTest {
                 // factory and AWT dispatch queue.
                 "java.util.stream.StreamSupport",
                 "java.awt.EventQueue",
+                // Shared-JVM recon (#156).
+                "java.lang.StackWalker",
                 "lucasslf.battle_engine.BattleEngine",
                 "robocode.robotinterfaces.peer.IBasicRobotPeer",
                 // On the engine/test classpath but not in the jar:

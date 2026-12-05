@@ -100,9 +100,11 @@ public class MongoRecordingStore implements RecordingStore {
         // No object storage in mongo mode: quarantined events live
         // under a quarantine:-prefixed battleId, invisible to
         // replay and retention listing.
-        try (Stream<String> lines = Files.lines(
-                recordingFile, StandardCharsets.UTF_8)) {
-            writeDocs(QUARANTINE_PREFIX + battleId, lines);
+        try (java.io.BufferedReader reader = new java.io.BufferedReader(
+                new java.io.InputStreamReader(
+                        RecordingStore.openNoFollow(recordingFile),
+                        StandardCharsets.UTF_8))) {
+            writeDocs(QUARANTINE_PREFIX + battleId, reader.lines());
         } catch (IOException e) {
             System.err.println("Failed to quarantine recording for "
                     + "battle " + battleId + ": " + e);

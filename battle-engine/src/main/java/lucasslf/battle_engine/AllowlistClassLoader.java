@@ -206,6 +206,9 @@ final class AllowlistClassLoader extends URLClassLoader {
             "java.lang.SecurityManager",
             "java.lang.Package",
             "java.lang.InheritableThreadLocal",
+            // StackWalker hands robot code live Class objects for
+            // engine frames (issue #156; scanner mirrors this).
+            "java.lang.StackWalker",
             // ServiceLoader instantiates provider classes by name;
             // Formatter(String) writes a file; Timer starts a
             // thread; ResourceBundle loads classes/resources by

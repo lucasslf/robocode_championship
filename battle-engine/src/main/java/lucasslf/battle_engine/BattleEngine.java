@@ -277,6 +277,7 @@ public final class BattleEngine {
             RobotSpec spec = specs.get(i);
             int index = i;
             _RobotHostEntry entry;
+            long loadCpuStart = RobotHost.currentThreadCpuNanos();
             try {
                 // Static initializers + constructor run on this
                 // engine thread: the robot context routes their
@@ -290,13 +291,13 @@ public final class BattleEngine {
                                 RobotLoader.load(spec.jar);
                         return new _RobotHostEntry(loaded.name(),
                                 loaded.version(), loaded.robot(),
-                                loaded.robot().getClass());
+                                loaded.robot().getClass(), 0);
                     } else if (spec.robotClass != null) {
                         try {
                             return new _RobotHostEntry(spec.name, null,
                                     spec.robotClass.getDeclaredConstructor()
                                             .newInstance(),
-                                    spec.robotClass);
+                                    spec.robotClass, 0);
                         } catch (ReflectiveOperationException e) {
                             throw new IOException(
                                     "cannot instantiate robot "
@@ -304,7 +305,7 @@ public final class BattleEngine {
                         }
                     } else {
                         return new _RobotHostEntry(spec.name, null,
-                                spec.instance, null);
+                                spec.instance, null, 0);
                     }
                 });
             } catch (RobotFaultException e) {
@@ -318,7 +319,11 @@ public final class BattleEngine {
                         "cannot instantiate robot " + specLabel(spec)
                                 + ": " + e, e);
             }
-            entries.add(entry);
+            long loadCpuEnd = RobotHost.currentThreadCpuNanos();
+            long loadCpuNanos = loadCpuStart < 0 || loadCpuEnd < 0
+                    ? 0 : Math.max(0, loadCpuEnd - loadCpuStart);
+            entries.add(new _RobotHostEntry(entry.name(), entry.version(),
+                    entry.robot(), entry.robotClass(), loadCpuNanos));
         }
         for (int i = 0; i < entries.size(); i++) {
             _RobotHostEntry entry = entries.get(i);
@@ -335,6 +340,9 @@ public final class BattleEngine {
             }
             RobotHost host = new RobotHost(this, entry.robot(), entry.name(),
                     entry.version(), entry.robotClass(), i, identity);
+            // Static-init/constructor CPU on this engine thread is
+            // charged to the robot's first phase (issue #156).
+            host.addCpuDebt(entry.loadCpuNanos());
             host.robot.setPeer(host);
             host.robot.setOut(host.consoleOut());
             hosts.add(host);
@@ -346,7 +354,8 @@ public final class BattleEngine {
     }
 
     private record _RobotHostEntry(String name, String version, robocode._RobotBase robot,
-                                   Class<? extends robocode._RobotBase> robotClass) {
+                                   Class<? extends robocode._RobotBase> robotClass,
+                                   long loadCpuNanos) {
     }
 
     /** Best available label for a spec that failed to load. */
@@ -458,11 +467,17 @@ public final class BattleEngine {
         // this host alone — a per-round re-instantiation failure
         // previously matched no attribution pattern and double-
         // forfeited both robots (issue #149).
+        long resetCpuStart = RobotHost.currentThreadCpuNanos();
         try {
             outputGuard.inRobotContext(host.index, "reset", () -> {
                 host.resetRobotForRound();
                 return null;
             });
+            long resetCpuEnd = RobotHost.currentThreadCpuNanos();
+            if (resetCpuStart >= 0 && resetCpuEnd >= 0) {
+                host.addCpuDebt(Math.max(0,
+                        resetCpuEnd - resetCpuStart));
+            }
         } catch (Exception | Error e) {
             throw new RobotFaultException(host.index, "reinstantiate",
                     "cannot re-instantiate robot " + host.identity
@@ -486,8 +501,8 @@ public final class BattleEngine {
      * Waits until every live, non-done robot is parked for this
      * turn or has exhausted its per-robot CPU budget (pass 3).
      * Each host is charged its own thread CPU time against
-     * {@code maxTurnWaitMillis} (100x that on the first 10 turns of a
-     * round: class loading/JIT/static init for a fresh robot
+     * {@code maxTurnWaitMillis} (100x that on turn 0 and 10x on
+     * turns 1-9 of a round: class loading/JIT/static init for a fresh robot
      * instance regularly exceeds the old engine's calibrated 10x
      * slice on a contended host, and the resulting skipped-turn
      * notices dispatched before the first scan crash real bots —
@@ -504,6 +519,19 @@ public final class BattleEngine {
      * skips 2 turns over 12 ms of wall time, not hundreds of
      * turns in a burst. Caller holds the lock; waiting releases it.
      */
+    /**
+     * Early-round CPU budget multiplier (issue #156): 100x on
+     * turn 0 (class loading/JIT/static init — BeepBoop rationale
+     * below), 10x on turns 1-9, 1x after. The old flat 100x for
+     * ten turns sanctioned ~6 s of precomputation per round.
+     */
+    static long earlyCpuMultiplier(long turn) {
+        if (turn <= 0) {
+            return 100L;
+        }
+        return turn < 10 ? 10L : 1L;
+    }
+
     private void waitForAllParkedLocked() {
         for (RobotHost host : hosts) {
             if (host.state.alive && !host.done) {
@@ -530,7 +558,7 @@ public final class BattleEngine {
                     // main thread were busy (issue #87). An idle
                     // spawned thread costs nothing.
                     long parkedBudgetMillis = config.maxTurnWaitMillis()
-                            * (host.cpuPhaseStartTurn < 10 ? 100L : 1L);
+                            * earlyCpuMultiplier(host.cpuPhaseStartTurn);
                     if (host.cpuBudgetExceeded(parkedBudgetMillis * 1_000_000L)) {
                         long paceMillis = Math.min(parkedBudgetMillis,
                                 config.maxTurnWallMillis()
@@ -552,7 +580,7 @@ public final class BattleEngine {
                     continue;
                 }
                 long budgetMillis = config.maxTurnWaitMillis()
-                        * (host.cpuPhaseStartTurn < 10 ? 100L : 1L);
+                        * earlyCpuMultiplier(host.cpuPhaseStartTurn);
                 boolean overCpu = host.cpuBudgetExceeded(budgetMillis * 1_000_000L);
                 Thread.State threadState = host.threadState();
                 // BLOCKED is excluded: a light robot blocked on the
@@ -583,10 +611,15 @@ public final class BattleEngine {
                     host.skippedThisTurn = host.state.alive && !host.done
                             && (!host.parked || host.parkedOverBudget);
                     if (host.parkedOverBudget) {
-                        // Fresh phase next turn: the spawned-thread
-                        // overrun was paid with this skipped turn.
+                        // Fresh phase next turn: this skipped turn
+                        // pays one budget of the overrun; any excess
+                        // (e.g. a multi-budget constructor) stays as
+                        // debt against the next phase (issue #156).
                         host.parkedOverBudget = false;
-                        host.clearCpuPhase();
+                        host.settleCpuPhase(config.maxTurnWaitMillis()
+                                * earlyCpuMultiplier(
+                                        host.cpuPhaseStartTurn)
+                                * 1_000_000L);
                     }
                     if (host.skippedThisTurn) {
                         // A parked host is waiting for the engine to
@@ -1735,7 +1768,7 @@ public final class BattleEngine {
             recording.writeEvent("{\"type\":\"robot_error\",\"battleId\":" + Json.string(battleId.toString())
                     + ",\"round\":" + round + ",\"turn\":" + turn
                     + ",\"robot\":" + Json.string(host.identity)
-                    + ",\"error\":" + Json.string(String.valueOf(t))
+                    + ",\"error\":" + Json.string(clip(String.valueOf(t), 512))
                     + ",\"stackTrace\":" + Json.string(stackTrace(t)) + "}");
         } catch (IOException e) {
             // Recording is best-effort on the error path.
