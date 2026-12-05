@@ -174,9 +174,12 @@ class BattleResultRecord(db.Model):
 
 # --- projection writes -------------------------------------------------
 
+# Deleted outranks finished: a janitor-deleted private ladder is
+# terminal, so a replayed/late Started or Finished event must not
+# resurrect it into listings (finished -> deleted still applies).
 _STATUS_RANK = {
     'pending': 0, 'ready': 1, 'invalid': 1,
-    'started': 2, 'finished': 3, 'deleted': 3,
+    'started': 2, 'finished': 3, 'deleted': 4,
 }
 
 _CHAMPIONSHIP_STATUS = {
