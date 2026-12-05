@@ -369,6 +369,33 @@ class TestCredentialLifecycle:
             '/auth/me', headers={'X-Api-Key': key['api_key']},
         ).status_code == 401
 
+    def test_battles_scopes_opt_in_and_reported_on_me(self, client):
+        # Agentic CLI: battles:* scopes exist but are never default;
+        # /auth/me reports scopes so championship-service can
+        # enforce them when validating a forwarded key.
+        body = _register_player(client)
+        headers = {'Authorization': 'Bearer ' + body['token']}
+        created = client.post(
+            '/auth/api-keys',
+            json={'name': 'agent',
+                  'scopes': ['robots:read', 'robots:write',
+                             'battles:read', 'battles:write']},
+            headers=headers)
+        assert created.status_code == 201, created.data
+        assert created.get_json()['scopes'] == [
+            'battles:read', 'battles:write',
+            'robots:read', 'robots:write']
+        resp = client.get(
+            '/auth/me',
+            headers={'X-Api-Key': created.get_json()['api_key']})
+        assert resp.status_code == 200
+        assert resp.get_json()['api_key_scopes'] == [
+            'battles:read', 'battles:write',
+            'robots:read', 'robots:write']
+        # JWT /auth/me carries no api-key scopes.
+        resp = client.get('/auth/me', headers=headers)
+        assert 'api_key_scopes' not in resp.get_json()
+
     def test_api_key_defaults_scoped_and_expiring(self, client):
         body = _register_player(client)
         created = client.post(

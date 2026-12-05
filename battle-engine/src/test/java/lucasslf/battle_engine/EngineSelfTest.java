@@ -37,6 +37,7 @@ import lucasslf.battle_engine.test.ScanLoggerRobot;
 import lucasslf.battle_engine.test.AllEventsRobot;
 import lucasslf.battle_engine.test.ExecInStatusRobot;
 import lucasslf.battle_engine.test.GraphicsProbeRobot;
+import lucasslf.battle_engine.test.CaptureFloodRobot;
 import lucasslf.battle_engine.test.NameRecorderRobot;
 import lucasslf.battle_engine.test.StatusTimeRobot;
 import lucasslf.battle_engine.test.LeadProbeRobot;
@@ -118,6 +119,7 @@ public final class EngineSelfTest {
         testEventTimeEqualsHandlerClock();
         testSetTurnReplaces();
         testGraphicsNonNull();
+        testCaptureCaps();
         testTeammatesNullForLoneRobot();
         testRunReturnStillDispatchesEvents();
         testFreshInstancePerRound();
@@ -1738,6 +1740,46 @@ public final class EngineSelfTest {
     }
 
     /**
+     * Issue #152: capture caps match the validator exactly.
+     * Empty console lines charge against the budget (40,000
+     * println() records exactly 32,768 lines), a line crossing
+     * the budget clips to the remainder, and paint ops with any
+     * field beyond +/-10,000 are dropped while in-bound ops in
+     * the same onPaint still record.
+     */
+    private static void testCaptureCaps() throws Exception {
+        BattleConfig config = BattleConfig.builder().seed(5).rounds(1)
+                .maxTurnsPerRound(3).build();
+        String empty = runSpecsToString(
+                UUID.fromString("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbb1"),
+                config,
+                RobotSpec.fromInstance("Flood", new CaptureFloodRobot(
+                        CaptureFloodRobot.Mode.EMPTY_LINES)),
+                RobotSpec.fromInstance("NoOp", new NoOpRobot()));
+        check("capture caps: empty lines bounded at budget",
+                countOccurrences(empty, "\"type\":\"console\"")
+                        == 32_768);
+
+        String clipped = runSpecsToString(
+                UUID.fromString("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbb2"),
+                config,
+                RobotSpec.fromInstance("Clip", new CaptureFloodRobot(
+                        CaptureFloodRobot.Mode.CLIP_AND_PAINT)),
+                RobotSpec.fromInstance("NoOp", new NoOpRobot()));
+        check("capture caps: crossing line clipped to remainder",
+                clipped.contains("y".repeat(448))
+                        && !clipped.contains("y".repeat(449)));
+        check("capture caps: no console past budget",
+                countOccurrences(clipped, "\"type\":\"console\"")
+                        == 64);
+        check("capture caps: out-of-bound paint dropped, in-bound kept",
+                clipped.contains("\"x2\":100")
+                        && !clipped.contains("20000")
+                        && !clipped.contains("40000")
+                        && !clipped.contains("-20000"));
+    }
+
+    /**
      * Real-bot compat: getTeammates() is null for a lone robot, and
      * isTeammate() is true for the robot's own name (both
      * probe-measured on the old engine). SandboxDT null-checks
@@ -1967,9 +2009,10 @@ public final class EngineSelfTest {
      * Anti-cheat (adversarial review finding 4): the loader considers
      * every .properties entry (including under .data/), rejects
      * multiple robot.classname declarations instead of taking the
-     * first in jar order, and rejects manifest Class-Path, which
-     * URLClassLoader would honour by loading unscanned code. The
-     * upload scanner applies the same rules.
+     * first in jar order, and rejects manifest Class-Path and jar
+     * INDEX.LIST (#148), which URLClassLoader would honour by
+     * loading unscanned code. The upload scanner applies the same
+     * rules.
      */
     private static void testRobotLoaderPropertiesAndManifest() throws Exception {
         String declaration =
@@ -2030,6 +2073,20 @@ public final class EngineSelfTest {
                 "lucasslf.battle_engine.test.NoOpRobot"
                         .equals(RobotLoader.load(jar).name()));
         Files.deleteIfExists(jar);
+
+        // Jar index (issue #148): INDEX.LIST naming a sibling jar
+        // is rejected, case-insensitively, like Class-Path.
+        for (String indexName : new String[] {
+                "META-INF/INDEX.LIST", "meta-inf/index.list"}) {
+            jar = robotJar(
+                    indexName,
+                    "JarIndex-Version: 1.0\n\nsibling.jar\nfixtures\n",
+                    "lucasslf/battle_engine/test/NoOpRobot.properties",
+                    declaration);
+            check("loader: jar index rejected (" + indexName + ")",
+                    loadThrows(jar));
+            Files.deleteIfExists(jar);
+        }
     }
 
     /**
@@ -2073,6 +2130,10 @@ public final class EngineSelfTest {
                 "java.io.FileDescriptor",
                 "java.awt.Robot",
                 "java.awt.Desktop",
+                // Thread escapes (#148): common-pool stream
+                // factory and AWT dispatch queue.
+                "java.util.stream.StreamSupport",
+                "java.awt.EventQueue",
                 "lucasslf.battle_engine.BattleEngine",
                 "robocode.robotinterfaces.peer.IBasicRobotPeer",
                 // On the engine/test classpath but not in the jar:

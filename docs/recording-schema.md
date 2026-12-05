@@ -15,8 +15,10 @@ carries `type` and `battleId`; round-scoped events also carry
     `"colors":{"body":"#rrggbb","gun":...,"radar":...,"bullet":...,"scan":...}`
     (only colors the robot set).
   - `console` events: one per line written to `robot.out`.
-    Bounded: 512 chars/line, 32,768 chars per robot per battle;
-    excess is dropped.
+    Bounded: 512 chars/line, 32,768 chars per robot per battle
+    counting each line's newline (so empty lines are bounded
+    too); a line crossing the budget is clipped to the remainder
+    and excess is dropped.
   - `paint` events: drawing captured from `onPaint(Graphics2D)`
     (dispatched once per turn after the status batch) and from
     `getGraphics()` calls in handlers. Ops are JSON objects
@@ -42,3 +44,14 @@ rejects newer versions, rejects v2-only events in v1 recordings,
 and enforces every bound above. Future extensions bump
 `schemaVersion` and extend the validator whitelist in the same
 change.
+
+## Capture access (issue #153)
+
+Console, paint, debug properties, and `robot_error`
+error/stackTrace are the robot owner's data — they expose the
+bot's internal model — so the replay endpoint serves them only
+for participants the web tier asserts the viewer owns (admins
+get both). Non-owners still see the public replay and timeline
+markers, with error details stripped. The replay capture payload
+is additionally capped per round (`captureTruncated` flags
+excess) and exact-duplicate capture events are deduped.

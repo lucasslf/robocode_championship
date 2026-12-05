@@ -47,6 +47,10 @@ final class CapturingGraphics2D extends Graphics2D {
     static final int MAX_OPS_PER_EVENT = 100;
     static final int MAX_TEXT_CHARS = 128;
     static final int MAX_POINTS = 64;
+    // Issue #152: exactly the bound RecordingValidator enforces on
+    // every numeric paint field (points included). Ops outside it
+    // are dropped at capture instead of invalidating the battle.
+    static final double MAX_COORD = 10_000;
 
     /** Shared op sink for one robot; flushed by RobotHost. */
     static final class PaintBuffer {
@@ -106,11 +110,22 @@ final class CapturingGraphics2D extends Graphics2D {
             sb.append(",\"color\":").append(Json.string(color));
         }
         if (delegate.getStroke() instanceof BasicStroke stroke
-                && stroke.getLineWidth() != 1.0f) {
-            sb.append(",\"width\":")
-                    .append(Json.number(stroke.getLineWidth()));
+                && stroke.getLineWidth() != 1.0f
+                && Float.isFinite(stroke.getLineWidth())) {
+            sb.append(",\"width\":").append(Json.number(
+                    Math.min(stroke.getLineWidth(), MAX_COORD)));
         }
         return sb.toString();
+    }
+
+    private static boolean inBounds(double... values) {
+        for (double value : values) {
+            if (!Double.isFinite(value)
+                    || Math.abs(value) > MAX_COORD) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private Point2D point(double x, double y) {
@@ -121,6 +136,9 @@ final class CapturingGraphics2D extends Graphics2D {
     private void line(double x1, double y1, double x2, double y2) {
         Point2D a = point(x1, y1);
         Point2D b = point(x2, y2);
+        if (!inBounds(a.getX(), a.getY(), b.getX(), b.getY())) {
+            return;
+        }
         buffer.add("{\"op\":\"line\",\"x1\":" + Json.number(a.getX())
                 + ",\"y1\":" + Json.number(a.getY())
                 + ",\"x2\":" + Json.number(b.getX())
@@ -133,6 +151,10 @@ final class CapturingGraphics2D extends Graphics2D {
         Point2D b = point(x + w, y + h);
         double nx = Math.min(a.getX(), b.getX());
         double ny = Math.min(a.getY(), b.getY());
+        if (!inBounds(nx, ny, Math.abs(b.getX() - a.getX()),
+                Math.abs(b.getY() - a.getY()), start, extent)) {
+            return;
+        }
         StringBuilder sb = new StringBuilder();
         sb.append("{\"op\":").append(Json.string(op));
         sb.append(",\"x\":").append(Json.number(nx));
@@ -157,6 +179,9 @@ final class CapturingGraphics2D extends Graphics2D {
         sb.append("{\"op\":").append(Json.string(op)).append(",\"points\":[");
         for (int i = 0; i < count; i++) {
             Point2D p = point(xs[i], ys[i]);
+            if (!inBounds(p.getX(), p.getY())) {
+                return;
+            }
             if (i > 0) {
                 sb.append(',');
             }
@@ -178,6 +203,9 @@ final class CapturingGraphics2D extends Graphics2D {
         String clipped = text.length() > MAX_TEXT_CHARS
                 ? text.substring(0, MAX_TEXT_CHARS) : text;
         Point2D p = point(x, y);
+        if (!inBounds(p.getX(), p.getY())) {
+            return;
+        }
         buffer.add("{\"op\":\"text\",\"x\":" + Json.number(p.getX())
                 + ",\"y\":" + Json.number(p.getY())
                 + ",\"text\":" + Json.string(clipped) + style() + "}");
