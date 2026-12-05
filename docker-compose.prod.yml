@@ -53,6 +53,7 @@ services:
             - web
 
     web:
+        networks: !override [frontend, backend]
         # Issue #103 container hardening (see docs/security-hardening.md).
         cap_drop: [ALL]
         security_opt: ["no-new-privileges:true"]
@@ -68,6 +69,7 @@ services:
         ports: !override []
 
     robot-service:
+        networks: !override [backend, events, db, jars]
         # Issue #103 container hardening (see docs/security-hardening.md).
         cap_drop: [ALL]
         cap_add: [CHOWN, SETUID, SETGID]
@@ -94,6 +96,7 @@ services:
             - robot-files:/var/files
 
     championship-service:
+        networks: !override [backend, events]
         # Issue #103 container hardening (see docs/security-hardening.md).
         cap_drop: [ALL]
         cap_add: [CHOWN, SETUID, SETGID]
@@ -114,6 +117,7 @@ services:
     # Slice 4: battle-service is the API role only (recording API +
     # retention); the CPU/heap budget moved to battle-runner below.
     battle-service:
+        networks: !override [backend, mongo, egress]
         # Issue #103 container hardening (see docs/security-hardening.md).
         cap_drop: [ALL]
         cap_add: [CHOWN, SETUID, SETGID]
@@ -140,6 +144,7 @@ services:
         ports: !override []
 
     battle-runner:
+        networks: !override [events, mongo, jars, egress]
         # Issue #103 container hardening (see docs/security-hardening.md).
         cap_drop: [ALL]
         cap_add: [NET_ADMIN, SETUID, SETGID, KILL]
@@ -175,9 +180,11 @@ services:
         ports: !override []
 
     kafka-init:
+        networks: !override [events]
         logging: *default-logging
 
     database:
+        networks: !override [db]
         # Issue #103 container hardening (see docs/security-hardening.md).
         security_opt: ["no-new-privileges:true"]
         mem_limit: 1g
@@ -196,6 +203,7 @@ services:
             - mysql-data:/var/lib/mysql
 
     battle-service-mongo:
+        networks: !override [mongo]
         # Issue #103 container hardening (see docs/security-hardening.md).
         security_opt: ["no-new-privileges:true"]
         mem_limit: 512m
@@ -207,6 +215,7 @@ services:
             - mongo-data:/data/db
 
     kafka:
+        networks: !override [events]
         # Issue #103 container hardening (see docs/security-hardening.md).
         security_opt: ["no-new-privileges:true"]
         mem_limit: 1g

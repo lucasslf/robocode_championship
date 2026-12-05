@@ -10,7 +10,7 @@
 
 services:
     kafka:
-        networks: [events]
+        networks: [events, host-access]
         container_name: robot-championship-kafka
         image: apache/kafka:4.0.0
         ports:
@@ -48,7 +48,7 @@ services:
 
 
     database:
-        networks: [db]
+        networks: [db, host-access]
         image: mysql:8.4
         container_name: robot-service-db
         restart: always
@@ -65,7 +65,7 @@ services:
 
 
     battle-service-mongo:
-        networks: [mongo]
+        networks: [mongo, host-access]
         container_name: battle-service-mongo
         image: mongo:8
         ports:
@@ -75,7 +75,7 @@ services:
 
 
     robot-service:
-        networks: [backend, events, db, jars]
+        networks: [backend, events, db, jars, host-access]
         image: lucasslf/robot-service:latest
         restart: on-failure
         build:
@@ -104,7 +104,7 @@ services:
 
 
     championship-service:
-        networks: [backend, events]
+        networks: [backend, events, host-access]
         image: lucasslf/championship-service:latest
         build:
             context: ./championship-service/
@@ -249,6 +249,10 @@ networks:
     jars:
         internal: true
     egress:
+    # Dev only: published ports are unreachable from the host when
+    # every attached network is internal. Prod override removes
+    # this network from every service (!override).
+    host-access:
 
 volumes:
     championship-data:

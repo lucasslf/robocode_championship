@@ -9,7 +9,9 @@ Adversarial review 2026-12-04, security findings 12/13/15.
   `db` (robot-service↔MySQL only), `mongo` (battle roles↔Mongo
   only), `jars` (runner→robot-service jar fetch; runner cannot reach
   web/championship), `egress` (battle roles→S3/IMDS). All except
-  `frontend`/`egress` are `internal: true`. A compromised container
+  `frontend`/`egress` are `internal: true`; a dev-only
+  `host-access` network keeps published ports reachable locally
+  and is removed by the prod override (`!override`). A compromised container
   reaches only what it needs.
 - **Non-root app containers**: robot/championship entrypoints chown
   state volumes then `setpriv` to uid 10001; battle API role drops
