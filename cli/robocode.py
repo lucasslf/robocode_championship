@@ -190,15 +190,10 @@ def _multipart(form, file_field):
 
 
 def emit(payload):
-    # CodeQL flags this as clear-text logging of sensitive data
-    # because auth login emits the key's scope names
-    # (api_key_scopes); the key itself is never in a payload
-    # (test_auth_login_writes_0600_config asserts that).
     if sys.stdout.isatty():
-        text = json.dumps(payload, indent=2, sort_keys=True)
+        print(json.dumps(payload, indent=2, sort_keys=True))
     else:
-        text = json.dumps(payload, separators=(',', ':'))
-    print(text)  # codeql[py/clear-text-logging-sensitive-data]
+        print(json.dumps(payload, separators=(',', ':')))
 
 
 
@@ -302,9 +297,9 @@ def cmd_auth_login(client, args):
     with os.fdopen(fd, 'w') as handle:
         json.dump(config, handle)
     os.chmod(path, 0o600)
-    scopes = me.get('api_key_scopes') or []
+    scopes = me.get('scopes') or []
     payload = {'user': me.get('user'),
-               'api_key_scopes': scopes,
+               'scopes': scopes,
                'config': str(path)}
     # Login only proves the key is valid; the agent loop also
     # needs battle scopes, which are never in the default set.

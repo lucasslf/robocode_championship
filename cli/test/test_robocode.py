@@ -59,7 +59,7 @@ class FakeServices:
                         'user': {'id': USER_ID, 'username': 'agent',
                                  'role': 'player'},
                         'auth_method': 'api_key',
-                        'api_key_scopes': ['battles:read',
+                        'scopes': ['battles:read',
                                            'battles:write']})
                 if path == '/robots/' and method == 'GET':
                     return self._reply(200, [

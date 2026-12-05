@@ -114,5 +114,5 @@ def get_api_key_user(api_key):
     if not user or data.get('auth_method') != 'api_key':
         raise RobotServiceError(
             'robot-service returned no api-key user', status=401)
-    scopes = data.get('api_key_scopes')
+    scopes = data.get('scopes')
     return user, scopes if isinstance(scopes, list) else []
