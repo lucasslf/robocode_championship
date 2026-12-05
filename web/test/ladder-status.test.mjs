@@ -10,6 +10,7 @@ const row = (robot_id, rank, extra = {}) => ({
   rank, robot_id, robot_name: robot_id, owner_id: null,
   owner_username: null, ai_built: false, version_id: null,
   version_label: null, division: "access", aps: 50, rank_score: 50, pairings: 0,
+  pairings_possible: 0,
   battles: 0, total_score: 0, provisional: true, ...extra,
 });
 const data = {
@@ -17,7 +18,7 @@ const data = {
   ladders: [
     { ladder: "human", name: "Human", divisions: {
       main: [row("other", 1)],
-      access: [row("mine", 2, { aps: 61.234, rank_score: 55.678, battles: 3, pairings: 1 }),
+      access: [row("mine", 2, { aps: 61.234, rank_score: 55.678, battles: 3, pairings: 1, pairings_possible: 1 }),
                row("rival", 1)] } },
     { ladder: "mega", name: "Mega", divisions: {
       main: [], access: [row("mine", 1)] } },
