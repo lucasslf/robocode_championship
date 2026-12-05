@@ -560,7 +560,17 @@ final class SandboxBattleRunner {
                 javaBinary.toString(),
                 "-Xmx" + xmx));
         command.addAll(jvmFlags);
+        // Security properties are hardcoded here, after the
+        // tunable flags, so BATTLE_SANDBOX_JVM_FLAGS=off cannot
+        // remove them (issue #148): common-pool parallelism 1
+        // makes any missed ForkJoin door sequential-ish (the
+        // scanner/loader denies are the primary guard — one
+        // common-pool worker still runs uncharged), and headless
+        // keeps AWT from reaching a display. Neither is a tuning
+        // knob.
         command.addAll(List.of(
+                "-Djava.util.concurrent.ForkJoinPool.common.parallelism=1",
+                "-Djava.awt.headless=true",
                 "-Djava.io.tmpdir=" + tempDir,
                 "-jar", engineJar.toAbsolutePath().toString(),
                 battleId.toString(),

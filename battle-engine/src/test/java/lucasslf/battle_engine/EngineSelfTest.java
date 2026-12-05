@@ -1962,9 +1962,10 @@ public final class EngineSelfTest {
      * Anti-cheat (adversarial review finding 4): the loader considers
      * every .properties entry (including under .data/), rejects
      * multiple robot.classname declarations instead of taking the
-     * first in jar order, and rejects manifest Class-Path, which
-     * URLClassLoader would honour by loading unscanned code. The
-     * upload scanner applies the same rules.
+     * first in jar order, and rejects manifest Class-Path and jar
+     * INDEX.LIST (#148), which URLClassLoader would honour by
+     * loading unscanned code. The upload scanner applies the same
+     * rules.
      */
     private static void testRobotLoaderPropertiesAndManifest() throws Exception {
         String declaration =
@@ -2025,6 +2026,20 @@ public final class EngineSelfTest {
                 "lucasslf.battle_engine.test.NoOpRobot"
                         .equals(RobotLoader.load(jar).name()));
         Files.deleteIfExists(jar);
+
+        // Jar index (issue #148): INDEX.LIST naming a sibling jar
+        // is rejected, case-insensitively, like Class-Path.
+        for (String indexName : new String[] {
+                "META-INF/INDEX.LIST", "meta-inf/index.list"}) {
+            jar = robotJar(
+                    indexName,
+                    "JarIndex-Version: 1.0\n\nsibling.jar\nfixtures\n",
+                    "lucasslf/battle_engine/test/NoOpRobot.properties",
+                    declaration);
+            check("loader: jar index rejected (" + indexName + ")",
+                    loadThrows(jar));
+            Files.deleteIfExists(jar);
+        }
     }
 
     /**
@@ -2068,6 +2083,10 @@ public final class EngineSelfTest {
                 "java.io.FileDescriptor",
                 "java.awt.Robot",
                 "java.awt.Desktop",
+                // Thread escapes (#148): common-pool stream
+                // factory and AWT dispatch queue.
+                "java.util.stream.StreamSupport",
+                "java.awt.EventQueue",
                 "lucasslf.battle_engine.BattleEngine",
                 "robocode.robotinterfaces.peer.IBasicRobotPeer",
                 // On the engine/test classpath but not in the jar:

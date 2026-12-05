@@ -1,65 +1,344 @@
 #!/usr/bin/env bash
 # Host-side deploy, sent verbatim over SSM by .github/workflows/deploy.yml
-# (the workflow checks out the target SHA and embeds this file, so the
-# script version always matches the deploy being run).
+# (the workflow checks out the CI-tested target SHA and embeds this
+# file, so the script version always matches the deploy being run).
 #
-# Sequence: record previous SHA -> pre-deploy mysqldump backup ->
+# Sequence: record previous SHA -> pre-deploy backup of ALL state ->
 # checkout target -> compose up --build -> deep health check.
-# On any failure after checkout, roll back to the previous SHA
-# (checkout + compose up --build + health check) and exit 1.
-# A failed rollback also exits 1, loudly; recovery is then manual
-# (docs/aws-auto-deploy.md).
+# On any failure after checkout, roll back to the previous SHA. If
+# the failed deploy ran a DB migration (alembic revision differs
+# from the backup manifest), the pre-deploy snapshots are restored
+# first, so old code never runs against a new/half-applied schema;
+# if no migration ran, live data written during the failed window
+# is preserved and only the code rolls back. A failed rollback also
+# exits 1, loudly; recovery is then manual (docs/aws-auto-deploy.md,
+# which also documents the restore drill).
+#
+# State backed up (issue #151): MySQL (robot-service), championship
+# SQLite, Mongo (battle-service), robot jars volume, recordings
+# volume. Not backed up: Kafka (transport only; the DBs above are
+# authoritative, in-flight events may replay after a restore) and
+# Caddy data (TLS certificates reissue automatically). Recordings
+# in S3 are already durable and are not deleted on rollback.
+#
+# DEPLOY_HOST_LIB_ONLY=1 sources only the functions (used by
+# scripts/test-deploy-host.sh, the stubbed-docker restore drill).
 set -uo pipefail
 
-SHA="${1:?usage: deploy-host.sh <target-sha>}"
-cd /opt/robocode || exit 1
+DEPLOY_ROOT="${DEPLOY_ROOT:-/opt/robocode}"
+BACKUP_ROOT="$DEPLOY_ROOT/backups"
 COMPOSE=(sudo -u ubuntu docker compose
   -f docker-compose.yml -f docker-compose.prod.yml)
+DOCKER=(sudo -u ubuntu docker)
 GIT=(sudo -u ubuntu git)
 
-PREV_SHA=$("${GIT[@]}" rev-parse HEAD 2>/dev/null || echo "")
-echo "deploy: $PREV_SHA -> $SHA"
+PREV_SHA=""
+SHA=""
+BACKUP_DIR=""
+BACKUP_ROBOT_REV="unknown"
+BACKUP_CHAMPIONSHIP_REV="unknown"
 
-# --- Pre-deploy DB backup -------------------------------------------
-# mysqldump from inside the database container (credentials stay in
-# the container env, never on the host command line), gzipped to
-# /opt/robocode/backups/predeploy-<utc>-<prev-sha>.sql.gz, pruned
-# after 14 days. If DEPLOY_BACKUP_S3_BUCKET is set in the host .env,
-# the dump is also copied to s3://<bucket>/predeploy/ (best effort:
-# the host copy is authoritative, an S3 failure warns but does not
-# block the deploy). A failed dump aborts the deploy before checkout.
-backup_db() {
-  local stamp file
+# Host path of a container mount, e.g. volume_source robot-service /var/files
+volume_source() { # container destination
+  "${DOCKER[@]}" inspect \
+    -f "{{range .Mounts}}{{if eq .Destination \"$2\"}}{{.Source}}{{end}}{{end}}" \
+    "$1" 2>/dev/null
+}
+
+# Alembic revision of each DB, or "unknown" if it cannot be read
+# (table missing, service down). Unknown compares unequal to any
+# real revision, so an unreadable DB on rollback forces a restore.
+robot_revision() {
+  local rev
+  rev=$("${COMPOSE[@]}" exec -T database sh -c \
+    'mysql -N -B -uroot -p"$MYSQL_ROOT_PASSWORD" "$MYSQL_DATABASE" \
+       -e "SELECT version_num FROM alembic_version LIMIT 1"' \
+    2>/dev/null | tr -d '[:space:]')
+  echo "${rev:-unknown}"
+}
+
+# Host path of the championship SQLite file (volume mount), so
+# revision reads and backups work even if the container is down.
+championship_db_path() {
+  local src
+  src=$(volume_source championship-service /data)
+  [ -n "$src" ] && echo "$src/championship.db"
+}
+
+championship_revision() {
+  local rev db
+  db=$(championship_db_path)
+  if [ -n "$db" ] && [ -f "$db" ] && command -v python3 >/dev/null 2>&1; then
+    rev=$(python3 -c '
+import sqlite3, sys
+try:
+    conn = sqlite3.connect("file:%s?mode=ro" % sys.argv[1], uri=True)
+    row = conn.execute(
+        "SELECT version_num FROM alembic_version LIMIT 1").fetchone()
+    print(row[0] if row else "unknown")
+except Exception:
+    print("unknown")' "$db" 2>/dev/null | tr -d '[:space:]')
+  else
+    rev=$("${COMPOSE[@]}" exec -T championship-service python3 -c '
+import sqlite3
+try:
+    conn = sqlite3.connect("file:/data/championship.db?mode=ro", uri=True)
+    row = conn.execute(
+        "SELECT version_num FROM alembic_version LIMIT 1").fetchone()
+    print(row[0] if row else "unknown")
+except Exception:
+    print("unknown")' 2>/dev/null | tr -d '[:space:]')
+  fi
+  echo "${rev:-unknown}"
+}
+
+# Tar a volume directory; exit 1 from tar means a file changed
+# while reading (a live upload/recording), which still leaves a
+# usable archive if it lists cleanly.
+tar_volume() { # container destination outfile
+  local src rc
+  src=$(volume_source "$1" "$2")
+  if [ -z "$src" ] || [ ! -d "$src" ]; then
+    echo "backup: cannot find volume $1:$2 (source: '$src')" >&2
+    return 1
+  fi
+  tar -czf "$3" -C "$src" . 2>/dev/null
+  rc=$?
+  if [ "$rc" -gt 1 ] || [ ! -s "$3" ] || ! tar -tzf "$3" >/dev/null 2>&1; then
+    echo "backup: tar of $1:$2 failed (rc=$rc)" >&2
+    return 1
+  fi
+}
+
+# --- Pre-deploy backup of all state ---------------------------------
+# Directory $BACKUP_ROOT/predeploy-<utc>-<prev-sha>-<pid>/ with
+# mysql.sql.gz, championship.db, mongo.archive.gz,
+# robot-files.tar.gz, recordings.tar.gz and manifest.txt (SHAs,
+# alembic revisions, sha256 of every file), pruned after 14 days.
+# Credentials stay inside containers, never on the host command
+# line. If DEPLOY_BACKUP_S3_BUCKET is set in the host .env, a
+# bundle tarball is also copied to s3://<bucket>/predeploy/ (best
+# effort: the host copy is authoritative, an S3 failure warns but
+# does not block the deploy). Any backup failure aborts the deploy
+# before checkout: deploying without a restorable snapshot is how
+# a bad migration becomes data loss.
+backup_state() {
+  local stamp
   stamp=$(date -u +%Y%m%dT%H%M%SZ)
-  file="/opt/robocode/backups/predeploy-${stamp}-${PREV_SHA:0:12}.sql.gz"
-  sudo -u ubuntu mkdir -p /opt/robocode/backups || return 1
-  echo "backup: mysqldump -> $file"
+  BACKUP_DIR="$BACKUP_ROOT/predeploy-${stamp}-${PREV_SHA:0:12}-$$"
+  mkdir -p "$BACKUP_DIR" || return 1
+  BACKUP_ROBOT_REV=$(robot_revision)
+  BACKUP_CHAMPIONSHIP_REV=$(championship_revision)
+  echo "backup: $BACKUP_DIR (robot rev $BACKUP_ROBOT_REV," \
+    "championship rev $BACKUP_CHAMPIONSHIP_REV)"
+
+  echo "backup: mysqldump -> mysql.sql.gz"
   if ! "${COMPOSE[@]}" exec -T database sh -c \
       'mysqldump -uroot -p"$MYSQL_ROOT_PASSWORD" \
          --single-transaction --routines --triggers "$MYSQL_DATABASE"' \
-      2>/tmp/mysqldump.err | gzip | sudo -u ubuntu tee "$file" >/dev/null; then
+      2>/tmp/mysqldump.err | gzip > "$BACKUP_DIR/mysql.sql.gz"; then
     echo "backup: mysqldump FAILED" >&2
     cat /tmp/mysqldump.err >&2 || true
     return 1
   fi
-  if [ ! -s "$file" ] || ! gzip -t "$file" 2>/dev/null; then
-    echo "backup: dump missing or corrupt: $file" >&2
+
+  echo "backup: championship SQLite (.backup) -> championship.db"
+  # Online backup API, not a file copy: consistent under WAL and
+  # concurrent writes. Host-side against the volume file when
+  # possible (works even if the container is down); otherwise
+  # streamed out of the container over exec stdout.
+  local champ_db
+  champ_db=$(championship_db_path)
+  if [ -n "$champ_db" ] && [ -f "$champ_db" ] \
+      && command -v python3 >/dev/null 2>&1; then
+    if ! python3 -c '
+import sqlite3, sys
+src = sqlite3.connect("file:%s?mode=ro" % sys.argv[1], uri=True)
+dst = sqlite3.connect(sys.argv[2])
+src.backup(dst)
+dst.close(); src.close()' "$champ_db" "$BACKUP_DIR/championship.db"; then
+      echo "backup: championship SQLite backup FAILED" >&2
+      return 1
+    fi
+  elif ! "${COMPOSE[@]}" exec -T championship-service python3 -c '
+import sqlite3, sys
+src = sqlite3.connect("file:/data/championship.db?mode=ro", uri=True)
+dst = sqlite3.connect("/tmp/championship-backup.db")
+src.backup(dst)
+dst.close(); src.close()
+sys.stdout.buffer.write(open("/tmp/championship-backup.db", "rb").read())' \
+      > "$BACKUP_DIR/championship.db"; then
+    echo "backup: championship SQLite backup FAILED" >&2
     return 1
   fi
-  echo "backup: ok ($(du -h "$file" | cut -f1))"
-  find /opt/robocode/backups -name 'predeploy-*.sql.gz' \
-    -mtime +14 -delete 2>/dev/null || true
-  local bucket
-  bucket=$(grep -E '^DEPLOY_BACKUP_S3_BUCKET=' .env 2>/dev/null \
+  if command -v python3 >/dev/null 2>&1; then
+    if ! python3 -c '
+import sqlite3, sys
+conn = sqlite3.connect("file:%s?mode=ro" % sys.argv[1], uri=True)
+row = conn.execute("PRAGMA integrity_check").fetchone()
+sys.exit(0 if row and row[0] == "ok" else 1)' \
+        "$BACKUP_DIR/championship.db"; then
+      echo "backup: championship.db integrity_check FAILED" >&2
+      return 1
+    fi
+  fi
+
+  echo "backup: mongodump -> mongo.archive.gz"
+  if ! "${COMPOSE[@]}" exec -T battle-service-mongo \
+      mongodump --db battle-service --archive --gzip \
+      > "$BACKUP_DIR/mongo.archive.gz" 2>/tmp/mongodump.err; then
+    echo "backup: mongodump FAILED" >&2
+    cat /tmp/mongodump.err >&2 || true
+    return 1
+  fi
+
+  echo "backup: robot jars -> robot-files.tar.gz"
+  tar_volume robot-service /var/files "$BACKUP_DIR/robot-files.tar.gz" \
+    || return 1
+  echo "backup: recordings volume -> recordings.tar.gz"
+  tar_volume battle-service /recordings "$BACKUP_DIR/recordings.tar.gz" \
+    || return 1
+
+  local f
+  for f in mysql.sql.gz championship.db mongo.archive.gz \
+           robot-files.tar.gz recordings.tar.gz; do
+    if [ ! -s "$BACKUP_DIR/$f" ]; then
+      echo "backup: $f missing or empty" >&2
+      return 1
+    fi
+    case "$f" in
+      *.gz) gzip -t "$BACKUP_DIR/$f" 2>/dev/null || {
+        echo "backup: $f is corrupt" >&2; return 1; } ;;
+    esac
+  done
+
+  {
+    echo "created_utc=$stamp"
+    echo "prev_sha=$PREV_SHA"
+    echo "target_sha=$SHA"
+    echo "robot_alembic_revision=$BACKUP_ROBOT_REV"
+    echo "championship_alembic_revision=$BACKUP_CHAMPIONSHIP_REV"
+    (cd "$BACKUP_DIR" && sha256sum mysql.sql.gz championship.db \
+      mongo.archive.gz robot-files.tar.gz recordings.tar.gz)
+  } > "$BACKUP_DIR/manifest.txt" || return 1
+  echo "backup: ok ($(du -sh "$BACKUP_DIR" | cut -f1))"
+
+  find "$BACKUP_ROOT" -maxdepth 1 -name 'predeploy-*' \
+    -mtime +14 -exec rm -rf {} + 2>/dev/null || true
+
+  local bucket bundle
+  bucket=$(grep -E '^DEPLOY_BACKUP_S3_BUCKET=' "$DEPLOY_ROOT/.env" 2>/dev/null \
     | tail -1 | cut -d= -f2- | tr -d '"'"'"' \r' || true)
   if [ -n "$bucket" ]; then
-    if aws s3 cp "$file" "s3://$bucket/predeploy/" \
-        --region ca-central-1 >/dev/null 2>&1; then
+    bundle="$BACKUP_ROOT/$(basename "$BACKUP_DIR").tar.gz"
+    if tar -czf "$bundle" -C "$BACKUP_ROOT" "$(basename "$BACKUP_DIR")" \
+        && aws s3 cp "$bundle" "s3://$bucket/predeploy/" \
+             --region ca-central-1 >/dev/null 2>&1; then
       echo "backup: copied to s3://$bucket/predeploy/"
     else
       echo "backup: WARNING S3 copy to $bucket failed; host copy kept" >&2
     fi
+    rm -f "$bundle"
   fi
+}
+
+# --- Restore pre-deploy snapshots (rollback after a migration) ------
+# Only DBs whose alembic revision moved are restored, plus the
+# state tied to them (jars follow MySQL rows; Mongo/recordings
+# follow either DB). App services are stopped first so nothing
+# writes mid-restore; database/mongo/kafka stay up. The caller
+# then checks out the previous SHA and compose-ups, which restarts
+# everything stopped here. Data written by the failed deploy after
+# a migration is discarded with its schema: that window is the
+# price of a restorable rollback, and the failed deploy was not
+# healthy while it ran.
+restore_state() {
+  local robot_rev championship_rev restore_mysql=0 restore_sqlite=0
+  robot_rev=$(robot_revision)
+  championship_rev=$(championship_revision)
+  [ "$robot_rev" != "$BACKUP_ROBOT_REV" ] && restore_mysql=1
+  [ "$championship_rev" != "$BACKUP_CHAMPIONSHIP_REV" ] && restore_sqlite=1
+  if [ "$restore_mysql" = 0 ] && [ "$restore_sqlite" = 0 ]; then
+    echo "rollback: no migration ran (robot rev $robot_rev," \
+      "championship rev $championship_rev); live data preserved"
+    return 0
+  fi
+  echo "rollback: migration ran (robot $BACKUP_ROBOT_REV->$robot_rev," \
+    "championship $BACKUP_CHAMPIONSHIP_REV->$championship_rev);" \
+    "restoring snapshots from $BACKUP_DIR" >&2
+  if [ -z "$BACKUP_DIR" ] || [ ! -f "$BACKUP_DIR/manifest.txt" ]; then
+    echo "rollback: backup manifest missing; cannot restore" >&2
+    return 1
+  fi
+  (cd "$BACKUP_DIR" && grep -E '^[0-9a-f]{64} ' manifest.txt | sha256sum -c --quiet -) \
+    || { echo "rollback: backup checksum verification FAILED" >&2; return 1; }
+
+  "${COMPOSE[@]}" stop robot-service championship-service \
+    battle-service battle-runner web caddy \
+    || { echo "rollback: stopping app services FAILED" >&2; return 1; }
+
+  if [ "$restore_mysql" = 1 ]; then
+    echo "rollback: restoring MySQL"
+    # Drop every table first: the dump only drops tables it
+    # contains, so tables created by the failed migration would
+    # otherwise survive into the old code's schema.
+    "${COMPOSE[@]}" exec -T database sh -c '
+      tables=$(mysql -N -B -uroot -p"$MYSQL_ROOT_PASSWORD" \
+        "$MYSQL_DATABASE" -e "SELECT table_name FROM \
+          information_schema.tables WHERE table_schema = DATABASE()")
+      if [ -n "$tables" ]; then
+        { echo "SET FOREIGN_KEY_CHECKS=0;"
+          for t in $tables; do echo "DROP TABLE IF EXISTS \`$t\`;"; done
+        } | mysql -uroot -p"$MYSQL_ROOT_PASSWORD" "$MYSQL_DATABASE"
+      fi' \
+      || { echo "rollback: MySQL table drop FAILED" >&2; return 1; }
+    gunzip -c "$BACKUP_DIR/mysql.sql.gz" \
+      | "${COMPOSE[@]}" exec -T database sh -c \
+          'mysql -uroot -p"$MYSQL_ROOT_PASSWORD" "$MYSQL_DATABASE"' \
+      || { echo "rollback: MySQL restore FAILED" >&2; return 1; }
+    echo "rollback: restoring robot jars"
+    local jars_src
+    jars_src=$(volume_source robot-service /var/files)
+    [ -n "$jars_src" ] && [ -d "$jars_src" ] \
+      || { echo "rollback: robot-files volume not found" >&2; return 1; }
+    find "$jars_src" -mindepth 1 -delete \
+      && tar -xzpf "$BACKUP_DIR/robot-files.tar.gz" -C "$jars_src" \
+      || { echo "rollback: robot jars restore FAILED" >&2; return 1; }
+  fi
+
+  if [ "$restore_sqlite" = 1 ]; then
+    echo "rollback: restoring championship SQLite"
+    local data_src owner
+    data_src=$(volume_source championship-service /data)
+    [ -n "$data_src" ] && [ -d "$data_src" ] \
+      || { echo "rollback: championship-data volume not found" >&2; return 1; }
+    owner=$(stat -c '%u:%g' "$data_src/championship.db" 2>/dev/null || echo "")
+    cp "$BACKUP_DIR/championship.db" "$data_src/championship.db.restore-tmp" \
+      || { echo "rollback: SQLite copy FAILED" >&2; return 1; }
+    [ -n "$owner" ] && chown "$owner" "$data_src/championship.db.restore-tmp" 2>/dev/null
+    mv -f "$data_src/championship.db.restore-tmp" "$data_src/championship.db" \
+      || { echo "rollback: SQLite replace FAILED" >&2; return 1; }
+    rm -f "$data_src/championship.db-wal" "$data_src/championship.db-shm" \
+      "$data_src/championship.db-journal"
+  fi
+
+  echo "rollback: restoring Mongo + recordings volume"
+  "${COMPOSE[@]}" exec -T battle-service-mongo mongosh --quiet \
+      --eval 'db.getSiblingDB("battle-service").dropDatabase()' \
+      >/dev/null \
+    || { echo "rollback: Mongo drop FAILED" >&2; return 1; }
+  "${COMPOSE[@]}" exec -T battle-service-mongo \
+      mongorestore --archive --gzip --drop \
+      < "$BACKUP_DIR/mongo.archive.gz" >/dev/null 2>&1 \
+    || { echo "rollback: Mongo restore FAILED" >&2; return 1; }
+  local rec_src
+  rec_src=$(volume_source battle-service /recordings)
+  [ -n "$rec_src" ] && [ -d "$rec_src" ] \
+    || { echo "rollback: recordings volume not found" >&2; return 1; }
+  find "$rec_src" -mindepth 1 -delete \
+    && tar -xzpf "$BACKUP_DIR/recordings.tar.gz" -C "$rec_src" \
+    || { echo "rollback: recordings restore FAILED" >&2; return 1; }
+  echo "rollback: snapshots restored"
 }
 
 # --- Deep health check ----------------------------------------------
@@ -150,25 +429,36 @@ deploy_sha() { # sha label health-deadline
   health_check "$3" "$2"
 }
 
-if ! backup_db; then
-  echo "deploy: ABORTED, pre-deploy backup failed; nothing changed" >&2
-  exit 1
-fi
+main() {
+  SHA="${1:?usage: deploy-host.sh <target-sha>}"
+  cd "$DEPLOY_ROOT" || exit 1
+  PREV_SHA=$("${GIT[@]}" rev-parse HEAD 2>/dev/null || echo "")
+  echo "deploy: $PREV_SHA -> $SHA"
 
-if deploy_sha "$SHA" "new" 300; then
-  echo "deploy: SUCCESS $SHA"
-  exit 0
-fi
+  if ! backup_state; then
+    echo "deploy: ABORTED, pre-deploy backup failed; nothing changed" >&2
+    exit 1
+  fi
 
-echo "deploy: FAILED for $SHA" >&2
-if [ -z "$PREV_SHA" ] || [ "$PREV_SHA" = "$SHA" ]; then
-  echo "deploy: no previous SHA to roll back to" >&2
+  if deploy_sha "$SHA" "new" 300; then
+    echo "deploy: SUCCESS $SHA"
+    exit 0
+  fi
+
+  echo "deploy: FAILED for $SHA" >&2
+  if [ -z "$PREV_SHA" ] || [ "$PREV_SHA" = "$SHA" ]; then
+    echo "deploy: no previous SHA to roll back to" >&2
+    exit 1
+  fi
+  echo "deploy: rolling back to $PREV_SHA" >&2
+  if restore_state && deploy_sha "$PREV_SHA" "rollback" 300; then
+    echo "deploy: rollback to $PREV_SHA succeeded; $SHA NOT deployed" >&2
+  else
+    echo "deploy: ROLLBACK FAILED; manual recovery needed" >&2
+  fi
   exit 1
+}
+
+if [ "${DEPLOY_HOST_LIB_ONLY:-}" != "1" ]; then
+  main "$@"
 fi
-echo "deploy: rolling back to $PREV_SHA" >&2
-if deploy_sha "$PREV_SHA" "rollback" 300; then
-  echo "deploy: rollback to $PREV_SHA succeeded; $SHA NOT deployed" >&2
-else
-  echo "deploy: ROLLBACK FAILED; manual recovery needed" >&2
-fi
-exit 1
