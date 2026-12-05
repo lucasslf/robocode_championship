@@ -74,15 +74,26 @@ import java.util.stream.Stream;
  * runs in its own session/process group so timeout, output-cap,
  * and normal-exit cleanup reap descendants, not just the JVM.
  * Disk use is bounded by a per-battle temp-dir quota plus the
- * compose tmpfs cap on /tmp, and the inherited container seccomp
- * filter is verified from /proc. With
+ * compose tmpfs cap on /tmp. Compose applies a custom seccomp
+ * profile to the runner container
+ * (battle-service/seccomp/battle-runner.json: Docker's default
+ * allowlist trimmed of ptrace/process_vm_*, memfd/execveat,
+ * SysV/POSIX IPC, exotic socket families, and every cap-gated
+ * escape hatch except namespace creation), which sandbox JVMs
+ * inherit. /proc only proves *a* filter is attached, so the
+ * startup probe also runs the seccomp-probe helper, which
+ * verifies syscalls the custom profile denies (but Docker's
+ * default allows) actually fail with EPERM; filters are inherited
+ * across fork/exec and cannot be removed, so a pass in the
+ * supervisor proves the sandbox denials. With
  * {@code BATTLE_SANDBOX_ISOLATION=required} (compose/prod), any
  * missing required control — UID lease pool, process group,
- * prlimit, tmpfs cap, seccomp filter — fails startup/battles
- * closed instead of degrading. Still missing: hidepid (sandbox
- * can see process metadata in /proc, though not other battles'
- * files) and a custom seccomp allowlist beyond the container
- * profile (design doc residuals).
+ * prlimit, tmpfs cap, custom seccomp profile — fails
+ * startup/battles closed instead of degrading. Still missing:
+ * hidepid (sandbox can see process metadata in /proc, though not
+ * other battles' files); the profile is container-wide, so
+ * syscalls the supervisor needs (execve, socket/connect) remain
+ * available to a sandbox escape (design doc residuals).
  *
  * <p>Containment, not trust: engine and robots still share the
  * sandbox JVM, so a tampering robot could fabricate a result
@@ -109,6 +120,11 @@ final class SandboxBattleRunner {
     static final String NETNS_ENV = "BATTLE_SANDBOX_NETNS";
     static final String ISOLATION_ENV = "BATTLE_SANDBOX_ISOLATION";
     static final String JVM_FLAGS_ENV = "BATTLE_SANDBOX_JVM_FLAGS";
+    static final String SECCOMP_PROBE_ENV =
+            "BATTLE_SANDBOX_SECCOMP_PROBE";
+    /** Helper verifying the custom seccomp profile (Dockerfile). */
+    static final String DEFAULT_SECCOMP_PROBE =
+            "/usr/local/bin/seccomp-probe";
 
     static final String DEFAULT_ENGINE_JAR = "/battle-engine.jar";
     static final long DEFAULT_DEADLINE_SECONDS = 180;
@@ -219,7 +235,9 @@ final class SandboxBattleRunner {
     record IsolationPlan(Integer sandboxUidBase, int sandboxUidCount,
                          NetnsStrategy netnsStrategy,
                          boolean usePrlimit, boolean processGroup,
-                         boolean seccompFilter, DiskQuota diskQuota,
+                         boolean seccompFilter,
+                         boolean customSeccompProfile,
+                         DiskQuota diskQuota,
                          Path setpriv, Path unshare, Path prlimit,
                          Path setsid, String summary,
                          List<String> missingRequiredControls) {
@@ -657,6 +675,7 @@ final class SandboxBattleRunner {
                     findExecutable("setpriv"), findExecutable("unshare"),
                     findExecutable("prlimit"), findExecutable("setsid"),
                     supervisorNetns(), seccompFilterEnabled(),
+                    customSeccompProfileVerified(),
                     diskQuotaFor(sandboxTempRoot()),
                     SandboxBattleRunner::probeCommand);
             cachedPlanKey = key;
@@ -685,6 +704,7 @@ final class SandboxBattleRunner {
                                           Path prlimit, Path setsid,
                                           String supervisorNetns,
                                           boolean seccompFilter,
+                                          boolean customSeccompProfile,
                                           DiskQuota diskQuota,
                                           Function<List<String>, ProbeResult> probe) {
         List<String> notes = new ArrayList<>();
@@ -721,6 +741,12 @@ final class SandboxBattleRunner {
         if (!seccompFilter) {
             notes.add("seccomp filter NOT detected on supervisor "
                     + "(/proc/self/status); sandbox inherits none");
+        } else if (!customSeccompProfile) {
+            notes.add("custom seccomp profile NOT verified "
+                    + "(seccomp-probe: ptrace/process_vm_readv/"
+                    + "memfd_create/execveat not all denied); "
+                    + "running under a broader profile, e.g. "
+                    + "Docker's default");
         }
         if (!diskQuota.capped()) {
             notes.add("no tmpfs cap on sandbox temp filesystem; "
@@ -767,7 +793,8 @@ final class SandboxBattleRunner {
             for (Chain chain : chains) {
                 IsolationPlan plan = new IsolationPlan(uid, uidCount,
                         strategy, chain.prlimit(), chain.processGroup(),
-                        seccompFilter, diskQuota, setpriv, unshare,
+                        seccompFilter, customSeccompProfile,
+                        diskQuota, setpriv, unshare,
                         prlimit, setsid, "", List.of());
                 ProbeResult result = probe.apply(wrapCommand(
                         probeShellCommand(), plan, deadline, uid));
@@ -822,7 +849,8 @@ final class SandboxBattleRunner {
                 + "sandbox runs UNWRAPPED as supervisor uid " + supervisorUid);
         IsolationPlan plan = new IsolationPlan(null, 0,
                 NetnsStrategy.NONE, false, false, seccompFilter,
-                diskQuota, setpriv, unshare, prlimit, setsid, "",
+                customSeccompProfile, diskQuota, setpriv, unshare,
+                prlimit, setsid, "",
                 List.of());
         return finishPlan(plan, supervisorUid, notes);
     }
@@ -844,14 +872,15 @@ final class SandboxBattleRunner {
         if (!plan.diskQuota().capped()) {
             missing.add("tmpfs disk cap");
         }
-        if (!plan.seccompFilter()) {
-            missing.add("seccomp filter");
+        if (!plan.customSeccompProfile()) {
+            missing.add("custom seccomp profile");
         }
         String summary = describe(plan, supervisorUid, missing, notes);
         return new IsolationPlan(plan.sandboxUidBase(),
                 plan.sandboxUidCount(), plan.netnsStrategy(),
                 plan.usePrlimit(), plan.processGroup(),
-                plan.seccompFilter(), plan.diskQuota(), plan.setpriv(),
+                plan.seccompFilter(), plan.customSeccompProfile(),
+                plan.diskQuota(), plan.setpriv(),
                 plan.unshare(), plan.prlimit(), plan.setsid(), summary,
                 List.copyOf(missing));
     }
@@ -903,9 +932,15 @@ final class SandboxBattleRunner {
         } else {
             summary.append(" (no tmpfs cap)");
         }
-        summary.append(plan.seccompFilter()
-                ? " seccomp=filter (inherited container profile)"
-                : " seccomp=off");
+        summary.append(plan.customSeccompProfile()
+                ? " seccomp=custom-profile (probe-verified denials: "
+                        + "ptrace, process_vm_readv, memfd_create, "
+                        + "execveat)"
+                : plan.seccompFilter()
+                        ? " seccomp=filter (inherited container "
+                                + "profile, custom profile NOT "
+                                + "verified)"
+                        : " seccomp=off");
         summary.append(missing.isEmpty()
                 ? " required-controls=ok"
                 : " required-controls=MISSING" + missing);
@@ -994,6 +1029,76 @@ final class SandboxBattleRunner {
             }
         }
         return false;
+    }
+
+    /**
+     * Seccomp-probe helper path from the environment: unset means
+     * {@link #DEFAULT_SECCOMP_PROBE} (installed by the Dockerfile),
+     * {@code off} disables the check (custom profile then never
+     * verifies, so required isolation fails closed).
+     */
+    static Path seccompProbeFromEnv(Map<String, String> env) {
+        String value = env.get(SECCOMP_PROBE_ENV);
+        if (value == null || value.isBlank()) {
+            return Path.of(DEFAULT_SECCOMP_PROBE);
+        }
+        String trimmed = value.trim();
+        if (trimmed.equalsIgnoreCase("off")
+                || trimmed.equalsIgnoreCase("none")
+                || trimmed.equalsIgnoreCase("disabled")) {
+            return null;
+        }
+        return Path.of(trimmed);
+    }
+
+    /**
+     * Whether the custom seccomp profile is verified in effect:
+     * runs the seccomp-probe helper, which exits 0 only if
+     * ptrace, process_vm_readv, memfd_create, and execveat all
+     * fail with EPERM (denied by the custom profile, allowed by
+     * Docker's default). The helper runs in the supervisor's
+     * context; seccomp filters are inherited across fork/exec and
+     * UID drops and cannot be removed, so this proves the sandbox
+     * JVM children run under the same denials. A missing helper
+     * or any probe failure means NOT verified, never assumed.
+     */
+    static boolean customSeccompProfileVerified() {
+        return customSeccompProfileVerified(
+                seccompProbeFromEnv(System.getenv()));
+    }
+
+    static boolean customSeccompProfileVerified(Path probe) {
+        if (probe == null || !Files.isExecutable(probe)) {
+            return false;
+        }
+        try {
+            ProcessBuilder builder = new ProcessBuilder(
+                    probe.toString());
+            builder.environment().clear();
+            builder.environment().putAll(
+                    scrubbedEnvironment(Path.of("/tmp")));
+            builder.redirectErrorStream(true);
+            Process process = builder.start();
+            process.getOutputStream().close();
+            String output = new String(
+                    process.getInputStream().readAllBytes(),
+                    StandardCharsets.UTF_8);
+            if (!process.waitFor(10, TimeUnit.SECONDS)) {
+                process.destroyForcibly();
+                return false;
+            }
+            boolean verified = process.exitValue() == 0
+                    && output.contains(
+                            "custom-profile=verified");
+            if (!verified) {
+                System.err.println("WARNING: seccomp-probe did "
+                        + "not verify the custom profile: "
+                        + output.strip());
+            }
+            return verified;
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     /**

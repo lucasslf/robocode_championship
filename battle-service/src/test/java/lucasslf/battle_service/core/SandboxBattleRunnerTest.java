@@ -302,7 +302,7 @@ class SandboxBattleRunnerTest {
             Integer uid, SandboxBattleRunner.NetnsStrategy strategy,
             boolean prlimit, boolean processGroup) {
         return new SandboxBattleRunner.IsolationPlan(uid, 64, strategy,
-                prlimit, processGroup, true,
+                prlimit, processGroup, true, true,
                 new SandboxBattleRunner.DiskQuota(
                         true, 1024L * 1024 * 1024, Path.of("/tmp")),
                 Path.of("/usr/bin/setpriv"), Path.of("/usr/bin/unshare"),
@@ -390,7 +390,7 @@ class SandboxBattleRunnerTest {
                 Duration.ofSeconds(180), 0,
                 Path.of("/usr/bin/setpriv"), Path.of("/usr/bin/unshare"),
                 Path.of("/usr/bin/prlimit"), Path.of("/usr/bin/setsid"),
-                "net:[1]", true, tmpfsQuota(),
+                "net:[1]", true, true, tmpfsQuota(),
                 command -> command.contains("--map-root-user")
                         ? SandboxBattleRunner.ProbeResult.failed()
                         : probeOk(10001, "net:[2]"));
@@ -408,7 +408,7 @@ class SandboxBattleRunnerTest {
                 resolved.summary());
         assertTrue(resolved.summary().contains("process-group=on"),
                 resolved.summary());
-        assertTrue(resolved.summary().contains("seccomp=filter"),
+        assertTrue(resolved.summary().contains("seccomp=custom-profile"),
                 resolved.summary());
         assertTrue(resolved.summary().contains("tmpfs-cap-1024MiB"),
                 resolved.summary());
@@ -426,7 +426,7 @@ class SandboxBattleRunnerTest {
                 Duration.ofSeconds(180), 0,
                 Path.of("/usr/bin/setpriv"), Path.of("/usr/bin/unshare"),
                 null, Path.of("/usr/bin/setsid"), "net:[1]",
-                true, tmpfsQuota(),
+                true, true, tmpfsQuota(),
                 command -> probeOk(
                         command.contains("--map-root-user") ? 0 : 10001,
                         "net:[1]"));
@@ -450,7 +450,7 @@ class SandboxBattleRunnerTest {
                 10001, 64, SandboxBattleRunner.NetnsMode.AUTO,
                 Duration.ofSeconds(180), 1000,
                 Path.of("/usr/bin/setpriv"), Path.of("/usr/bin/unshare"),
-                null, null, "net:[1]", false,
+                null, null, "net:[1]", false, false,
                 SandboxBattleRunner.DiskQuota.none(),
                 command -> probeOk(
                         command.contains("--map-root-user") ? 0 : 1000,
@@ -474,7 +474,7 @@ class SandboxBattleRunnerTest {
                         .contains("tmpfs disk cap"),
                 resolved.summary());
         assertTrue(resolved.missingRequiredControls()
-                        .contains("seccomp filter"),
+                        .contains("custom seccomp profile"),
                 resolved.summary());
         assertTrue(resolved.summary().contains("required-controls=MISSING"),
                 resolved.summary());
@@ -487,7 +487,7 @@ class SandboxBattleRunnerTest {
                 Duration.ofSeconds(180), 0,
                 Path.of("/usr/bin/setpriv"), Path.of("/usr/bin/unshare"),
                 Path.of("/usr/bin/prlimit"), Path.of("/usr/bin/setsid"),
-                "net:[1]", true, tmpfsQuota(),
+                "net:[1]", true, true, tmpfsQuota(),
                 command -> probeOk(10001, "net:[1]"));
         assertEquals(1, resolved.sandboxUidCount());
         assertTrue(resolved.missingRequiredControls()
@@ -503,7 +503,7 @@ class SandboxBattleRunnerTest {
                 10001, 64, SandboxBattleRunner.NetnsMode.REQUIRED,
                 Duration.ofSeconds(180), 0,
                 Path.of("/usr/bin/setpriv"), Path.of("/usr/bin/unshare"),
-                null, null, "net:[1]", true, tmpfsQuota(),
+                null, null, "net:[1]", true, true, tmpfsQuota(),
                 command -> command.contains("/usr/bin/unshare")
                         ? SandboxBattleRunner.ProbeResult.failed()
                         : probeOk(10001, "net:[1]"));
@@ -559,6 +559,47 @@ class SandboxBattleRunnerTest {
         assertEquals(4242L, SandboxBattleRunner.parseProcStatPgid(
                 "123 (my (robot) proc) S 1 4242 4242 0 -1 4194304"));
         assertNull(SandboxBattleRunner.parseProcStatPgid("garbage"));
+    }
+
+    @Test
+    void resolveFilterWithoutCustomProfileMissesRequiredControl() {
+        // A seccomp filter is attached but the probe did not verify
+        // the custom profile (e.g. compose security_opt dropped and
+        // Docker's default profile is in effect): required
+        // isolation must fail closed, never claim the custom
+        // profile from Seccomp: 2 alone.
+        var resolved = SandboxBattleRunner.resolveIsolation(
+                10001, 64, SandboxBattleRunner.NetnsMode.OFF,
+                Duration.ofSeconds(180), 0,
+                Path.of("/usr/bin/setpriv"), Path.of("/usr/bin/unshare"),
+                Path.of("/usr/bin/prlimit"), Path.of("/usr/bin/setsid"),
+                "net:[1]", true, false, tmpfsQuota(),
+                command -> probeOk(10001, "net:[1]"));
+        assertTrue(resolved.seccompFilter());
+        assertFalse(resolved.customSeccompProfile());
+        assertTrue(resolved.missingRequiredControls()
+                        .contains("custom seccomp profile"),
+                resolved.summary());
+        assertTrue(resolved.summary().contains(
+                        "custom profile NOT verified"),
+                resolved.summary());
+    }
+
+    @Test
+    void seccompProbeEnvAndMissingHelper() {
+        assertEquals(Path.of("/usr/local/bin/seccomp-probe"),
+                SandboxBattleRunner.seccompProbeFromEnv(Map.of()));
+        assertNull(SandboxBattleRunner.seccompProbeFromEnv(
+                Map.of("BATTLE_SANDBOX_SECCOMP_PROBE", "off")));
+        assertEquals(Path.of("/opt/probe"),
+                SandboxBattleRunner.seccompProbeFromEnv(
+                        Map.of("BATTLE_SANDBOX_SECCOMP_PROBE",
+                                "/opt/probe")));
+        // Missing/disabled helper never verifies.
+        assertFalse(SandboxBattleRunner
+                .customSeccompProfileVerified(null));
+        assertFalse(SandboxBattleRunner.customSeccompProfileVerified(
+                Path.of("/nonexistent/seccomp-probe")));
     }
 
     @Test
