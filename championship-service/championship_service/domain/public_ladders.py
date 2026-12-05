@@ -24,6 +24,8 @@ from datetime import datetime, timedelta, timezone
 from itertools import combinations
 from uuid import UUID, uuid5, NAMESPACE_URL
 
+from sqlalchemy.orm import load_only
+
 from championship_service.data.events import BattleEvent
 from championship_service.domain import aps as aps_module
 from championship_service.domain.results import BattleResultRecord
@@ -273,19 +275,63 @@ def _entries(ladder, active_only=True):
     return query.all()
 
 
-def _counted_battles(ladder, entries_by_robot, records=None):
+# Columns standings/scheduler actually read. result_1/result_2 are
+# the full BattleResult JSON payloads; loading them for every
+# finished battle on every standings read dominated the query cost
+# (issue #98). Only robot_details needs them, for one robot.
+_LIGHT_COLUMNS = (
+    'battle_id', 'robot_1', 'robot_2', 'score_1', 'score_2',
+    'ladder_contexts', 'robot_1_version_id', 'robot_2_version_id',
+    'created_at', 'finished_at',
+)
+
+
+def _ladder_battle_query(statuses, with_results=False):
+    """Public-ladder battles only (ladder_contexts set), light
+    columns, current versions only. Private-ladder/legacy and
+    stale-version battles never enter the scan: a battle counts
+    only when both version ids still match a membership, so
+    filtering to the set of current version ids in SQL is exact
+    (the per-ladder membership check still runs in Python)."""
+    columns = [getattr(BattleResultRecord, name)
+               for name in _LIGHT_COLUMNS]
+    if with_results:
+        columns += [BattleResultRecord.result_1,
+                    BattleResultRecord.result_2]
+    version_ids = [row[0] for row in db.session.query(
+        PublicLadderEntry.version_id).distinct()
+        if row[0] is not None]
+    return BattleResultRecord.query.options(load_only(*columns)).filter(
+        BattleResultRecord.status.in_(statuses),
+        BattleResultRecord.ladder_contexts.isnot(None),
+        BattleResultRecord.robot_1_version_id.in_(version_ids),
+        BattleResultRecord.robot_2_version_id.in_(version_ids))
+
+
+def _counted_battles(ladder, entries_by_robot, records=None,
+                     robot_id=None):
     """Finished battles counting for this ladder with current versions.
 
     A battle counts only when both sides' version ids still match the
     memberships, so a new version starts with a clean record.
     Callers computing several ladders pass one shared records list
     instead of re-querying/re-scanning every finished battle per
-    ladder (all_standings, promotion).
+    ladder (all_standings, promotion). Without shared records the
+    query is bounded in SQL to this ladder's members (and to one
+    robot, with result payloads, for robot_details).
     """
     battles = []
     if records is None:
-        records = BattleResultRecord.query.filter_by(
-            status='finished').all()
+        member_ids = list(entries_by_robot)
+        query = _ladder_battle_query(
+            ('finished',), with_results=robot_id is not None).filter(
+                BattleResultRecord.robot_1.in_(member_ids),
+                BattleResultRecord.robot_2.in_(member_ids))
+        if robot_id is not None:
+            query = query.filter(
+                (BattleResultRecord.robot_1 == str(robot_id))
+                | (BattleResultRecord.robot_2 == str(robot_id)))
+        records = query.all()
     for record in records:
         if ladder not in (record.ladder_contexts or []):
             continue
@@ -364,7 +410,7 @@ def all_standings(config=None):
     config = config or LadderConfig.from_env()
     state = _state()
     # One finished-battles scan shared by all three ladders.
-    records = BattleResultRecord.query.filter_by(status='finished').all()
+    records = _ladder_battle_query(('finished',)).all()
     return {
         'config': config.to_dict(),
         'last_promotion_at': _iso(state.last_promotion_at),
@@ -407,8 +453,7 @@ def robot_details(ladder, robot_id):
 
     all_entries = _entries(ladder, active_only=False)
     by_robot = {entry.robot_id: entry for entry in all_entries}
-    battles = [battle for battle in _counted_battles(ladder, by_robot)
-               if str(robot_id) in (battle.robot_1, battle.robot_2)]
+    battles = _counted_battles(ladder, by_robot, robot_id=robot_id)
 
     opponents = {}
     latest_battle_at = None
@@ -518,8 +563,7 @@ def _pairing_counts_by_ladder(memberships):
     ladders from one records scan (was: one full scan per ladder
     on every scheduler tick)."""
     counts = {ladder: {} for ladder in LADDERS}
-    records = BattleResultRecord.query.filter(
-        BattleResultRecord.status.in_(('pending', 'finished'))).all()
+    records = _ladder_battle_query(('pending', 'finished')).all()
     for record in records:
         pairing = tuple(sorted((record.robot_1, record.robot_2)))
         for ladder in set(record.ladder_contexts or []):
@@ -765,7 +809,7 @@ def run_promotion(config=None, force=False, now=None, sync=True):
                     'changes': []}
 
     changes = []
-    records = BattleResultRecord.query.filter_by(status='finished').all()
+    records = _ladder_battle_query(('finished',)).all()
     for ladder in LADDERS:
         standings = ladder_standings(ladder, records=records)['divisions']
         main_rows = standings[DIVISION_MAIN]

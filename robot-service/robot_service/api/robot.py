@@ -47,7 +47,7 @@ def list_robots():
 
 
 @bp.route('/', methods=['POST'])
-@auth_service.require_auth()
+@auth_service.require_auth(scope='robots:write')
 def create_robot():
     _check_upload_rate_limit()
     try:
@@ -78,7 +78,7 @@ def robot_by_id(robot_id):
 
 
 @bp.route('/<robot_id>', methods=['PATCH'])
-@auth_service.require_auth()
+@auth_service.require_auth(scope='robots:write')
 def patch_robot(robot_id):
     robot = update_robot(
         g.current_user, robot_id, request.get_json(silent=True))
@@ -86,7 +86,7 @@ def patch_robot(robot_id):
 
 
 @bp.route('/<robot_id>', methods=['DELETE'])
-@auth_service.require_auth()
+@auth_service.require_auth(scope='robots:write')
 def remove_robot(robot_id):
     delete_robot(g.current_user, robot_id)
     return '', 204
@@ -98,7 +98,7 @@ def versions(robot_id):
 
 
 @bp.route('/<robot_id>/versions', methods=['POST'])
-@auth_service.require_auth()
+@auth_service.require_auth(scope='robots:write')
 def create_version(robot_id):
     _check_upload_rate_limit()
     try:
@@ -123,7 +123,7 @@ def create_version(robot_id):
 
 
 @bp.route('/<robot_id>/versions/<version_id>/activate', methods=['POST'])
-@auth_service.require_auth()
+@auth_service.require_auth(scope='robots:write')
 def activate(robot_id, version_id):
     version = activate_version(g.current_user, robot_id, version_id)
     return json_response(version)

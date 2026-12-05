@@ -45,6 +45,27 @@ def login():
     return jsonify(user=user.serialize(), token=token)
 
 
+@bp.route('/password', methods=['POST'])
+@auth_service.require_auth(jwt_only=True)
+def change_password():
+    data = _json_body()
+    token = auth_service.change_password(
+        g.current_user,
+        data.get('current_password'),
+        data.get('new_password'),
+    )
+    # Fresh token: the one used for this request is now revoked.
+    return jsonify(user=g.current_user.serialize(), token=token)
+
+
+@bp.route('/password-reset', methods=['POST'])
+def reset_password():
+    data = _json_body()
+    auth_service.reset_password(
+        data.get('token'), data.get('new_password'))
+    return jsonify(reset=True)
+
+
 @bp.route('/me', methods=['GET'])
 @auth_service.require_auth()
 def me():
@@ -58,7 +79,9 @@ def create_invite():
     data = request.get_json(silent=True) or {}
     expires_in_days = data.get('expires_in_days')
     if expires_in_days is not None and (
-            not isinstance(expires_in_days, int) or expires_in_days <= 0):
+            isinstance(expires_in_days, bool)
+            or not isinstance(expires_in_days, int)
+            or expires_in_days <= 0):
         raise AuthError('expires_in_days must be a positive integer')
     invite, code = auth_service.create_invite(
         g.current_user, expires_in_days=expires_in_days)
@@ -75,7 +98,9 @@ def create_invite():
 def create_api_key():
     data = _json_body()
     api_key, plaintext = auth_service.create_api_key(
-        g.current_user, data.get('name'))
+        g.current_user, data.get('name'),
+        scopes=data.get('scopes'),
+        expires_in_days=data.get('expires_in_days'))
     # The plaintext key is returned only here; only its hash is stored.
     body = api_key.serialize()
     body['api_key'] = plaintext

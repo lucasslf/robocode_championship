@@ -131,7 +131,9 @@ SCHEDULED=$($CURL "${AUTH[@]}" -X POST -H 'Content-Type: application/json' \
   -d '{"limit":1}' "$CHAMP_URL/public-ladders/schedule" | json_field "['scheduled']")
 echo "scheduled public ladder battles: $SCHEDULED"
 [ "$SCHEDULED" = "1" ] || { echo "public ladder scheduler did not schedule"; exit 1; }
-# The access-division battle (10 rounds) must finish and land in the
+# The access-division battle (35 rounds in CI via
+# PUBLIC_LADDER_ACCESS_ROUNDS, the main-division shape that
+# timed out in prod) must finish and land in the
 # human standings (dual-counted for mega, not run twice).
 BATTLES=0
 for _ in $(seq 1 300); do

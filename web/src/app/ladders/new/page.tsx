@@ -1,9 +1,11 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 
-import { createPrivateLadderAction } from "@/app/actions";
-import { EntryPicker } from "@/components/EntryPicker";
-import { HelpTip } from "@/components/HelpTip";
+import { LadderForm, type RobotWithVersions } from "@/components/LadderForm";
+import { listRobots, listVersions } from "@/lib/api";
 import { requireUser } from "@/lib/session";
+
+export const metadata: Metadata = { title: "New private ladder" };
 
 export default async function NewLadderPage({
   searchParams,
@@ -12,6 +14,14 @@ export default async function NewLadderPage({
 }) {
   const { user } = await requireUser();
   const { error } = await searchParams;
+
+  const robots = await listRobots();
+  const withVersions: RobotWithVersions[] = await Promise.all(
+    robots.map(async (robot) => ({
+      robot,
+      versions: await listVersions(robot.id).catch(() => []),
+    })),
+  );
 
   return (
     <div className="stack">
@@ -24,28 +34,12 @@ export default async function NewLadderPage({
         where the owner allows it. The ladder runs the chosen number of
         battles per pairing, then stops. Only participants can see it.
       </p>
-      {error ? <p className="alert error">{error}</p> : null}
-      <form className="stack" action={createPrivateLadderAction}>
-        <label>
-          Name
-          <input name="name" type="text" required maxLength={255} />
-        </label>
-        <label>
-          Battles per pairing (1–10)<HelpTip label="Battles per pairing" text="How many battles each pair of selected robot versions fights. More battles means steadier standings and a longer run." />
-          <input
-            name="battles_per_pairing"
-            type="number"
-            min={1}
-            max={10}
-            defaultValue={1}
-            required
-          />
-        </label>
-        <EntryPicker userId={user.id} participationLabel="private ladder" />
-        <button className="button" type="submit">
-          Create private ladder
-        </button>
-      </form>
+      <LadderForm
+        initialError={error}
+        others={withVersions.filter(({ robot }) => robot.owner_id !== user.id)}
+        own={withVersions.filter(({ robot }) => robot.owner_id === user.id)}
+        userId={user.id}
+      />
     </div>
   );
 }

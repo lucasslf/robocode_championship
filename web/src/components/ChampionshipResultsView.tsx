@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { ResponsiveTable } from "./ResponsiveTable";
 
 import type { ChampionshipResults } from "@/lib/api";
 
@@ -54,15 +55,16 @@ export function ChampionshipResultsView({
         {standings.length === 0 ? (
           <p className="muted">No robots in this ladder yet.</p>
         ) : (
-          <table>
+          <ResponsiveTable label="Private ladder standings">
+<table>
             <thead>
               <tr>
-                <th>Rank</th>
-                <th>Robot</th>
-                <th>APS</th>
-                <th>Pairings</th>
-                <th>Battles</th>
-                <th>Total score</th>
+                <th scope="col">Rank</th>
+                <th scope="col">Robot</th>
+                <th scope="col">APS</th>
+                <th scope="col">Pairings</th>
+                <th scope="col">Battles</th>
+                <th scope="col">Total score</th>
               </tr>
             </thead>
             <tbody>
@@ -78,6 +80,7 @@ export function ChampionshipResultsView({
               ))}
             </tbody>
           </table>
+</ResponsiveTable>
         )}
       </section>
 
@@ -86,15 +89,16 @@ export function ChampionshipResultsView({
         {battles.length === 0 ? (
           <p className="muted">No battles yet.</p>
         ) : (
-          <table>
+          <ResponsiveTable label="Private ladder battles">
+<table>
             <thead>
               <tr>
-                <th>Robot</th>
-                <th>Score</th>
-                <th>Robot</th>
-                <th>Score</th>
-                <th>Status</th>
-                <th>Replay</th>
+                <th scope="col">Robot</th>
+                <th scope="col">Score</th>
+                <th scope="col">Robot</th>
+                <th scope="col">Score</th>
+                <th scope="col">Status</th>
+                <th scope="col">Replay</th>
               </tr>
             </thead>
             <tbody>
@@ -116,6 +120,7 @@ export function ChampionshipResultsView({
               ))}
             </tbody>
           </table>
+</ResponsiveTable>
         )}
       </section>
     </>

@@ -1,0 +1,21 @@
+{
+  "id": "11111111-1111-1111-1111-111111111111",
+  "battle_id": "22222222-2222-2222-2222-222222222222",
+  "championship_id": "33333333-3333-3333-3333-333333333333",
+  "robot_1": "44444444-4444-4444-4444-444444444444",
+  "robot_2": "55555555-5555-5555-5555-555555555555",
+  "battle_result_robot_1": null,
+  "battle_result_robot_2": null,
+  "created_at": "2026-12-05T00:00:00+00:00",
+  "event": "BattleCreated",
+  "robot_1_url": "/_uploads/robots/a.jar",
+  "robot_2_url": "/_uploads/robots/b.jar",
+  "robot_1_name": "A",
+  "robot_2_name": "B",
+  "rounds": 35,
+  "ladder_contexts": [],
+  "robot_1_version_id": null,
+  "robot_2_version_id": null,
+  "robot_1_jar_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "robot_2_jar_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+}
