@@ -32,8 +32,8 @@ strictly anti-cheating; that needs Phase 2 out-of-process robots.
 
 import io
 import logging
-import re
 import struct
+import time
 import zipfile
 
 logger = logging.getLogger(__name__)
@@ -41,6 +41,12 @@ logger = logging.getLogger(__name__)
 MAX_JAR_BYTES = 1_048_576
 MAX_TOTAL_UNCOMPRESSED_BYTES = 10 * 1_048_576
 MAX_ENTRIES = 5000
+# Backstop for the single-worker service (#146): the size caps above
+# bound the work a scan can do, but if some future parsing path turns
+# super-linear on a crafted jar, reject it instead of blocking every
+# other request (including logins) behind it. Generous versus a
+# legitimate scan, which is well under a second.
+MAX_SCAN_SECONDS = 10.0
 
 _ROBOT_BASE_CLASSES = frozenset({
     'robocode/Robot',
@@ -396,12 +402,31 @@ def _skip_members(data, pos):
     return pos, descriptor_indices
 
 
-_DESCRIPTOR_CLASS_RE = re.compile(r'L([^;]+);')
-
-
 def _descriptor_classes(descriptor):
-    """Class names named by a field/method descriptor."""
-    return _DESCRIPTOR_CLASS_RE.findall(descriptor)
+    """Class names named by a field/method descriptor.
+
+    Linear scan (#146): the obvious regex ``L([^;]+);`` backtracks
+    quadratically on a descriptor of nothing but ``L`` characters —
+    a 65,535-byte Utf8 entry (the class-file maximum) took ~26s, and
+    a 1 MiB jar can carry ~150 such classes under the uncompressed
+    cap. ``str.find`` never rescans: each search starts after the
+    previous ``;``, and a descriptor with no ``;`` at all fails its
+    first search and stops. The result matches the regex exactly,
+    including malformed descriptors (``L;`` names nothing, ``LL;``
+    names ``L``, an unterminated ``Lfoo`` names nothing).
+    """
+    classes = []
+    pos = 0
+    while True:
+        start = descriptor.find('L', pos)
+        if start < 0:
+            return classes
+        end = descriptor.find(';', start + 1)
+        if end < 0:
+            return classes
+        if end > start + 1:
+            classes.append(descriptor[start + 1:end])
+        pos = end + 1
 
 
 def _normalize_class_name(name):
@@ -527,12 +552,19 @@ def _parse_class_unsafe(data):
     referenced_classes = {
         _normalize_class_name(_class_name(index)) for index in classes
     }
-    descriptors = [_utf(desc_index)
-                   for _name_index, desc_index in name_and_type.values()]
-    descriptors += [_utf(index) for index in method_type_descriptors]
-    descriptors += [_utf(index) for index in declared_descriptors]
-    for descriptor in descriptors:
-        referenced_classes.update(_descriptor_classes(descriptor))
+    # Dedupe by constant-pool index before scanning (#146): tens of
+    # thousands of NameAndType/field/method entries can all point at
+    # one 65k descriptor, and rescanning it per reference would
+    # multiply the work far past the class file's own size. Distinct
+    # descriptors are bounded by the Utf8 bytes in the jar, which the
+    # uncompressed-size cap already bounds.
+    descriptor_indices = {
+        desc_index for _name_index, desc_index in name_and_type.values()
+    }
+    descriptor_indices.update(method_type_descriptors)
+    descriptor_indices.update(declared_descriptors)
+    for desc_index in descriptor_indices:
+        referenced_classes.update(_descriptor_classes(_utf(desc_index)))
     members = set()
     for class_index, nt_index in refs:
         nt = name_and_type.get(nt_index)
@@ -813,6 +845,15 @@ def scan_jar_bytes(data, legacy_import=False):
 
 
 def _scan_jar_bytes(data, legacy_import=False):
+    deadline = time.monotonic() + MAX_SCAN_SECONDS
+
+    def _over_time_budget():
+        return time.monotonic() > deadline
+
+    def _time_budget_finding():
+        return [f'jar scan exceeded the {MAX_SCAN_SECONDS:g} second '
+                'time budget']
+
     if len(data) > MAX_JAR_BYTES:
         return [f'jar size {len(data)} exceeds the {MAX_JAR_BYTES} byte limit']
     try:
@@ -877,6 +918,8 @@ def _scan_jar_bytes(data, legacy_import=False):
         # budget bounds them at 10 MiB) and reused below.
         contents = {}
         for info in infos:
+            if _over_time_budget():
+                return _time_budget_finding()
             if info.filename.endswith('/'):
                 continue
             try:
@@ -930,6 +973,8 @@ def _scan_jar_bytes(data, legacy_import=False):
         # the superclass-chain check and the denylist scan.
         parsed = {}
         for entry in sorted(class_names):
+            if _over_time_budget():
+                return _time_budget_finding()
             try:
                 parsed[entry] = _parse_class(contents[entry])
             except ValueError as err:
@@ -999,6 +1044,8 @@ def _scan_jar_bytes(data, legacy_import=False):
             return findings
 
         for entry, info in sorted(parsed.items()):
+            if _over_time_budget():
+                return _time_budget_finding()
             for cls in sorted(info.classes):
                 if legacy_import and cls.split('$', 1)[0] \
                         in _LEGACY_IMPORT_WAIVED_CLASSES:

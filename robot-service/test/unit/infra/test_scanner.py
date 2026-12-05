@@ -1,15 +1,18 @@
 import io
 import struct
+import time
 import zipfile
 from pathlib import Path
 
 import pytest
 from werkzeug.datastructures import FileStorage
 
+from robot_service.infra import scanner as scanner_module
 from robot_service.infra.scanner import (
     MAX_ENTRIES,
     MAX_JAR_BYTES,
     RejectedJarError,
+    _descriptor_classes,
     scan_jar_bytes,
     scan_robot_jar,
 )
@@ -637,6 +640,64 @@ class TestDescriptorScanning:
              'Ljava/lang/invoke/MethodType;Ljava/lang/String;'
              '[Ljava/lang/Object;)Ljava/lang/invoke/CallSite;'),
         ]) == []
+
+
+class TestDescriptorScanDoS:
+    """#146: descriptor scanning must be linear, not quadratic."""
+
+    @pytest.mark.parametrize('descriptor,expected', [
+        ('', []),
+        ('I', []),
+        ('Ljava/io/File;', ['java/io/File']),
+        ('(Ljava/lang/String;[Ljava/io/File;)V',
+         ['java/lang/String', 'java/io/File']),
+        # Malformed descriptors keep the old regex's answers.
+        ('L;', []),
+        ('LL;', ['L']),
+        ('L;Lfoo;', ['foo']),
+        ('Lfoo', []),
+        ('L' * 1000, []),
+    ])
+    def test_descriptor_classes(self, descriptor, expected):
+        assert _descriptor_classes(descriptor) == expected
+
+    def test_many_max_size_l_descriptors_scan_fast(self):
+        # The crafted jar from #146: ~150 minimal classes, each with
+        # a 65,535-byte all-'L' descriptor (the Utf8 maximum), just
+        # under the 10 MiB uncompressed cap. The old regex needed
+        # ~26s per class; the linear scan finishes the jar in <1s.
+        cls, props = _benign_class_and_props()
+        entries = [
+            ('fixtures/BenignUtilRobot.class', cls),
+            ('fixtures/BenignUtilRobot.properties', props),
+        ]
+        for i in range(150):
+            entries.append((
+                f'fixtures/Evil{i}.class',
+                _class_bytes(
+                    name=f'fixtures/Evil{i}',
+                    method_types=['L' * 65535]),
+            ))
+        jar = _build_jar(entries)
+        assert len(jar) < MAX_JAR_BYTES  # compresses to almost nothing
+        start = time.monotonic()
+        assert scan_jar_bytes(jar) == []
+        assert time.monotonic() - start < 1.0
+
+    def test_repeated_reference_to_one_descriptor_scans_fast(self):
+        # Thousands of declared fields pointing at one 65k descriptor
+        # constant: deduped by index, so it is scanned once, not
+        # once per reference.
+        jar = _jar_with_evil(_class_bytes(
+            declared_fields=['L' * 65535] * 5000))
+        start = time.monotonic()
+        assert scan_jar_bytes(jar) == []
+        assert time.monotonic() - start < 1.0
+
+    def test_scan_time_budget_rejects(self, monkeypatch):
+        monkeypatch.setattr(scanner_module, 'MAX_SCAN_SECONDS', -1)
+        findings = scan_jar_bytes(_jar_bytes('BenignUtilRobot.jar'))
+        assert any('time budget' in f for f in findings), findings
 
 
 class TestManifestClassPath:
