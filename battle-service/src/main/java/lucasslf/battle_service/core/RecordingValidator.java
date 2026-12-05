@@ -953,10 +953,16 @@ final class RecordingValidator {
                     // last turn's (not yet processed this turn).
                     double[] bPrevFrom = candidateB.positionAfter(
                             turn - candidateB.turn() - 1);
-                    if (segmentsIntersect(aFrom, aTo, bFrom, bTo)
+                    // Near-collinear head-on crossings are decided
+                    // by sub-rounding offsets in the engine, so
+                    // accept segments within recording-rounding
+                    // distance, not only exact intersections.
+                    if (segmentsNear(aFrom, aTo, bFrom, bTo)
                             || (turn > candidateB.turn()
-                                    && segmentsIntersect(aFrom, aTo,
-                                            bPrevFrom, bFrom))) {
+                                    && segmentsNear(aFrom, aTo,
+                                            bPrevFrom, bFrom))
+                            || collinearTrajectories(candidateA,
+                                    candidateB, aFrom)) {
                         shotA = candidateA;
                         shotB = candidateB;
                         break;
@@ -2307,6 +2313,55 @@ final class RecordingValidator {
                 }
             }
             return true;
+        }
+
+        /**
+         * The engine's segment test divides by a near-zero
+         * determinant for (near-)collinear trajectories, so
+         * head-on bullets on the same line destroy each other
+         * even when their segments are far apart. Mirror that:
+         * parallel headings on one line (within rounding) count.
+         */
+        private static boolean collinearTrajectories(ShotState a,
+                                                     ShotState b,
+                                                     double[] aFrom) {
+            double diff = Math.abs(normalizeRelativeDeg(
+                    a.headingDeg() - b.headingDeg()));
+            if (Math.min(diff, Math.abs(diff - 180)) > 0.01) {
+                return false;
+            }
+            double rad = Math.toRadians(b.headingDeg());
+            double dx = Math.sin(rad);
+            double dy = Math.cos(rad);
+            double rx = aFrom[0] - b.x();
+            double ry = aFrom[1] - b.y();
+            return Math.abs(rx * dy - ry * dx) <= 0.05;
+        }
+
+        /** Segments cross or pass within rounding distance. */
+        private static boolean segmentsNear(double[] a, double[] b,
+                                            double[] c, double[] d) {
+            return segmentsIntersect(a, b, c, d)
+                    || Math.min(
+                            Math.min(pointSegmentDistance(a, c, d),
+                                    pointSegmentDistance(b, c, d)),
+                            Math.min(pointSegmentDistance(c, a, b),
+                                    pointSegmentDistance(d, a, b)))
+                            <= 0.05;
+        }
+
+        private static double pointSegmentDistance(double[] p,
+                                                   double[] a,
+                                                   double[] b) {
+            double dx = b[0] - a[0];
+            double dy = b[1] - a[1];
+            double lengthSq = dx * dx + dy * dy;
+            double t = lengthSq == 0 ? 0
+                    : Math.max(0, Math.min(1,
+                            ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy)
+                                    / lengthSq));
+            return Math.hypot(p[0] - (a[0] + t * dx),
+                    p[1] - (a[1] + t * dy));
         }
 
         /** Segment crossing test (engine bullet-bullet rule). */
