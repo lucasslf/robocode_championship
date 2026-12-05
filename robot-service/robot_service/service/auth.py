@@ -59,6 +59,16 @@ from robot_service.infra.rate_limit import (
 logger = logging.getLogger(__name__)
 
 USERNAME_RE = re.compile(r'^[A-Za-z0-9_.-]{3,32}$')
+# Names registration must never hand out: staff impersonation, and
+# the legacy-test-* prefix the launch cleanup inventories by
+# (docs/public-launch-checklist.md section 1) -- a public account
+# under that prefix would be mistaken for test seeding. The seeded
+# admin bypasses register(), so ADMIN_USERNAME=admin still works.
+RESERVED_USERNAMES = frozenset({
+    'admin', 'administrator', 'support', 'system', 'root',
+    'moderator', 'official',
+})
+RESERVED_USERNAME_PREFIXES = ('legacy-test-',)
 MIN_PASSWORD_LENGTH = 10
 MAX_PASSWORD_LENGTH = 256
 DEFAULT_INVITE_EXPIRY_DAYS = 7
@@ -222,6 +232,9 @@ def register(username, password, invite_code) -> User:
         'register', _client_ip(),
         _env_int('REGISTER_RATE_LIMIT_PER_HOUR', 20), 3600)
     username = normalize_username(username)
+    if username in RESERVED_USERNAMES or username.startswith(
+            RESERVED_USERNAME_PREFIXES):
+        raise AuthError('username is reserved', status=409)
     validate_password(password)
     invite = None
     now = _utcnow()

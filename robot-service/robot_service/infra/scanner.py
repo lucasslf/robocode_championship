@@ -38,6 +38,7 @@ import logging
 import struct
 import time
 import zipfile
+import zlib
 
 logger = logging.getLogger(__name__)
 
@@ -692,7 +693,8 @@ def _parse_class(data):
     """
     try:
         return _parse_class_unsafe(data)
-    except (struct.error, IndexError, UnicodeDecodeError) as err:
+    except (struct.error, IndexError, UnicodeDecodeError,
+            RecursionError) as err:
         raise ValueError(f'invalid class file ({err})')
 
 
@@ -1072,7 +1074,13 @@ def _find_robot_properties(zf, infos_by_name=None, budget=None,
                 zf, infos_by_name[name], budget - used_total)
             used_total += used
         else:
-            data = zf.read(name)
+            try:
+                data = zf.read(name)
+            except (zipfile.BadZipFile, RuntimeError,
+                    NotImplementedError, EOFError, OSError,
+                    zlib.error, KeyError) as err:
+                raise ValueError(
+                    f'unreadable jar entry {name!r}') from err
         try:
             props = _parse_properties(data)
         except ValueError as err:
@@ -1200,6 +1208,13 @@ def _scan_jar_bytes(data, legacy_import=False):
             except _OverBudget:
                 return ['total uncompressed size exceeds the '
                         f'{MAX_TOTAL_UNCOMPRESSED_BYTES} byte limit']
+            except (zipfile.BadZipFile, RuntimeError,
+                    NotImplementedError, EOFError, OSError,
+                    zlib.error):
+                # Corrupt deflate stream, bad CRC, encrypted entry,
+                # or an unsupported compression method: a malformed
+                # jar is a client error (400), not a 500.
+                return [f'unreadable jar entry {info.filename!r}']
             budget -= used
             contents[info.filename] = entry_data
 

@@ -539,3 +539,24 @@ class TestCredentialLifecycle:
         assert created.get_json()['scopes'] == [
             'robots:read', 'robots:write']
         assert created.get_json()['expires_at'] is not None
+
+
+class TestReservedUsernames:
+
+    def test_reserved_and_legacy_test_names_rejected(self, client):
+        invite = _invite_code(client)
+        for username in ('support', 'Legacy-Test-Foo'):
+            resp = client.post('/auth/register', json={
+                'username': username,
+                'password': PLAYER_PASSWORD,
+                'invite_code': invite,
+            })
+            assert resp.status_code == 409, resp.data
+            assert b'reserved' in resp.data
+        # The invite was not consumed by the rejected attempts.
+        resp = client.post('/auth/register', json={
+            'username': 'player1',
+            'password': PLAYER_PASSWORD,
+            'invite_code': invite,
+        })
+        assert resp.status_code == 201, resp.data

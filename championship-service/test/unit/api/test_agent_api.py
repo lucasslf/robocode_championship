@@ -385,3 +385,19 @@ def test_api_key_probing_rate_limited(env, monkeypatch):
     resp = env['client'].get('/budget', headers=headers)
     assert resp.status_code == 429
     assert resp.get_json()['error']['code'] == 'rate_limited'
+
+
+def test_optional_scoped_claims_forwarding_rate_limited(env, monkeypatch):
+    # The guest-readable battle-result path forwards X-Api-Key via
+    # optional_scoped_claims; it must share the forwarding cap, or
+    # it is an unthrottled key-probing oracle against robot-service.
+    battle_id = _post(env).get_json()['battles'][0]['battle_id']
+    monkeypatch.setenv('AGENT_API_KEY_RATE_LIMIT_PER_MINUTE', '2')
+    headers = {'X-Api-Key': 'read-key'}
+    for _ in range(2):
+        resp = env['client'].get('/battle/' + battle_id, headers=headers)
+        assert resp.status_code == 200, resp.data
+    resp = env['client'].get('/battle/' + battle_id, headers=headers)
+    # Over the cap the key is not forwarded: guest view, and agent
+    # battles are owner-only, so indistinguishable from missing.
+    assert resp.status_code == 404

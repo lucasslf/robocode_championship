@@ -1230,3 +1230,33 @@ class TestScannerBlindSpots:
             f'java/net/Evil{i}' for i in range(80)])
         assert len(findings) == 51, findings
         assert 'more findings' in findings[-1]
+
+
+class TestUnreadableEntries:
+    """Malformed zip entries are findings (400), never exceptions
+    escaping to a 500."""
+
+    def test_corrupt_deflate_entry_rejected(self):
+        class_bytes, props = _benign_class_and_props()
+        data = bytearray(_build_jar([
+            ('fixtures/BenignUtilRobot.properties', props),
+            ('fixtures/BenignUtilRobot.class', class_bytes),
+        ]))
+        # Flip bytes inside the first entry's compressed stream.
+        for i in range(60, 90):
+            data[i] ^= 0xFF
+        findings = scan_jar_bytes(bytes(data))
+        assert findings
+        assert 'unreadable jar entry' in findings[0]
+
+    def test_unsupported_compression_method_rejected(self):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, 'w', zipfile.ZIP_STORED) as zf:
+            zf.writestr('a/b.properties', 'robot.classname=a.B\n')
+        data = bytearray(buf.getvalue())
+        data[8:10] = (99).to_bytes(2, 'little')  # local header method
+        central = data.find(b'PK\x01\x02')
+        data[central + 10:central + 12] = (99).to_bytes(2, 'little')
+        findings = scan_jar_bytes(bytes(data))
+        assert findings
+        assert 'unreadable jar entry' in findings[0]
