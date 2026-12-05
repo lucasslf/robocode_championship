@@ -80,9 +80,10 @@ Robot jars are JVM bytecode, so Java, Kotlin, Scala, and Groovy robots
 all work as long as the jar is self-contained (shade your runtime
 dependencies in).
 
-One placeholder: robot painting (`getGraphics()`) is a no-op until a
-visualizer exists. The API is present and safe to call; it draws
-nothing yet.
+Robot painting (`onPaint` / `getGraphics()`), console output, debug
+properties, and robot colors are captured into the recording
+(schema v2, bounded — see docs/recording-schema.md) and rendered
+by the replay visualizer.
 
 ## Security posture
 

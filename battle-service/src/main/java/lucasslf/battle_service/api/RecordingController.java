@@ -96,13 +96,19 @@ public class RecordingController {
         // numbers; interleaving them made the replay flicker between
         // two timelines. First frame per turn wins.
         TreeMap<Integer, JsonNode> byTurn = new TreeMap<>();
+        com.fasterxml.jackson.databind.node.ArrayNode captureEvents =
+                MAPPER.createArrayNode();
         events.forEach(event -> {
             // Prefix filter before JSON parsing: most lines are
             // shots/hits/other rounds' turns the visualizer drops.
             String type = MongoRecordingStore.eventType(event);
+            boolean capture = "console".equals(type)
+                    || "paint".equals(type)
+                    || "robot_error".equals(type)
+                    || "debug_properties".equals(type);
             boolean wanted = "battle_started".equals(type)
                     || "round_started".equals(type)
-                    || ("turn".equals(type)
+                    || ((("turn".equals(type) || capture))
                             && MongoRecordingStore.eventRound(event) != null
                             && MongoRecordingStore.eventRound(event) == round);
             if (!wanted) {
@@ -120,6 +126,8 @@ public class RecordingController {
                         rounds[0], node.path("round").asInt(0));
                 case "turn" -> byTurn.putIfAbsent(
                         node.path("turn").asInt(0), node);
+                case "console", "paint", "robot_error",
+                        "debug_properties" -> captureEvents.add(node);
                 default -> {
                     // filtered above
                 }
@@ -151,6 +159,9 @@ public class RecordingController {
         replay.put("rounds", Math.max(rounds[0], round));
         replay.put("stride", stride);
         replay.set("frames", frames);
+        replay.put("schemaVersion",
+                started[0].path("schemaVersion").asInt(1));
+        replay.set("events", captureEvents);
         return replay;
     }
 }

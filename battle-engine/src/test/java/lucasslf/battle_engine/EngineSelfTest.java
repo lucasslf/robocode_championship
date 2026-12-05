@@ -1700,11 +1700,24 @@ public final class EngineSelfTest {
         UUID battleId = UUID.fromString("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbc");
         BattleConfig config = BattleConfig.builder().seed(5).rounds(1).build();
         GraphicsProbeRobot probe = new GraphicsProbeRobot();
-        runSpecsToString(battleId, config,
+        String recording = runSpecsToString(battleId, config,
                 RobotSpec.fromInstance("Painter", probe),
                 RobotSpec.fromInstance("NoOp", new NoOpRobot()));
         check("graphics: getGraphics() non-null", probe.sawNonNullGraphics());
         check("graphics: painting calls run without throwing", probe.paintedOk());
+        check("schema v2: version recorded",
+                recording.contains("\"schemaVersion\":2"));
+        check("schema v2: console captured",
+                recording.contains("\"type\":\"console\"")
+                        && recording.contains("probe-console-line"));
+        check("schema v2: paint captured from onPaint",
+                recording.contains("\"type\":\"paint\"")
+                        && recording.contains("paint-text"));
+        check("schema v2: colors recorded",
+                recording.contains("\"colors\":{\"body\":\"#0000ff\""));
+        check("schema v2: debug properties captured",
+                recording.contains("\"type\":\"debug_properties\"")
+                        && recording.contains("probe-value"));
     }
 
     /**

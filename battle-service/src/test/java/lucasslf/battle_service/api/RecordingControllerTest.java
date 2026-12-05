@@ -83,4 +83,23 @@ class RecordingControllerTest {
         assertNull(RecordingController.buildReplay(
                 "b1", List.of(turn(1, 0)), 1, 2));
     }
+
+    @Test
+    void includesCaptureEventsForRequestedRound() {
+        List<String> events = List.of(
+                "{\"type\":\"battle_started\",\"schemaVersion\":2,"
+                        + "\"battleId\":\"b1\",\"config\":{},"
+                        + "\"participants\":[\"A\",\"B\"]}",
+                "{\"type\":\"round_started\",\"battleId\":\"b1\",\"round\":1}",
+                turn(1, 0),
+                "{\"type\":\"console\",\"battleId\":\"b1\",\"round\":1,"
+                        + "\"turn\":0,\"robot\":\"A\",\"text\":\"hi\"}",
+                "{\"type\":\"console\",\"battleId\":\"b1\",\"round\":2,"
+                        + "\"turn\":0,\"robot\":\"A\",\"text\":\"other\"}");
+        JsonNode replay = RecordingController.buildReplay("b1", events, 1, 1);
+        assertEquals(2, replay.path("schemaVersion").asInt());
+        assertEquals(1, replay.path("events").size());
+        assertEquals("hi", replay.path("events").get(0)
+                .path("text").asText());
+    }
 }
