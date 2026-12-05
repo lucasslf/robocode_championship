@@ -1,19 +1,33 @@
+import os
+import pytest
 from sqlalchemy import create_engine, inspect, text
+from robot_service.infra.migrate import run_migrations
 
-from robot_service.infra.migrations import ensure_robot_columns
-
-
-def test_adds_missing_columns_idempotently(tmp_path):
-    engine = create_engine('sqlite:///' + str(tmp_path / 'old.db'))
+def _upgrade_old_schema(engine):
     with engine.begin() as conn:
+        conn.execute(text('DROP TABLE IF EXISTS robot_version'))
+        conn.execute(text('DROP TABLE IF EXISTS robot'))
+        conn.execute(text('DROP TABLE IF EXISTS alembic_version'))
         conn.execute(text(
             'CREATE TABLE robot (id BLOB PRIMARY KEY, '
-            'name VARCHAR(64), file_name VARCHAR(64))'))
+            'name VARCHAR(64), file_name VARCHAR(64))'
+            if engine.dialect.name == 'sqlite' else
+            'CREATE TABLE robot (id varbinary(16) PRIMARY KEY, '
+            'name varchar(64), file_name varchar(64) NOT NULL)'))
         conn.execute(text(
             'CREATE TABLE robot_version (id BLOB PRIMARY KEY, '
-            'file_name VARCHAR(128))'))
-    ensure_robot_columns(engine)
-    ensure_robot_columns(engine)  # second run is a no-op
+            'file_name VARCHAR(128))'
+            if engine.dialect.name == 'sqlite' else
+            'CREATE TABLE robot_version (id varbinary(16) PRIMARY KEY, '
+            'file_name varchar(128))'))
+        conn.execute(text(
+            "INSERT INTO robot (id, name, file_name) "
+            "VALUES (X'00112233445566778899aabbccddeeff', 'OldBot', 'old.jar')"
+            if engine.dialect.name == 'mysql' else
+            "INSERT INTO robot (id, name, file_name) "
+            "VALUES (x'00112233445566778899aabbccddeeff', 'OldBot', 'old.jar')"))
+    run_migrations(engine)
+    run_migrations(engine)  # at head: no-op
     columns = {c['name'] for c in inspect(engine).get_columns('robot')}
     assert {'owner_id', 'ai_built', 'ladder_participation',
             'private_ladder_allowed', 'created_at',
@@ -21,3 +35,17 @@ def test_adds_missing_columns_idempotently(tmp_path):
     version_columns = {c['name'] for c in
                        inspect(engine).get_columns('robot_version')}
     assert 'jar_sha256' in version_columns
+    with engine.connect() as conn:
+        assert conn.execute(text(
+            "SELECT name FROM robot WHERE name='OldBot'")).scalar() == 'OldBot'
+        assert conn.execute(text(
+            'SELECT version_num FROM alembic_version')).scalar() == '0001'
+
+def test_upgrade_old_schema_sqlite(tmp_path):
+    _upgrade_old_schema(create_engine('sqlite:///' + str(tmp_path / 'old.db')))
+
+@pytest.mark.skipif(not os.environ.get('MIGRATION_TEST_MYSQL_URL'),
+                    reason='MySQL upgrade test runs in CI')
+def test_upgrade_old_schema_mysql():
+    _upgrade_old_schema(create_engine(
+        os.environ['MIGRATION_TEST_MYSQL_URL'] + '_robot'))
