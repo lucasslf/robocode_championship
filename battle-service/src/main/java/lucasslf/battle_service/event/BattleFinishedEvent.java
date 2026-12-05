@@ -1,50 +1,72 @@
 package lucasslf.battle_service.event;
 
+import com.fasterxml.jackson.annotation.JsonProperty;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import lucasslf.battle_service.core.BattleResult;
 
-
 import java.time.LocalDateTime;
-import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
-import java.time.temporal.Temporal;
 import java.util.UUID;
 
+/**
+ * BattleFinished wire event. Serialized with Jackson
+ * (adversarial review 2026-12-04, code-quality finding 3):
+ * the old hand-rolled concatenation interpolated the robot
+ * name unescaped, so a quote/backslash in a name produced
+ * invalid JSON and the result was silently dropped downstream.
+ */
 public class BattleFinishedEvent {
 
-    private final UUID id;
-    private final UUID championshipId;
-    private final UUID battleId;
-    private final UUID robot1;
-    private final UUID robot2;
+    // Fields only, so no duplicate camelCase properties.
+    private static final ObjectMapper MAPPER = new ObjectMapper()
+            .setVisibility(com.fasterxml.jackson.annotation.PropertyAccessor.ALL,
+                    com.fasterxml.jackson.annotation.JsonAutoDetect.Visibility.NONE)
+            .setVisibility(com.fasterxml.jackson.annotation.PropertyAccessor.FIELD,
+                    com.fasterxml.jackson.annotation.JsonAutoDetect.Visibility.ANY);
+
+    @JsonProperty("id")
+    private final String id;
+    @JsonProperty("championship_id")
+    private final String championshipId;
+    @JsonProperty("battle_id")
+    private final String battleId;
+    @JsonProperty("robot_1")
+    private final String robot1;
+    @JsonProperty("robot_2")
+    private final String robot2;
+    @JsonProperty("battle_result_robot_1")
     private final BattleResult robot1BattleResult;
+    @JsonProperty("battle_result_robot_2")
     private final BattleResult robot2BattleResult;
+    @JsonProperty("event")
     private final String event = "BattleFinished";
-    private final Temporal createdAt;
+    @JsonProperty("created_at")
+    private final String createdAt;
 
     public BattleFinishedEvent(UUID championshipId, UUID robot1, UUID robot2, BattleResult robot1BattleResult, BattleResult robot2BattleResult) {
-        this.id = UUID.randomUUID();
-        this.championshipId = championshipId;
-        this.battleId = UUID.fromString(robot1BattleResult.getBattleId());
-        this.robot1 = robot1;
-        this.robot2 = robot2;
+        this.id = UUID.randomUUID().toString();
+        this.championshipId = championshipId.toString();
+        this.battleId = robot1BattleResult.getBattleId();
+        this.robot1 = robot1.toString();
+        this.robot2 = robot2.toString();
         this.robot1BattleResult = robot1BattleResult;
         this.robot2BattleResult = robot2BattleResult;
-        this.createdAt = LocalDateTime.now();
+        this.createdAt = DateTimeFormatter.ISO_DATE_TIME.format(LocalDateTime.now());
     }
 
+    /** Wire JSON for Kafka (Jackson-escaped, numeric scores). */
+    public String toJson() {
+        try {
+            return MAPPER.writeValueAsString(this);
+        } catch (JsonProcessingException e) {
+            throw new IllegalStateException(
+                    "cannot serialize BattleFinishedEvent", e);
+        }
+    }
+
+    @Override
     public String toString() {
-
-        return "{"
-                + "\"id\":\"" + id + "\""
-                + ", \"championship_id\":\"" + championshipId + "\""
-                + ", \"battle_id\":\"" + battleId + "\""
-                + ", \"robot_1\":\"" + robot1 + "\""
-                + ", \"robot_2\":\"" + robot2 + "\""
-                + ", \"battle_result_robot_1\":" + robot1BattleResult
-                + ", \"battle_result_robot_2\":" + robot2BattleResult
-                + ", \"event\":\"" + event + "\""
-                + ", \"created_at\":\"" + DateTimeFormatter.ISO_DATE_TIME.format(createdAt) + "\""
-                + "}";
+        return toJson();
     }
-
 }

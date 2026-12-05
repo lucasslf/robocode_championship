@@ -38,13 +38,25 @@ robot_message_sender = Proxy(RobotKafkaProducer)
 championship_message_sender = Proxy(ChampionshipKafkaProducer)
 
 
-def init_message_listening(app):
-    from robot_service.messaging.championship import ChampionshipKafkaConsumer
-    logger.info('Initializing message listening')
-    championship_event_consumer = ChampionshipKafkaConsumer(KafkaConsumer(
+# The running consumer, for the /health route's liveness report.
+active_consumer = None
+
+
+def _make_championship_consumer():
+    return KafkaConsumer(
         'robot-championship.championships',
         value_deserializer=lambda m: loads(m.decode('utf-8')),
         bootstrap_servers='robot-championship-kafka:9092',
         group_id='robot-service'
-    ), app)
+    )
+
+
+def init_message_listening(app):
+    global active_consumer
+    from robot_service.messaging.championship import ChampionshipKafkaConsumer
+    logger.info('Initializing message listening')
+    championship_event_consumer = ChampionshipKafkaConsumer(
+        _make_championship_consumer(), app,
+        consumer_factory=_make_championship_consumer)
+    active_consumer = championship_event_consumer
     championship_event_consumer.start()

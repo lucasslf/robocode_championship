@@ -120,3 +120,31 @@ class TestHandleChampionshipCreated:
 
         mocked_check.assert_called_once_with([robot_id])
         assert mocked_sender.send.call_args[0][0].event == 'ChampionshipValidated'
+
+
+class _Msg:
+    def __init__(self, value):
+        self.value = value
+
+
+class TestSupervision:
+    def test_poison_message_skipped_consumer_survives(self, monkeypatch):
+        app = MagicMock()
+        app.app_context.return_value.__enter__ = MagicMock(return_value=None)
+        app.app_context.return_value.__exit__ = MagicMock(return_value=False)
+        consumer = ChampionshipKafkaConsumer(
+            [_Msg({'event': 'ChampionshipCreated',
+                   'championship_id': str(uuid4()),
+                   'robots': [str(uuid4()), str(uuid4())]}),
+             _Msg({'event': 'SomethingElse'})],
+            app, sleep_fn=lambda seconds: None)
+        # Handler always raises: poison, skipped after retries; the
+        # next message still processes.
+        monkeypatch.setattr(
+            consumer, '_handle_championship_created',
+            MagicMock(side_effect=RuntimeError('poison')))
+        consumer.run()
+        health = consumer.health_snapshot()
+        assert health['messages_skipped'] == 1
+        assert health['messages_processed'] == 1
+        assert health['last_message_at'] is not None

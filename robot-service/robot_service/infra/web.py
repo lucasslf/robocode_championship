@@ -1,4 +1,4 @@
-from flask import send_from_directory
+from flask import jsonify, send_from_directory
 
 
 def init_web(app):
@@ -14,3 +14,17 @@ def init_web(app):
     def serve_robot_file(filename):
         return send_from_directory(
             app.config.get('UPLOADED_ROBOTS_DEST', '/var/files/'), filename)
+
+    @app.route('/health', methods=['GET'])
+    def health():
+        # Consumer liveness (adversarial review 2026-12-04): 503
+        # when the supervised Kafka consumer thread is not alive.
+        from robot_service.infra import kafka
+        consumer_thread = kafka.active_consumer
+        consumer = (consumer_thread.health_snapshot()
+                    if consumer_thread else None)
+        alive = bool(consumer and consumer['alive'])
+        return jsonify({
+            'status': 'ok' if alive else 'consumer_down',
+            'consumer': consumer,
+        }), 200 if alive else 503
