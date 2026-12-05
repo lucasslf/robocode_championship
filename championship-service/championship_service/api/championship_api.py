@@ -75,7 +75,7 @@ def _check_ladder_quotas(entry_count, battles_per_pairing):
                 results.ChampionshipProjection.visibility
                 == results.VISIBILITY_PRIVATE,
                 results.ChampionshipProjection.status.notin_(
-                    ('deleted', 'finished', 'invalid')),
+                    ('deleted', 'finished', 'failed', 'invalid')),
             )).scalar_one()
         if active >= per_user:
             raise ValidationError(
@@ -138,7 +138,10 @@ def _check_start_budgets(owner_id, total_battles):
     if pending_cap > 0:
         pending = db.session.execute(
             db.select(db.func.count(results.BattleResultRecord.battle_id))
-            .where(results.BattleResultRecord.status == 'pending')
+            # Retrying battles will consume compute again, so
+            # they count against the queue bound too.
+            .where(results.BattleResultRecord.status.in_(
+                ('pending', 'retrying')))
         ).scalar_one()
         if pending + total_battles > pending_cap:
             raise ApiError(
