@@ -8,6 +8,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import lucasslf.battle_service.infra.MongoRecordingStore;
 import lucasslf.battle_service.infra.RecordingStore;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -17,9 +18,13 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.time.Duration;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.TreeMap;
 import java.util.UUID;
+import java.util.concurrent.Semaphore;
 import java.util.stream.Stream;
 
 /**
@@ -43,6 +48,27 @@ public class RecordingController {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
+    // Guest-DoS bounds (security review #6): a replay parses a
+    // ~42 MB recording, so cap the round parameter, cache built
+    // replays in-process (recordings are immutable once stored),
+    // and bound how many uncached replays build concurrently.
+    // Excess requests get 429 instead of queueing unboundedly
+    // behind the single API-role instance. Cache hits bypass the
+    // semaphore. Sizes are env-tunable; 0 disables the cache.
+    static final int MAX_ROUND = 200;
+    private final int cacheMaxEntries = envInt(
+            "RECORDING_CACHE_MAX_ENTRIES", 32);
+    private final Semaphore buildPermits = new Semaphore(
+            Math.max(1, envInt("RECORDING_MAX_CONCURRENT", 4)));
+    private final Map<String, String> cache =
+            new LinkedHashMap<>(16, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(
+                        Map.Entry<String, String> eldest) {
+                    return size() > cacheMaxEntries;
+                }
+            };
+
     @Autowired
     RecordingStore recordingStore;
 
@@ -52,26 +78,57 @@ public class RecordingController {
             @PathVariable UUID battleId,
             @RequestParam(defaultValue = "1") int round,
             @RequestParam(defaultValue = "2") int stride) {
-        if (round < 1) {
+        if (round < 1 || round > MAX_ROUND) {
             throw new ResponseStatusException(
-                    HttpStatus.BAD_REQUEST, "round must be at least 1");
+                    HttpStatus.BAD_REQUEST,
+                    "round must be between 1 and " + MAX_ROUND);
         }
         if (stride < 1 || stride > 10) {
             throw new ResponseStatusException(
                     HttpStatus.BAD_REQUEST, "stride must be between 1 and 10");
         }
-        JsonNode replay;
-        try (Stream<String> events = recordingStore.readLines(battleId)) {
-            replay = buildReplay(battleId.toString(), events, round, stride);
+        String cacheKey = battleId + "/" + round + "/" + stride;
+        String body;
+        synchronized (cache) {
+            body = cacheMaxEntries > 0 ? cache.get(cacheKey) : null;
         }
-        if (replay == null) {
-            throw new ResponseStatusException(
-                    HttpStatus.NOT_FOUND, "recording not found");
+        if (body == null) {
+            if (!buildPermits.tryAcquire()) {
+                throw new ResponseStatusException(
+                        HttpStatus.TOO_MANY_REQUESTS,
+                        "too many replay requests, retry shortly");
+            }
+            try {
+                JsonNode replay;
+                try (Stream<String> events =
+                        recordingStore.readLines(battleId)) {
+                    replay = buildReplay(
+                            battleId.toString(), events, round, stride);
+                }
+                if (replay == null) {
+                    throw new ResponseStatusException(
+                            HttpStatus.NOT_FOUND, "recording not found");
+                }
+                // Return the Jackson 2 tree as raw JSON: Boot 4's
+                // web layer serializes with Jackson 3, which does
+                // not understand Jackson 2 JsonNode internals.
+                body = replay.toString();
+            } finally {
+                buildPermits.release();
+            }
+            if (cacheMaxEntries > 0) {
+                synchronized (cache) {
+                    cache.put(cacheKey, body);
+                }
+            }
         }
-        // Return the Jackson 2 tree as raw JSON: Boot 4's web layer
-        // serializes with Jackson 3, which does not understand
-        // Jackson 2 JsonNode internals.
-        return ResponseEntity.ok(replay.toString());
+        // Private: battle-service is internal and the web tier
+        // authorizes each viewer (private ladders stay private);
+        // the header only lets that tier reuse a replay briefly.
+        return ResponseEntity.ok()
+                .cacheControl(CacheControl.maxAge(Duration.ofMinutes(5))
+                        .cachePrivate())
+                .body(body);
     }
 
     static JsonNode buildReplay(
@@ -163,5 +220,13 @@ public class RecordingController {
                 started[0].path("schemaVersion").asInt(1));
         replay.set("events", captureEvents);
         return replay;
+    }
+
+    private static int envInt(String name, int fallback) {
+        try {
+            return Integer.parseInt(System.getenv(name));
+        } catch (RuntimeException e) {
+            return fallback;
+        }
     }
 }
