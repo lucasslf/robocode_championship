@@ -3,7 +3,9 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 
 import { LoginForm } from "@/components/AuthForms";
+import { registrationInviteRequired } from "@/lib/api";
 import { safeNextPath } from "@/lib/next-path";
+import { registerLinkLabel } from "@/lib/registration";
 import { getCurrentUser } from "@/lib/session";
 
 export const metadata: Metadata = { title: "Log in" };
@@ -18,6 +20,7 @@ export default async function LoginPage({
   if (await getCurrentUser().catch(() => null)) {
     redirect(nextPath ?? "/robots");
   }
+  const inviteRequired = await registrationInviteRequired();
 
   return (
     <section className="card">
@@ -29,7 +32,8 @@ export default async function LoginPage({
       ) : null}
       <LoginForm initialError={error} nextPath={nextPath} />
       <p>
-        No account? <Link href="/register">Register with an invite code</Link>
+        No account?{" "}
+        <Link href="/register">{registerLinkLabel(inviteRequired)}</Link>
         {" · "}
         <Link href="/reset-password">Reset password</Link>
       </p>

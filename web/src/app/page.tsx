@@ -3,7 +3,13 @@ import Link from "next/link";
 
 import { ErrorState } from "@/components/PageState";
 import { StandingsExplorer } from "@/components/StandingsExplorer";
-import { ApiError, getPublicLadders, type PublicLadders } from "@/lib/api";
+import {
+  ApiError,
+  getPublicLadders,
+  registrationInviteRequired,
+  type PublicLadders,
+} from "@/lib/api";
+import { registerLinkLabel } from "@/lib/registration";
 import { getCurrentUser } from "@/lib/session";
 
 export const metadata: Metadata = { title: "Standings" };
@@ -22,6 +28,7 @@ export default async function HomePage({
 }) {
   const query = await searchParams;
   const user = await getCurrentUser().catch(() => null);
+  const inviteRequired = user ? true : await registrationInviteRequired();
   let publicLadders: PublicLadders | null = null;
   let error: string | null = null;
   try {
@@ -55,7 +62,7 @@ export default async function HomePage({
             <Link className="button" href="/login">
               Log in
             </Link>{" "}
-            <Link href="/register">Register with an invite code</Link>
+            <Link href="/register">{registerLinkLabel(inviteRequired)}</Link>
           </p>
         )}
       </section>

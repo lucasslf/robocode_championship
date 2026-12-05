@@ -68,7 +68,13 @@ export function LoginForm({
   );
 }
 
-export function RegisterForm({ initialError }: { initialError?: string }) {
+export function RegisterForm({
+  initialError,
+  inviteRequired = true,
+}: {
+  initialError?: string;
+  inviteRequired?: boolean;
+}) {
   const [state, formAction, pending] = useActionState<
     RegisterFormState,
     FormData
@@ -115,16 +121,18 @@ export function RegisterForm({ initialError }: { initialError?: string }) {
           type="password"
         />
       </label>
-      <label>
-        Invite code
-        <input
-          autoComplete="off"
-          defaultValue={state.inviteCode ?? ""}
-          name="invite_code"
-          required
-          type="text"
-        />
-      </label>
+      {inviteRequired ? (
+        <label>
+          Invite code
+          <input
+            autoComplete="off"
+            defaultValue={state.inviteCode ?? ""}
+            name="invite_code"
+            required
+            type="text"
+          />
+        </label>
+      ) : null}
       <SubmitButton pendingLabel="Creating account…">
         Create account
       </SubmitButton>

@@ -92,48 +92,56 @@ No name has been chosen and no trademark search is recorded.
 Done when: the public site, domain, and docs carry the new name
 and the trademark search is on record.
 
-## 3. Accounts: OAuth vs invite-only — Decision, then Gate
+## 3. Accounts: open registration at launch — Decision made, flip is a Gate
 
-Current state: username/password only, registration invite-only
-(single-use codes, 7-day default expiry,
-`robot-service/robot_service/service/auth.py`). There is no
-email field and no mail delivery: password reset is an
-admin-issued one-time token. Sessions are Ed25519 JWTs; API
-keys are scoped, hash-stored, revocable. No OAuth code exists.
+Current state: username/password only. Registration is gated by
+`REGISTRATION_INVITE_REQUIRED` on robot-service (default `true`:
+single-use invite codes, 7-day default expiry,
+`robot-service/robot_service/service/auth.py`). The web UI mirrors
+the gate via `GET /auth/registration-config` (invite field and
+"invite-only" copy disappear when the flag is off), so there is no
+second knob to flip. There is no email field and no mail delivery:
+password reset is an admin-issued one-time token. Sessions are
+Ed25519 JWTs; API keys are scoped, hash-stored, revocable. No OAuth
+code exists.
 
-- [ ] **Decision:** launch shape. Options, in increasing scope:
-  1. Public site, invite-only accounts (current system;
-     `docs/agentic-cli.md` already sequences agent access this
-     way). Sybil resistance is the invite.
-  2. Open registration with username/password. Needs email
-     collection + verification + self-service reset mail, plus
-     signup abuse controls; the current register rate limit
-     (20/hour/IP) is not a Sybil defense on its own.
-  3. OAuth (Google and/or GitHub) as the public signup path,
-     possibly alongside invites. Gives recovery and some Sybil
-     friction without running mail infrastructure.
-- [ ] If OAuth: account linking for existing username/password
-  users (same person, one account, robots/standings intact),
-  username claiming/uniqueness against existing names, what
-  provider data is stored (subject id vs email), callback URLs
-  on the real domain (section 2), and admin bootstrap that does
-  not depend on a provider account.
-- [ ] If no OAuth and registration opens: email + reset flow is
-  a launch blocker, not polish — admin-issued resets do not
-  scale and there is currently no recovery path at all.
-- [ ] Either way: publish terms/privacy covering what account
-  data is stored (today: username, password hash, API-key
-  hashes, robots, battle history) and the `ai_built`
-  declaration rule (honor-based at launch; AI bots never enter
-  human rankings).
+**Owner decision (2026-12-05):** invite code only during tests;
+registration opens to the public at launch. No OAuth gate.
+
+- [ ] **Gate — flip at publish:** set
+  `REGISTRATION_INVITE_REQUIRED=false` in the host `.env` and
+  redeploy/restart robot-service as part of the launch sequence
+  (section 8). Until that flip, the live site stays invite-only;
+  do not flip early just because the code supports it.
+- [ ] Verify after the flip, before announcing:
+  `GET /auth/registration-config` returns
+  `{"invite_required": false}`, the `/register` page shows no
+  invite-code field, and a fresh account can register with only
+  username + password (then remove or keep that probe account
+  deliberately). Also confirm flipping back to `true` re-gates
+  registration if abuse forces a retreat — outstanding invite
+  codes are not consumed while registration is open.
+- [ ] Signup abuse controls tuned for open registration
+  (section 4): the register rate limit (20/hour/IP default) is
+  not a Sybil defense on its own, and every per-user quota
+  multiplies by accounts once anyone can register.
+- [ ] Recovery limitation accepted or closed: with no email
+  collection/verification, a forgotten password still means an
+  admin-issued reset token. Either publish that limitation with
+  the support contact (section 7) or build email + self-service
+  reset before announcing; do not leave it implicit.
+- [ ] Publish terms/privacy covering what account data is stored
+  (today: username, password hash, API-key hashes, robots,
+  battle history) and the `ai_built` declaration rule
+  (honor-based at launch; AI bots never enter human rankings).
 - [ ] Confirm deactivation semantics are the moderation lever:
   login stops immediately, API keys revoked, robots
   soft-deleted; championship-service re-checks account state
   per request. Reactivation restores login only.
 
-Done when: the launch shape is chosen and, if it differs from
-invite-only, the new path (including recovery) is built and
-tested before announcement.
+Done when: the flag is flipped at publish, open registration is
+verified end to end, and the recovery limitation is explicitly
+accepted or closed.
 
 ## 4. Rate limits, quotas, and cost — Gate
 
@@ -306,8 +314,8 @@ it, and the owner has a written procedure to follow.
 
 ## 8. Launch sequence
 
-1. Sections 2 and 3 decisions (name, account shape) — they
-   block domain, OAuth callbacks, and published policies.
+1. Section 2 decision (name) — it blocks domain and published
+   policies. Section 3 is decided: open registration at launch.
 2. Section 5 decision (Phase 1 launch vs Phase 2 wait).
 3. Legacy-test cleanup (section 1) and ladder-history call.
 4. Limits tuned in production `.env`, cost ceiling owned
@@ -316,6 +324,8 @@ it, and the owner has a written procedure to follow.
 5. Residuals from `docs/security-hardening.md` re-checked
    (Mongo auth, `ADMIN_PASSWORD` removed from host `.env`,
    deploy-role trust, digest pinning).
-6. Announce. Keep invite-only accounts until cost/queue
-   behavior is observed, then open registration if that was
-   the section 3 decision.
+6. Flip `REGISTRATION_INVITE_REQUIRED=false` in the host
+   `.env`, redeploy/restart robot-service, verify open
+   registration (section 3), then announce. Registration is
+   open from publish; if abuse or cost forces a retreat, flip
+   back to `true` (invite-only) — no code change needed.
