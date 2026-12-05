@@ -44,9 +44,12 @@ export default async function PublicLadderRobotPage({
       <section className="card">
         <h1>{name}</h1>
         <p className="muted">
-          {details.ladder_name} · {robot.division} division · rank #
-          {robot.rank} · owner {robot.owner_username ?? "—"}
-          {robot.provisional ? ` · provisional (faced ${robot.pairings} of ${robot.pairings_possible} opponents; rank uses coverage-adjusted APS)` : ""}
+          {details.ladder_name} · {robot.division} division ·{" "}
+          {robot.rank_score === null
+            ? "unranked (no battles yet)"
+            : `rank #${robot.rank} by rank score ${robot.rank_score.toFixed(1)} (coverage-adjusted APS)`}{" "}
+          · owner {robot.owner_username ?? "—"}
+          {robot.provisional && robot.rank_score !== null ? ` · provisional (faced ${robot.pairings} of ${robot.pairings_possible} opponents)` : ""}
         </p>
         <p className="tip">
           APS and PWIN compare this robot with each opponent (50 is even).
@@ -67,6 +70,10 @@ export default async function PublicLadderRobotPage({
                   ? ` ±${summary.aps_ci.toFixed(1)}`
                   : ""}
               </td>
+            </tr>
+            <tr>
+              <th scope="row">Rank score (coverage-adjusted APS)</th>
+              <td>{percent(robot.rank_score)}</td>
             </tr>
             <tr>
               <th scope="row">
@@ -114,12 +121,14 @@ export default async function PublicLadderRobotPage({
         <details className="standings-definitions">
           <summary>What these metrics mean</summary>
           <dl>
-            <dt>APS</dt>
+            <dt>Rank score</dt>
             <dd>
-              Average percentage score across opponents; rank uses
-              coverage-adjusted APS, shrunk toward 50 at low pairing
-              coverage.
+              The score rank is sorted by: APS adjusted for pairing
+              coverage, shrunk toward 50 at low coverage, so a provisional
+              robot can rank below a proven robot with lower raw APS.
             </dd>
+            <dt>APS</dt>
+            <dd>Average percentage score across opponents faced.</dd>
             <dt>PWIN</dt>
             <dd>Percentage of opponents this robot outscores on APS.</dd>
             <dt>Survival</dt>
@@ -134,8 +143,8 @@ export default async function PublicLadderRobotPage({
             </dd>
             <dt>Pairings</dt>
             <dd>
-              Distinct opponents faced out of the division size. Rank is
-              coverage-adjusted until most opponents are faced.
+              Distinct opponents faced, out of the other robots in the
+              division. Provisional means under half of them faced.
             </dd>
             <dt>Battles</dt>
             <dd>Individual counted battles fought in this ladder.</dd>

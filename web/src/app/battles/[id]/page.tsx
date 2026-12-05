@@ -19,10 +19,16 @@ export default async function BattlePage({
   searchParams,
 }: {
   params: Promise<{ id: string }>;
-  searchParams: Promise<{ round?: string }>;
+  searchParams: Promise<{ round?: string; speed?: string; paused?: string }>;
 }) {
   const { id } = await params;
-  const round = Math.max(1, Number((await searchParams).round ?? "1") || 1);
+  const query = await searchParams;
+  const round = Math.max(1, Number(query.round ?? "1") || 1);
+  const speed = [0.5, 1, 2, 4].includes(Number(query.speed))
+    ? Number(query.speed)
+    : 1;
+  const initialPlaying =
+    query.paused === "1" ? false : query.paused === "0" ? true : null;
 
   // Authorize through championship-service first: private-ladder
   // battles are 404 for non-participants, exactly like results.
@@ -45,30 +51,25 @@ export default async function BattlePage({
   const name2 = battle.robot_2_name ?? battle.robot_2.slice(0, 8);
   return (
     <div className="stack">
+      <p>
+        <Link href="/">← Public ladders</Link>
+      </p>
       <section className="card stack">
         <h1>
           {name1} vs {name2}
         </h1>
         <p className="muted">
-          {battle.score_1 ?? "—"} – {battle.score_2 ?? "—"} · {battle.status}
+          {battle.score_1 ?? "—"} – {battle.score_2 ?? "—"} ·{" "}
+          {battle.status.replace(/_/g, " ")}
         </p>
         {replay ? (
           <>
-            <BattleVisualizer replay={replay} />
-            <div className="row">
-              {round > 1 ? (
-                <Link href={`/battles/${id}?round=${round - 1}`}>
-                  ← Round {round - 1}
-                </Link>
-              ) : (
-                <span />
-              )}
-              {round < replay.rounds ? (
-                <Link href={`/battles/${id}?round=${round + 1}`}>
-                  Round {round + 1} →
-                </Link>
-              ) : null}
-            </div>
+            <BattleVisualizer
+              replay={replay}
+              battleId={id}
+              initialSpeed={speed}
+              initialPlaying={initialPlaying}
+            />
           </>
         ) : (
           <p className="muted">

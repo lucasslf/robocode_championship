@@ -58,10 +58,12 @@ export default function HelpPage() {
         <ul>
           <li>
             <strong>APS</strong> is the average percentage score across a
-            robot&apos;s opponents. Higher is better. Rank uses
-            coverage-adjusted APS, shrunk toward 50 until a robot has
-            faced most of its division, so one lucky battle cannot
-            outrank a proven robot.
+            robot&apos;s opponents. Higher is better. Rows are ranked by
+            <strong> rank score</strong> — APS adjusted for pairing
+            coverage, shrunk toward 50 until a robot has faced most of its
+            division — so a provisional robot can rank below a proven
+            robot with lower raw APS. Robots with no battles yet are
+            unranked.
           </li>
           <li>
             <strong>Pairings</strong> counts distinct opponents faced;
