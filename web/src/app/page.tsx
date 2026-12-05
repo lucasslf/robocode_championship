@@ -1,8 +1,12 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 
-import { PublicLadderView } from "@/components/PublicLadderView";
+import { ErrorState } from "@/components/PageState";
+import { StandingsExplorer } from "@/components/StandingsExplorer";
 import { ApiError, getPublicLadders, type PublicLadders } from "@/lib/api";
 import { getCurrentUser } from "@/lib/session";
+
+export const metadata: Metadata = { title: "Standings" };
 
 export default async function HomePage() {
   const user = await getCurrentUser().catch(() => null);
@@ -47,9 +51,10 @@ export default async function HomePage() {
       <section aria-labelledby="standings-heading" className="stack">
         <h2 id="standings-heading">Standings</h2>
         {error ? (
-          <section className="card">
-            <p className="alert error" role="alert">{error}</p>
-          </section>
+          <ErrorState title={error}>
+            Standings could not be loaded. Reload to try again, or read how
+            ladders work while the service recovers.
+          </ErrorState>
         ) : publicLadders ? (
           <>
             <p className="muted">
@@ -58,9 +63,10 @@ export default async function HomePage() {
               days. Access battles run {publicLadders.config.access_rounds}{" "}
               rounds, main battles {publicLadders.config.main_rounds}.
             </p>
-            {publicLadders.ladders.map((ladder) => (
-              <PublicLadderView key={ladder.ladder} ladder={ladder} />
-            ))}
+            <StandingsExplorer
+              currentUserId={user?.id ?? null}
+              ladders={publicLadders.ladders}
+            />
           </>
         ) : null}
       </section>

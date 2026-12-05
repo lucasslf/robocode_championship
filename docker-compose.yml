@@ -78,9 +78,11 @@ services:
             dockerfile: Dockerfile
         container_name: robot-service
         environment:
-            # Accounts/auth (app slice 1). Set AUTH_SECRET_KEY (32+ chars)
-            # in .env for real use; ADMIN_* seed the first admin once.
+            # Accounts/auth. robot-service is the only JWT signer
+            # (#94): AUTH_SIGNING_PRIVATE_KEY, or derived from
+            # AUTH_SECRET_KEY (32+ chars); ADMIN_* seed first admin.
             - AUTH_SECRET_KEY=${AUTH_SECRET_KEY:-}
+            - AUTH_SIGNING_PRIVATE_KEY=${AUTH_SIGNING_PRIVATE_KEY:-}
             # Kafka event signing (issue #83): dev-only default
             # keys; production requires real ones via .env.
             - EVENT_SIGNING_KEYS=${EVENT_SIGNING_KEYS:-championship-service=dev-championship-secret-change-me,battle-service=dev-battle-secret-change-me-0000,robot-service=dev-robot-secret-change-me-00000}
@@ -105,9 +107,11 @@ services:
         container_name: championship-service
         restart: on-failure
         environment:
-            # Same shared secret as robot-service: validates JWTs on
-            # championship write endpoints (app slice 4).
-            - AUTH_SECRET_KEY=${AUTH_SECRET_KEY:-}
+            # Verify-only Ed25519 public key (#94): validates JWTs
+            # but cannot mint them. Derive with scripts/auth-keys.py.
+            - AUTH_VERIFY_PUBLIC_KEY=${AUTH_VERIFY_PUBLIC_KEY:-}
+            # Kafka event signing (issue #83): dev-only default
+            # keys; production requires real ones via .env.
             - EVENT_SIGNING_KEYS=${EVENT_SIGNING_KEYS:-championship-service=dev-championship-secret-change-me,battle-service=dev-battle-secret-change-me-0000,robot-service=dev-robot-secret-change-me-00000}
             - EVENT_SIGNING_KEY_ID=championship-service
             # Private-ladder permission checks ask robot-service

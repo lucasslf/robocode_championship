@@ -1,7 +1,9 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 
 import { AdminInviteForm } from "@/components/AdminInviteForm";
+import { AdminPasswordResetForm } from "@/components/AdminPasswordResetForm";
 import { ResponsiveTable } from "@/components/ResponsiveTable";
 import { SubmitButton } from "@/components/SubmitButton";
 import {
@@ -20,6 +22,8 @@ import {
   reactivateUserAction,
   revokeInviteAction,
 } from "../actions";
+
+export const metadata: Metadata = { title: "Admin" };
 
 function ConfirmDelete({
   label,
@@ -122,6 +126,9 @@ export default async function AdminPage({
                 <td>{listed.active_api_key_count}</td>
                 <td>{listed.created_at?.slice(0, 10) ?? "—"}</td>
                 <td>
+                  {listed.is_active ? (
+                    <AdminPasswordResetForm userId={listed.id} />
+                  ) : null}
                   {listed.id === user.id ? (
                     <span className="muted">You</span>
                   ) : listed.is_active ? (
