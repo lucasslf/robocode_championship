@@ -2,13 +2,16 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import type { ReactNode } from "react";
 
+import { SiteNav } from "@/components/SiteNav";
 import { getCurrentUser } from "@/lib/session";
 
-import { logoutAction } from "./actions";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Robocode Championship",
+  title: {
+    default: "Robocode Championship",
+    template: "%s | Robocode Championship",
+  },
   description: "Upload robot jars and compete in public and private ladders.",
 };
 
@@ -18,40 +21,22 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
   return (
     <html lang="en">
       <body>
+        <a className="skip-link" href="#main">
+          Skip to content
+        </a>
         <header className="site-header">
           <Link className="brand" href="/">
             Robocode Championship
           </Link>
-          <nav>
-            <Link href="/" title="Continuous public ladder standings">Standings</Link>
-            <Link href="/help" title="How ladders, robots, and standings work">
-              Help
-            </Link>
-            {user ? (
-              <>
-                <Link href="/robots" title="Upload and manage your robot jars and versions">My robots</Link>
-                <Link href="/ladders" title="Private, finite comparisons only participants can see">My ladders</Link>
-                {user.role === "admin" ? (
-                  <Link href="/admin">Admin</Link>
-                ) : null}
-                <span className="muted">
-                  {user.username} ({user.role})
-                </span>
-                <form action={logoutAction}>
-                  <button className="button secondary" type="submit">
-                    Log out
-                  </button>
-                </form>
-              </>
-            ) : (
-              <>
-                <Link href="/login">Log in</Link>
-                <Link href="/register">Register</Link>
-              </>
-            )}
-          </nav>
+<SiteNav
+            user={
+              user ? { username: user.username, role: user.role } : null
+            }
+          />
         </header>
-        <main>{children}</main>
+        <main id="main" tabIndex={-1}>
+          {children}
+        </main>
       </body>
     </html>
   );

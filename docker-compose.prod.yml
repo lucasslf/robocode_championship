@@ -11,8 +11,9 @@
 # secrets required from .env (compose fails fast when one is missing
 # instead of starting with a dev default).
 #
-# Required in .env: DOMAIN, AUTH_SECRET_KEY (32+ chars),
-# EVENT_SIGNING_KEYS (per-service Kafka signing keys, issue #83;
+# Required in .env: DOMAIN, AUTH_SECRET_KEY (32+ chars, robot-service
+# only) or AUTH_SIGNING_PRIVATE_KEY, AUTH_VERIFY_PUBLIC_KEY,
+# EVENT_SIGNING_KEYS (per-service Kafka signing keys, issue #83),
 # MYSQL_ROOT_PASSWORD, MYSQL_DATABASE, MYSQL_USER, MYSQL_PASSWORD.
 # Optional: ADMIN_USERNAME/ADMIN_PASSWORD (first-admin seed; remove
 # the password after seeding), rate-limit and recording-retention
@@ -57,7 +58,9 @@ services:
         restart: unless-stopped
         logging: *default-logging
         environment:
+            # Only JWT signer (#94): secret/private key stays here.
             - AUTH_SECRET_KEY=${AUTH_SECRET_KEY:?set AUTH_SECRET_KEY in .env}
+            - AUTH_SIGNING_PRIVATE_KEY=${AUTH_SIGNING_PRIVATE_KEY:-}
             - EVENT_SIGNING_KEYS=${EVENT_SIGNING_KEYS:?set EVENT_SIGNING_KEYS in .env}
             - DATABASE_URL=mysql+pymysql://${MYSQL_USER:?set MYSQL_USER in .env}:${MYSQL_PASSWORD:?set MYSQL_PASSWORD in .env}@robot-service-db:3306/${MYSQL_DATABASE:?set MYSQL_DATABASE in .env}
             # Web forwards the browser IP; this service is internal
@@ -75,7 +78,8 @@ services:
         restart: unless-stopped
         logging: *default-logging
         environment:
-            - AUTH_SECRET_KEY=${AUTH_SECRET_KEY:?set AUTH_SECRET_KEY in .env}
+            # Verify-only public key (#94); never the signing secret.
+            - AUTH_VERIFY_PUBLIC_KEY=${AUTH_VERIFY_PUBLIC_KEY:?set AUTH_VERIFY_PUBLIC_KEY in .env, see scripts/auth-keys.py}
             - EVENT_SIGNING_KEYS=${EVENT_SIGNING_KEYS:?set EVENT_SIGNING_KEYS in .env}
         ports: !override []
         volumes: !override
@@ -112,15 +116,22 @@ services:
         cpus: 1.5
         environment:
             - JAVA_TOOL_OPTIONS=-Xms512m -Xmx4g
-            # Slice 5: sandbox UID drop; netns auto (probed +
-            # logged at startup). Docker smoke proved both netns
-            # chains fail under default seccomp/AppArmor without
-            # CAP_SYS_ADMIN, so required needs that platform
-            # change first (docs/battle-runner-service.md).
+            # Slice 5 + #85: per-battle leased UID pool; netns
+            # auto (probed + logged at startup). Docker smoke
+            # proved both netns chains fail under default
+            # seccomp/AppArmor without CAP_SYS_ADMIN, so netns
+            # required needs that platform change first
+            # (docs/battle-runner-service.md); the firewall below
+            # is the network control. Isolation required fails
+            # startup closed if the UID pool, process group,
+            # prlimit, tmpfs cap, or seccomp filter is missing.
             - BATTLE_SANDBOX_UID=10001
+            - BATTLE_SANDBOX_UID_COUNT=64
             - BATTLE_SANDBOX_NETNS=auto
+            - BATTLE_SANDBOX_ISOLATION=required
             # Sandbox has no network: iptables OUTPUT DROP for
-            # uid 10001, fail-closed (see docker-compose.yml).
+            # the leased UID range, fail-closed (see
+            # docker-compose.yml).
             - BATTLE_SANDBOX_FIREWALL=required
             - EVENT_SIGNING_KEYS=${EVENT_SIGNING_KEYS:?set EVENT_SIGNING_KEYS in .env}
             # Slice 6: same S3 recording store as the API role

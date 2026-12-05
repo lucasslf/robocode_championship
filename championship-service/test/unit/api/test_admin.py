@@ -1,12 +1,15 @@
 import base64
 import hashlib
-import hmac
 import json
 import time
 from datetime import datetime, timezone
 from uuid import uuid4
 
 import pytest
+from cryptography.hazmat.primitives.asymmetric.ed25519 import (
+    Ed25519PrivateKey)
+from cryptography.hazmat.primitives.serialization import (
+    Encoding, PublicFormat)
 from flask import Flask
 
 from championship_service.api import championship_api
@@ -16,13 +19,19 @@ from championship_service.infra import robot_client
 from championship_service.infra.db import init_db
 from championship_service.infra.web import init_web
 
-SECRET = 'test-secret-key-at-least-32-chars-long!!'
+# Test-only Ed25519 signing key; the service gets only the public
+# half via AUTH_VERIFY_PUBLIC_KEY, exactly like production (#94).
+_SIGNING_KEY = Ed25519PrivateKey.from_private_bytes(
+    hashlib.sha256(b'robocode-test-signing-seed').digest())
+PUBLIC_KEY = base64.urlsafe_b64encode(
+    _SIGNING_KEY.public_key().public_bytes(
+        Encoding.Raw, PublicFormat.Raw)).rstrip(b'=').decode()
 
 
 @pytest.fixture()
 def app(monkeypatch):
     monkeypatch.setenv('CHAMPIONSHIP_DATABASE_URL', 'sqlite:///:memory:')
-    monkeypatch.setenv('AUTH_SECRET_KEY', SECRET)
+    monkeypatch.setenv('AUTH_VERIFY_PUBLIC_KEY', PUBLIC_KEY)
     flask_app = Flask(__name__)
     init_db(flask_app)
     init_web(flask_app)
@@ -40,7 +49,7 @@ def _token(user_id=None, role='player'):
         raw = json.dumps(data, separators=(',', ':')).encode()
         return base64.urlsafe_b64encode(raw).rstrip(b'=').decode()
 
-    header = encode({'alg': 'HS256', 'typ': 'JWT'})
+    header = encode({'alg': 'EdDSA', 'typ': 'JWT'})
     payload = encode({
         'sub': str(user_id or uuid4()),
         'username': 'tester',
@@ -48,8 +57,7 @@ def _token(user_id=None, role='player'):
         'exp': int(time.time()) + 3600,
     })
     signature = base64.urlsafe_b64encode(
-        hmac.new(SECRET.encode(), f'{header}.{payload}'.encode(),
-                 hashlib.sha256).digest()
+        _SIGNING_KEY.sign(f'{header}.{payload}'.encode())
     ).rstrip(b'=').decode()
     return f'{header}.{payload}.{signature}'
 
@@ -207,3 +215,51 @@ class TestAccountRecheck:
         assert client.get(
             f'/championship/{championship_id}/results',
             headers=_auth(owner_id)).status_code == 404
+
+
+class TestVerifyOnlyTokens:
+    """#94: championship-service holds only the public key, so tokens
+    signed any other way (legacy HS256 shared secret, wrong Ed25519
+    key) are rejected."""
+
+    def test_hs256_token_rejected(self, app, client):
+        import hmac as hmac_module
+
+        def encode(data):
+            raw = json.dumps(data, separators=(',', ':')).encode()
+            return base64.urlsafe_b64encode(raw).rstrip(b'=').decode()
+
+        header = encode({'alg': 'HS256', 'typ': 'JWT'})
+        payload = encode({
+            'sub': str(uuid4()), 'username': 'tester', 'role': 'admin',
+            'exp': int(time.time()) + 3600})
+        signature = base64.urlsafe_b64encode(
+            hmac_module.new(
+                b'test-secret-key-at-least-32-chars-long!!',
+                f'{header}.{payload}'.encode(),
+                hashlib.sha256).digest()).rstrip(b'=').decode()
+        token = f'{header}.{payload}.{signature}'
+        assert client.get(
+            '/championship/admin',
+            headers={'Authorization': f'Bearer {token}'},
+        ).status_code == 401
+
+    def test_wrong_ed25519_key_rejected(self, app, client):
+        def encode(data):
+            raw = json.dumps(data, separators=(',', ':')).encode()
+            return base64.urlsafe_b64encode(raw).rstrip(b'=').decode()
+
+        other_key = Ed25519PrivateKey.from_private_bytes(
+            hashlib.sha256(b'attacker-key').digest())
+        header = encode({'alg': 'EdDSA', 'typ': 'JWT'})
+        payload = encode({
+            'sub': str(uuid4()), 'username': 'tester', 'role': 'admin',
+            'exp': int(time.time()) + 3600})
+        signature = base64.urlsafe_b64encode(
+            other_key.sign(f'{header}.{payload}'.encode())
+        ).rstrip(b'=').decode()
+        token = f'{header}.{payload}.{signature}'
+        assert client.get(
+            '/championship/admin',
+            headers={'Authorization': f'Bearer {token}'},
+        ).status_code == 401
