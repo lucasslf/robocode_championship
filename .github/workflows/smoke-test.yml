@@ -194,6 +194,7 @@ jobs:
           printf 'MYSQL_ROOT_PASSWORD=%s\nMYSQL_DATABASE=robot-service\nMYSQL_USER=robot-service\nMYSQL_PASSWORD=%s\n' "$DB_PASSWORD" "$DB_PASSWORD" > .env
           # Robot uploads require auth (slice 2): seed a smoke admin.
           printf 'AUTH_SECRET_KEY=smoke-secret-key-at-least-32-characters\n' >> .env
+          printf 'EVENT_SIGNING_KEYS=championship-service=smoke-championship-secret-000000,battle-service=smoke-battle-secret-0000000000,robot-service=smoke-robot-secret-00000000000\n' >> .env
           printf 'ADMIN_USERNAME=smoke-admin\n' >> .env
           printf 'ADMIN_PASSWORD=smoke-admin-password\n' >> .env
 
@@ -203,6 +204,7 @@ jobs:
         # publish only Caddy's 80/443 (web/backends stay internal).
         env:
           DOMAIN: robocode.example.com
+          EVENT_SIGNING_KEYS: championship-service=smoke-championship-secret-000000,battle-service=smoke-battle-secret-0000000000,robot-service=smoke-robot-secret-00000000000
           MYSQL_DATABASE: robot-service
           MYSQL_USER: robot-service
           MYSQL_PASSWORD: <redacted>

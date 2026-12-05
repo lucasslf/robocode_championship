@@ -183,3 +183,128 @@ class TestBattleTopicRouting:
         topics = [call[0][0] for call in send.call_args_list]
         assert topics == ['robot-championship.battles',
                           'robot-championship.championships']
+
+
+class _Msg:
+    def __init__(self, value, headers=None):
+        self.value = value
+        self.headers = headers or []
+
+
+def _signed_msg(payload, key_id):
+    # Issue #83: the live listener verifies HMAC headers over the
+    # raw payload bytes before trusting it, so supervision tests
+    # feed it signed byte messages like real producers emit.
+    from championship_service.infra.event_signing import sign_headers
+    from championship_service.utils.serializer import dumps
+    raw = dumps(payload).encode('utf-8')
+    return _Msg(raw, sign_headers(raw, key_id=key_id))
+
+
+class TestSupervision:
+    """Adversarial review: one poison message must not kill the
+    consumer thread; loop failures restart with backoff; health
+    reflects liveness."""
+
+    def _supervised_listener(self, messages, recorder=None):
+        from unittest.mock import MagicMock
+        app = MagicMock()
+        app.app_context.return_value.__enter__ = MagicMock(return_value=None)
+        app.app_context.return_value.__exit__ = MagicMock(return_value=False)
+        listener = ChampionshipKafkaListener(
+            messages, MagicMock(), app, recorder=recorder,
+            sleep_fn=lambda seconds: None)
+        return listener
+
+    def test_poison_message_skipped_consumer_survives(self):
+        good = {
+            'id': str(uuid4()), 'battle_id': str(uuid4()),
+            'championship_id': str(uuid4()), 'robot_1': str(uuid4()),
+            'robot_2': str(uuid4()),
+            'battle_result_robot_1': {'robot_name': 'A', 'score': 10},
+            'battle_result_robot_2': {'robot_name': 'B', 'score': 5},
+            'created_at': datetime.now(timezone.utc).isoformat(),
+            'event': 'BattleFinished',
+        }
+        # Handler raises for the first message every attempt (poison),
+        # then the good message must still be processed.
+        calls = []
+
+        def recorder(event):
+            calls.append(event.event)
+            if len(calls) <= 3:
+                raise RuntimeError('poison')
+
+        listener = self._supervised_listener(
+            [_signed_msg(good, 'battle-service'),
+             _signed_msg(good, 'battle-service')],
+            recorder=recorder)
+        listener.run()
+
+        health = listener.health_snapshot()
+        assert health['messages_skipped'] == 1
+        assert health['messages_processed'] == 1
+        assert health['last_message_at'] is not None
+        assert health['last_error'] is not None
+
+    def test_loop_failure_restarts_with_backoff(self):
+        sleeps = []
+        good = {
+            'id': str(uuid4()), 'battle_id': str(uuid4()),
+            'championship_id': str(uuid4()), 'robot_1': str(uuid4()),
+            'robot_2': str(uuid4()),
+            'created_at': datetime.now(timezone.utc).isoformat(),
+            'event': 'BattleCreated',
+        }
+
+        class FlakyConsumer:
+            def __iter__(self):
+                raise RuntimeError('kafka down')
+
+        from unittest.mock import MagicMock
+        app = MagicMock()
+        app.app_context.return_value.__enter__ = MagicMock(return_value=None)
+        app.app_context.return_value.__exit__ = MagicMock(return_value=False)
+        listener = ChampionshipKafkaListener(
+            FlakyConsumer(), MagicMock(), app,
+            consumer_factory=lambda: [
+                _signed_msg(good, 'championship-service')],
+            sleep_fn=sleeps.append)
+        # Second iteration uses the factory consumer; stop after it
+        # exhausts by clearing the factory via recorder side effect.
+        def recorder(event):
+            listener._consumer_factory = None
+        listener._recorder = recorder
+        listener.run()
+
+        health = listener.health_snapshot()
+        assert health['restarts'] >= 1
+        assert sleeps and sleeps[0] == listener.INITIAL_BACKOFF_SECONDS
+        assert health['messages_processed'] == 1
+
+
+class TestHealthRoute:
+    def test_health_reflects_consumer_liveness(self, monkeypatch):
+        from flask import Flask
+        from championship_service.infra import kafka, web
+        app = Flask(__name__)
+        web.init_web(app)
+        client = app.test_client()
+
+        monkeypatch.setattr(kafka, 'active_listener', None)
+        response = client.get('/health')
+        assert response.status_code == 503
+        assert response.get_json()['status'] == 'consumer_down'
+
+        fake = MagicMock()
+        fake.health_snapshot.return_value = {
+            'alive': True, 'messages_processed': 7,
+            'messages_skipped': 1, 'restarts': 2,
+            'last_message_at': '2026-12-04T00:00:00+00:00',
+        }
+        monkeypatch.setattr(kafka, 'active_listener', fake)
+        response = client.get('/health')
+        assert response.status_code == 200
+        body = response.get_json()
+        assert body['status'] == 'ok'
+        assert body['consumer']['messages_processed'] == 7

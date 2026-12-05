@@ -208,5 +208,9 @@ def decode_message(message):
             return BattleEvent.decode(message)
         elif 'Championship' in message['event']:
             return ChampionshipEvent.decode(message)
-    except Exception as ex:
-        getLogger(__name__).error(ex)
+    except Exception:
+        # Poison/legacy message: log with traceback, return None so
+        # the supervised consumer skips it instead of dying.
+        getLogger(__name__).exception(
+            'Failed to decode message: %r', message)
+        return None

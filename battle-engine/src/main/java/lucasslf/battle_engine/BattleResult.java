@@ -8,9 +8,9 @@ import java.util.UUID;
  * BattleFinished payload unchanged:
  *
  * <pre>
- * {"BattleResult":{"battleId":"...","robotName":"...","score":"...","survival":"...",
- *   "survivalBonus":"...","bulletDamage":"...","ramDamageTimes2":"...",
- *   "ramBonus":"...","firsts":"...","seconds":"..."}}
+ * {"BattleResult":{"battleId":"...","robotName":"...","score":...,"survival":...,
+ *   "survivalBonus":...,"bulletDamage":...,"ramDamageTimes2":...,
+ *   "ramBonus":...,"firsts":...,"seconds":...}}
  * </pre>
  *
  * All score components are ints, truncated from the double totals
@@ -105,23 +105,25 @@ public final class BattleResult {
     }
 
     /**
-     * The exact line format the old runner printed (string values),
-     * which battle-service's BattleManager parses. Kept so the
-     * engine stays a drop-in replacement for the runner's stdout.
+     * The stdout line battle-service parses. Strings go through
+     * {@link Json#string} (adversarial review 2026-12-04: the old
+     * concatenation interpolated robotName unescaped, so a quote
+     * or backslash in a name produced invalid JSON); numbers are
+     * numbers, not strings (the supervisor's parser accepts both).
      */
     @Override
     public String toString() {
         return "{\"BattleResult\":{"
-                + "\"battleId\":\"" + battleId + "\""
-                + ", \"robotName\":\"" + robotName + "\""
-                + ", \"score\":\"" + score + "\""
-                + ", \"survival\":\"" + survival + "\""
-                + ", \"survivalBonus\":\"" + survivalBonus + "\""
-                + ", \"bulletDamage\":\"" + bulletDamage + "\""
-                + ", \"ramDamageTimes2\":\"" + ramDamageTimes2 + "\""
-                + ", \"ramBonus\":\"" + ramBonus + "\""
-                + ", \"firsts\":\"" + firsts + "\""
-                + ", \"seconds\":\"" + seconds + "\""
+                + "\"battleId\":" + Json.string(battleId.toString())
+                + ",\"robotName\":" + Json.string(robotName)
+                + ",\"score\":" + score
+                + ",\"survival\":" + survival
+                + ",\"survivalBonus\":" + survivalBonus
+                + ",\"bulletDamage\":" + bulletDamage
+                + ",\"ramDamageTimes2\":" + ramDamageTimes2
+                + ",\"ramBonus\":" + ramBonus
+                + ",\"firsts\":" + firsts
+                + ",\"seconds\":" + seconds
                 + "}}";
     }
 }
