@@ -3,7 +3,10 @@ import os
 import pytest
 
 from championship_service.auth_tokens import verify_token
+from championship_service.api.public_ladders_api import (
+    clear_standings_cache)
 from championship_service.infra import robot_client
+from championship_service.infra.rate_limit import reset_rate_limits
 
 
 @pytest.fixture(autouse=True)
@@ -21,3 +24,14 @@ def fake_robot_service_current_user(monkeypatch):
         }
 
     monkeypatch.setattr(robot_client, 'get_current_user', get_current_user)
+
+
+@pytest.fixture(autouse=True)
+def _reset_rate_limits_and_cache():
+    # Rate-limit buckets and the standings cache are process-global
+    # by design (single-instance v1); reset between tests.
+    reset_rate_limits()
+    clear_standings_cache()
+    yield
+    reset_rate_limits()
+    clear_standings_cache()
