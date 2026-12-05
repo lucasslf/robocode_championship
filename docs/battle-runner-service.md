@@ -328,7 +328,8 @@ cheap battles and replay/storage volume.
 
 - **Crash after start = forfeit, never a reroll** (implemented
   2026-12-04): if the sandbox dies after the battle starts
-  (crash, OOM, deadline kill, invalid output/recording), the
+  (crash, OOM, deadline kill, disk-quota kill, invalid
+  output/recording), the
   battle finishes with a forfeit result instead of being voided.
   Attribution is best-effort from supervisor-visible evidence
   (instantiate failure naming a robot in stderr, trailing
@@ -338,8 +339,9 @@ cheap battles and replay/storage volume.
   are double forfeits (both 0, both flagged) — voiding would
   reward a losing robot that crashes its way out, and awarding a
   win to either side would be a coin flip. Supervisor/host
-  failure *before* sandbox start (netns unavailable in required
-  mode, temp dir, spawn failure) records no result and stays
+  failure *before* sandbox start (netns/isolation unavailable
+  in required mode, temp dir, jar copy, spawn failure) records
+  no result and stays
   retryable via pending expiry. Otherwise a losing robot crashes
   its way to fresh dice rolls.
 - Poison battles: circuit breaker per robot version — first crash
@@ -455,8 +457,9 @@ cheap battles and replay/storage volume.
      via setpriv (`BATTLE_SANDBOX_UID`, `off` disables) with
      no_new_privs, cleared groups, and an empty capability
      bounding set; the per-battle temp dir is chowned to the
-     sandbox UID (0700), engine/robot jars are readable but not
-     sandbox-writable. A separate network namespace is
+     sandbox UID (0700; per-battle leased UID since #85),
+     engine jar readable, robot jars private copies (#85). A
+     separate network namespace is
      attempted via unshare (`BATTLE_SANDBOX_NETNS=auto|off|
      required`, default auto): two chains are probed once at
      startup — drop-then-user+net-namespace (needs
@@ -480,12 +483,13 @@ cheap battles and replay/storage volume.
      prod needs a deliberate platform change: cap_add
      SYS_ADMIN on battle-runner (netns-then-drop) or relaxed
      seccomp/AppArmor (drop-then-userns); neither taken yet.
-     Residuals: no seccomp allowlist yet, no
-     hidepid (sandbox can see supervisor process metadata in
-     /proc), root filesystem not read-only, no cgroup
-     pids/memory limits beyond heap + prlimit + container CPU
-     cap, and Phase-1 in-JVM tampering is still only contained
-     (hard gate above).
+     Residuals after #85 (below): no custom seccomp allowlist
+     beyond the inherited container profile, no hidepid
+     (sandbox can see supervisor process metadata in /proc,
+     though not other battles' files), no cgroup pids/memory
+     limits beyond heap + prlimit + container CPU cap, and
+     Phase-1 in-JVM tampering is still only contained (hard
+     gate above).
    - Slice 6 (done 2026-12-04): recordings to object storage.
      Validated recordings are stored as gzipped JSONL under
      `recordings/<battleId>.jsonl.gz`; Mongo
@@ -550,10 +554,36 @@ cheap battles and replay/storage volume.
   bound, physics/energy/gun-heat continuity and shot accounting
   enforced; fabricated recordings from the review probes reject.
 - **Sandbox network**: iptables owner-match OUTPUT DROP for the
-  sandbox UID, installed by the runner entrypoint with NET_ADMIN
-  only (netns would need CAP_SYS_ADMIN). `BATTLE_SANDBOX_FIREWALL=
-  required` in compose/prod: runner refuses to start without it,
-  so sandbox code cannot reach internal services or IMDS while the
-  root supervisor keeps Kafka/Mongo/S3 access. Smoke asserts the
-  rule. Residual: same-UID cross-battle access and shared-JVM
+  sandbox UID range, installed by the runner entrypoint with
+  NET_ADMIN only (netns would need CAP_SYS_ADMIN).
+  `BATTLE_SANDBOX_FIREWALL=required` in compose/prod: runner
+  refuses to start without it, so sandbox code cannot reach
+  internal services or IMDS while the root supervisor keeps
+  Kafka/Mongo/S3 access. Smoke asserts the rule.
+- **Sandbox isolation residuals (#85)**: each battle leases a
+  distinct UID from a pool (`BATTLE_SANDBOX_UID` base 10001 +
+  `BATTLE_SANDBOX_UID_COUNT` 64; battles wait for a lease rather
+  than share), held until the battle's process group and
+  UID-owned files are cleaned up. Robot jars are private copies
+  in the battle's 0700 temp dir; the shared jar cache and the
+  filesystem recording store are supervisor-only (0700/0600).
+  The sandbox runs in its own session/process group (setsid,
+  probe-verified): timeout, output-cap, disk-quota, interrupt,
+  and normal-exit cleanup signal the whole group plus the
+  descendant snapshot, with a final leased-UID sweep for
+  daemons that escaped the group. Disk is bounded by a
+  per-battle temp-dir quota (320 MiB: recording/stdout/stderr
+  caps + scratch) and compose mounts /tmp as size-capped tmpfs
+  (1 GiB, noexec/nosuid/nodev) with a read-only rootfs and a
+  supervisor-only jar-cache tmpfs. The inherited container
+  seccomp filter is verified from /proc/self/status at startup
+  (Docker's default profile; no custom allowlist yet).
+  `BATTLE_SANDBOX_ISOLATION=required` in compose/prod fails
+  startup and battles closed if the UID pool, process group,
+  prlimit, tmpfs cap, or seccomp filter is missing; the startup
+  `SANDBOX ISOLATION:` line reports each control and
+  `required-controls=ok|MISSING[...]`. Smoke and deploy health
+  assert the line. Residuals: hidepid unavailable without
+  CAP_SYS_ADMIN (process metadata visible, files are not),
+  seccomp is the broad container profile, and shared-JVM
   Phase-1 limits remain (see review).
