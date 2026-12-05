@@ -193,11 +193,11 @@ services:
             # DROP for the sandbox UID (entrypoint, needs NET_ADMIN).
             # required = runner refuses to start without it.
             - BATTLE_SANDBOX_FIREWALL=${BATTLE_SANDBOX_FIREWALL:-required}
-        cap_add:
-            - NET_ADMIN
             # Slice 6: same recording store/volume as the API role.
             - RECORDING_STORE=${RECORDING_STORE:-fs}
             - RECORDING_FS_DIR=/recordings
+        cap_add:
+            - NET_ADMIN
         volumes:
             - recordings-data:/recordings
         depends_on:
