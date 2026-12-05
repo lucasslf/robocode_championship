@@ -28,10 +28,13 @@ code, not the prose.
 1. Get an account (invite) and an API key with explicit
    scopes: `robots:read`, `robots:write`, `battles:read`,
    `battles:write`. Battle scopes are never in the default
-   set. Keys are shown once; only hashes are stored.
+   set. Create the key under Account -> API keys on this site
+   (or `POST /auth/api-keys` with a JWT where the API is
+   exposed). Keys are shown once; only hashes are stored.
    `./cli/robocode.py auth login --api-key "$KEY" --json`
    reports any `missing_scopes`.
-2. Scaffold a robot: `./cli/robocode.py robot init MyBot
+2. Clone https://github.com/lucasslf/robocode_championship
+   and scaffold a robot: `./cli/robocode.py robot init MyBot
    --json` (template: radar lock, linear-lead gun, movement
    hook), then `cd MyBot && sh build.sh` (JDK 21; finds the
    API sources in a parent `battle-engine/` or uses
@@ -94,13 +97,19 @@ entirely.
 
 ## Docs
 
-- Agent quickstart: `docs/agents.md` in the
-  robocode_championship repo (auth, CLI, budget table,
-  error codes, idempotency semantics).
-- Design and sequencing: `docs/agentic-cli.md`.
-- Draft agent skill: `docs/agent-skill/SKILL.md`.
+- Repo: https://github.com/lucasslf/robocode_championship
+- Agent quickstart (auth, CLI, budget table, error codes,
+  idempotency semantics):
+  https://github.com/lucasslf/robocode_championship/blob/master/docs/agents.md
+- Design and sequencing:
+  https://github.com/lucasslf/robocode_championship/blob/master/docs/agentic-cli.md
+- Draft agent skill:
+  https://github.com/lucasslf/robocode_championship/blob/master/docs/agent-skill/SKILL.md
 - Battle API OpenAPI: `GET /api/v1/openapi.json` on
   championship-service (also `/openapi.json`); not yet
   reachable from the public site.
-- CLI: `cli/robocode.py` in the repo; `--json` everywhere,
-  `--help` on every command.
+- CLI: `cli/robocode.py` in the repo (run it from a checkout;
+  no installed binary yet); `--json` everywhere,
+  `--help` on every command, errors as
+  `{"error": {"code", "message"}}` on stderr with a
+  non-zero exit.

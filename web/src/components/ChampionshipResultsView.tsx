@@ -32,6 +32,29 @@ export function ChampionshipResultsView({
     championship.entries?.length || championship.robots.length;
   const humanize = (value: string) =>
     value.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase());
+  const retryingCount = battles.filter(
+    (b) => b.status === "retrying",
+  ).length;
+  const failedCount = battles.filter((b) => b.status === "failed").length;
+  // Visible retry state: which attempt, and why the last one
+  // failed before it started (infra only; a started battle always
+  // finishes by result or forfeit and is never retried).
+  const battleStatus = (battle: (typeof battles)[number]) => {
+    const reason = battle.failure_reason
+      ? humanize(battle.failure_reason).toLowerCase()
+      : null;
+    if (battle.status === "retrying") {
+      const attempt = battle.attempts ?? 1;
+      return battle.next_retry_at
+        ? `Retrying (attempt ${attempt} failed${reason ? `: ${reason}` : ""}; retry scheduled)`
+        : `Retrying (attempt ${attempt}${reason ? `; last failure: ${reason}` : ""})`;
+    }
+    if (battle.status === "failed") {
+      const attempts = battle.attempts ?? 1;
+      return `Failed (${attempts} attempt${attempts === 1 ? "" : "s"}${reason ? `: ${reason}` : ""})`;
+    }
+    return humanize(battle.status);
+  };
 
   return (
     <>
@@ -50,6 +73,18 @@ export function ChampionshipResultsView({
             {battles.filter((b) => b.status === "finished").length}/
             {battles.length} battles finished
           </span>
+          {retryingCount > 0 ? (
+            <>
+              {" "}
+              <span className="badge">{retryingCount} retrying</span>
+            </>
+          ) : null}
+          {failedCount > 0 ? (
+            <>
+              {" "}
+              <span className="badge">{failedCount} failed</span>
+            </>
+          ) : null}
         </p>
       </section>
 
@@ -145,7 +180,7 @@ export function ChampionshipResultsView({
                   <td className="num">{battle.score_1 ?? "—"}</td>
                   <td>{nameFor(battle.robot_2, battle.robot_2_name)}</td>
                   <td className="num">{battle.score_2 ?? "—"}</td>
-                  <td>{humanize(battle.status)}</td>
+                  <td>{battleStatus(battle)}</td>
                   <td>
                     {battle.status === "finished" ? (
                       <Link href={`/battles/${battle.battle_id}`}>Watch</Link>

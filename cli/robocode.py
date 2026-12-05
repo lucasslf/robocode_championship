@@ -323,14 +323,52 @@ def cmd_auth_whoami(client, args):
     return 0
 
 
+# Robot-service catalog pagination bound (one page max).
+_CATALOG_PAGE_LIMIT = 200
+_CATALOG_MAX_PAGES = 500
+
+
+def _list_all_robots(client, owner_id=None):
+    """Every robot in the bounded catalog, paging through.
+
+    `robot list` and opponent name resolution must not silently
+    stop at the first page once the catalog outgrows it."""
+    robots = []
+    seen = set()
+    offset = 0
+    for _page in range(_CATALOG_MAX_PAGES):
+        params = {'limit': _CATALOG_PAGE_LIMIT, 'offset': offset}
+        if owner_id:
+            params['owner_id'] = owner_id
+        path = '/robots/?' + urllib.parse.urlencode(params)
+        batch = client.request(client.robot_url, 'GET', path)
+        if not isinstance(batch, list):
+            raise CliError(
+                'invalid_response',
+                'robot catalog returned a non-list response')
+        for robot in batch:
+            robot_id = robot.get('id') if isinstance(robot, dict) \
+                else None
+            if robot_id is not None:
+                if robot_id in seen:
+                    continue
+                seen.add(robot_id)
+            robots.append(robot)
+        offset += len(batch)
+        if len(batch) < _CATALOG_PAGE_LIMIT:
+            return robots
+    raise CliError(
+        'invalid_response',
+        'robot catalog exceeds the pagination bound')
+
+
 def cmd_robot_list(client, args):
-    path = '/robots/'
+    owner_id = None
     if args.mine:
         me = client.request(client.robot_url, 'GET', '/auth/me',
                             require_key=True)
         owner_id = (me.get('user') or {}).get('id')
-        path += '?' + urllib.parse.urlencode({'owner_id': owner_id})
-    emit(client.request(client.robot_url, 'GET', path))
+    emit(_list_all_robots(client, owner_id=owner_id))
     return 0
 
 
@@ -383,7 +421,7 @@ def _resolve_opponent(client, vs):
         return vs
     except ValueError:
         pass
-    robots = client.request(client.robot_url, 'GET', '/robots/')
+    robots = _list_all_robots(client)
     matches = [r for r in robots if r.get('name') == vs]
     if not matches:
         raise CliError('robot_not_found',
@@ -504,19 +542,24 @@ def cmd_budget(client, args):
 # --- argument parsing --------------------------------------------------
 
 class _Parser(argparse.ArgumentParser):
-    """Usage errors as JSON on stderr (exit 2), like every other
-    CLI error, so agents never have to parse argparse prose.
-    --help stays human-readable text."""
+    """ArgumentParser whose usage errors honour the CLI contract:
+    with --json (or stderr piped, the agent case) errors are
+    {"error": {"code": "usage_error", ...}} on stderr, exit 2,
+    instead of argparse prose an agent cannot parse. --help stays
+    human-readable prose on stdout."""
+
+    json_errors = False
 
     def error(self, message):
-        print(json.dumps({'error': {
-            'code': 'usage_error',
-            'message': message + ' (see --help)'}}),
-            file=sys.stderr)
-        raise SystemExit(2)
+        if self.json_errors or not sys.stderr.isatty():
+            _emit_error(CliError('usage_error', message))
+            raise SystemExit(2)
+        super().error(message)
 
 
-def build_parser():
+def build_parser(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    _Parser.json_errors = '--json' in argv
     json_parent = _Parser(add_help=False)
     json_parent.add_argument(
         '--json', action='store_true',
@@ -755,7 +798,7 @@ def _validate_args(args):
 
 
 def main(argv=None):
-    parser = build_parser()
+    parser = build_parser(argv)
     args = parser.parse_args(argv)
     error = _validate_args(args)
     if error is not None:

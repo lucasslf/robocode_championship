@@ -143,6 +143,28 @@ ensure_running() {
     echo "deploy: WARNING compose up failed; manual recovery needed" >&2
 }
 
+# Record the deploy outcome for scripts/monitor-host.py
+# (docs/monitoring-alerting.md): a failed deploy otherwise only
+# exists in the GitHub Actions log, so nothing on the host can
+# alert on "master is not deployed". Best effort and atomic
+# (tmp + rename); never changes the deploy's exit code. SHAs are
+# hex-validated before they enter the JSON.
+write_deploy_status() { # status
+  local sha_out="$SHA" prev_out="$PREV_SHA" tmp
+  case "$sha_out" in *[!0-9a-f]*|'') sha_out="unknown" ;; esac
+  case "$prev_out" in *[!0-9a-f]*|'') prev_out="unknown" ;; esac
+  tmp="$DEPLOY_ROOT/.last-deploy.json.tmp.$$"
+  if printf '{"status":"%s","sha":"%s","prev_sha":"%s","finished_utc":"%s"}\n' \
+       "$1" "$sha_out" "$prev_out" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+       > "$tmp" 2>/dev/null; then
+    mv -f "$tmp" "$DEPLOY_ROOT/.last-deploy.json" 2>/dev/null \
+      || rm -f "$tmp"
+  else
+    rm -f "$tmp"
+  fi
+  return 0
+}
+
 # --- Pre-deploy backup of all state ---------------------------------
 # Directory $BACKUP_ROOT/predeploy-<utc>-<prev-sha>-<pid>/ with
 # mysql.sql.gz, championship.db, mongo.archive.gz,
@@ -611,6 +633,7 @@ main() {
 
   if ! backup_state; then
     echo "deploy: ABORTED, pre-deploy backup failed; nothing changed" >&2
+    write_deploy_status backup_aborted
     # A previous failed deploy may have left containers stopped;
     # restarting the current checkout is safe and may revive prod.
     ensure_running
@@ -619,6 +642,7 @@ main() {
 
   if deploy_sha "$SHA" "new" 300; then
     prune_old_images
+    write_deploy_status success
     echo "deploy: SUCCESS $SHA"
     exit 0
   fi
@@ -626,10 +650,15 @@ main() {
   echo "deploy: FAILED for $SHA" >&2
   if [ -z "$PREV_SHA" ] || [ "$PREV_SHA" = "$SHA" ]; then
     echo "deploy: no previous SHA to roll back to" >&2
+    write_deploy_status failed_no_rollback
     exit 1
   fi
   echo "deploy: rolling back to $PREV_SHA" >&2
-  rollback
+  if rollback; then
+    write_deploy_status failed_rolled_back
+  else
+    write_deploy_status rollback_failed
+  fi
   exit 1
 }
 

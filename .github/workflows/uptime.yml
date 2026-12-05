@@ -1,0 +1,44 @@
+name: Uptime
+
+# External uptime check (docs/monitoring-alerting.md): the host
+# monitor cannot report a dead host, so GitHub polls the public
+# site from outside every 15 minutes. A failed run is the alert
+# (GitHub notification settings decide whether that reaches the
+# owner -- verify them; that part is not repo-controllable).
+# Scheduled workflows only run from the default branch, can be
+# delayed under load, and are disabled after long repo inactivity
+# on public repos, so this is a backstop, not a paging system.
+#
+# URL: repo variable PUBLIC_SITE_URL when set (set it at the
+# brand/domain launch), else the current unlisted host, matching
+# the external health check in deploy.yml.
+on:
+  schedule:
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: uptime
+  cancel-in-progress: false
+
+jobs:
+  uptime:
+    name: Public site uptime
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      SITE_URL: ${{ vars.PUBLIC_SITE_URL || 'https://15-157-82-230.sslip.io/' }}
+    steps:
+      - name: Check public site returns 200
+        run: |
+          for i in 1 2 3; do
+            code=$(curl -s -o /dev/null -w '%{http_code}' \
+              --max-time 15 "$SITE_URL" || echo 000)
+            echo "attempt $i: $code"
+            [ "$code" = "200" ] && exit 0
+            [ "$i" -lt 3 ] && sleep 20
+          done
+          echo "::error::public site did not return 200"
+          exit 1

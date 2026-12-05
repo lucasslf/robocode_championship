@@ -453,4 +453,53 @@ class RecordingControllerTest {
         controller.cachePut("big", "12345678901");
         assertNull(controller.cacheGet("big"));
     }
+
+    /** Watch-link hiding: existence check returns only the ids
+     * whose recording is still stored, deduped. */
+    @Test
+    void recordingsExistReturnsStoredSubset() throws Exception {
+        UUID stored = UUID.randomUUID();
+        UUID purged = UUID.randomUUID();
+        RecordingStore store = new RecordingStore() {
+            @Override
+            public void write(UUID battleId, List<String> events) {
+            }
+
+            @Override
+            public Stream<String> readLines(UUID battleId) {
+                return Stream.empty();
+            }
+
+            @Override
+            public boolean exists(UUID battleId) {
+                return battleId.equals(stored);
+            }
+
+            @Override
+            public void delete(UUID battleId) {
+            }
+
+            @Override
+            public List<RecordingInfo> list() {
+                return List.of();
+            }
+        };
+        RecordingController controller = new RecordingController(store);
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        JsonNode request = mapper.readTree(
+                "{\"battle_ids\":[\"" + purged + "\",\"" + stored
+                        + "\",\"" + stored + "\"]}");
+        JsonNode body = mapper.readTree(
+                controller.recordingsExist(request).getBody());
+        assertEquals(1, body.path("existing_battle_ids").size());
+        assertEquals(stored.toString(),
+                body.path("existing_battle_ids").get(0).asText());
+
+        JsonNode bad = mapper.readTree(
+                "{\"battle_ids\":[\"not-a-uuid\"]}");
+        ResponseStatusException error = assertThrows(
+                ResponseStatusException.class,
+                () -> controller.recordingsExist(bad));
+        assertEquals(HttpStatus.BAD_REQUEST, error.getStatusCode());
+    }
 }

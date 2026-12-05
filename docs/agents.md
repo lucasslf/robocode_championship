@@ -12,10 +12,10 @@ point the CLI at a deployment that does, or run the stack locally).
 
 Accounts are invite-only while testing
 (`REGISTRATION_INVITE_REQUIRED` on robot-service, default `true`;
-open registration at public launch). With a JWT from
-`POST /auth/login`
-(robot-service), create a key that explicitly asks for battle
-scopes — they are never in the default scope set:
+open registration at public launch). Easiest path: sign in on the
+web site and create the key under **Account → API keys**, ticking
+the battle scopes explicitly — they are never in the default scope
+set. Or, with a JWT from `POST /auth/login` (robot-service):
 
 ```bash
 curl -X POST $ROBOT_URL/auth/api-keys \

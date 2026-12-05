@@ -397,3 +397,39 @@ def test_robot_init_next_steps_point_at_built_jar(capsys, tmp_path):
     assert steps[0] == f'cd {target} && sh build.sh'
     assert f'{target}/MyBot_1.0.jar' in steps[1]
     assert './cli/robocode.py' in steps[1]
+
+def test_usage_errors_are_json_with_json_flag(capsys):
+    # Agents parse stderr as {"error": {...}}; argparse prose for a
+    # typo'd command or a missing flag would break that contract.
+    for argv in (['nonsense', '--json'], ['battle', 'run', '--json']):
+        with pytest.raises(SystemExit) as excinfo:
+            cli.main(argv)
+        assert excinfo.value.code == 2
+        err = capsys.readouterr().err
+        assert json.loads(err)['error']['code'] == 'usage_error'
+
+
+def test_robot_list_pages_through_bounded_catalog():
+    """Catalog pages are bounded server-side; the CLI must walk
+    limit/offset instead of showing only the first page."""
+    all_robots = [{'id': str(i), 'name': f'Bot{i}'}
+                  for i in range(201)]
+    calls = []
+
+    class StubClient:
+        robot_url = 'http://robot-service'
+
+        def request(self, base_url, method, path, **kwargs):
+            calls.append(path)
+            query = dict(
+                pair.split('=', 1)
+                for pair in path.split('?', 1)[1].split('&'))
+            offset = int(query['offset'])
+            limit = int(query['limit'])
+            assert limit == 200
+            return all_robots[offset:offset + limit]
+
+    robots = cli._list_all_robots(StubClient())
+    assert robots == all_robots
+    assert len(calls) == 2
+    assert 'offset=200' in calls[1]
