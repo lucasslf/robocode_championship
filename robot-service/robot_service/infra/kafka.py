@@ -12,6 +12,11 @@ from robot_service.utils.serializer import dumps
 logger = logging.getLogger(__name__)
 
 
+def _bootstrap_servers():
+    return os.environ.get(
+        'KAFKA_BOOTSTRAP_SERVERS', 'robot-championship-kafka:9092')
+
+
 def _send_timeout_seconds():
     try:
         return max(1.0, float(os.environ.get(
@@ -50,7 +55,7 @@ class _AwaitingProducer(KafkaProducer):
 
     def __init__(self):
         super().__init__(
-            bootstrap_servers='robot-championship-kafka:9092',
+            bootstrap_servers=_bootstrap_servers(),
             **_PRODUCER_CONFIG,
         )
 
@@ -83,7 +88,7 @@ active_consumer = None
 def _make_championship_consumer():
     return KafkaConsumer(
         'robot-championship.championships',
-        bootstrap_servers='robot-championship-kafka:9092',
+        bootstrap_servers=_bootstrap_servers(),
         group_id='robot-service'
     )
 

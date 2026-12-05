@@ -1,3 +1,5 @@
+import { cache } from "react";
+
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 
@@ -52,18 +54,25 @@ export async function clearSession(): Promise<void> {
   store.delete(COOKIE_NAME);
 }
 
-export async function getCurrentUser(): Promise<User | null> {
-  const token = await sessionToken();
-  if (!token) return null;
-  try {
-    return await currentUser(token);
-  } catch (error) {
-    if (error instanceof ApiError && (error.status === 401 || error.status === 403)) {
-      return null;
+// Memoized per request (#163): layout + page each called this,
+// doubling /auth/me round trips per render.
+export const getCurrentUser = cache(
+  async (): Promise<User | null> => {
+    const token = await sessionToken();
+    if (!token) return null;
+    try {
+      return await currentUser(token);
+    } catch (error) {
+      if (
+        error instanceof ApiError &&
+        (error.status === 401 || error.status === 403)
+      ) {
+        return null;
+      }
+      throw error;
     }
-    throw error;
-  }
-}
+  },
+);
 
 export async function requireUser(): Promise<{ user: User; token: string }> {
   const token = await sessionToken();

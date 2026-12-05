@@ -19,7 +19,7 @@ def _json_body():
 
 @bp.errorhandler(AuthError)
 def handle_auth_error(error):
-    response = jsonify(error=error.message)
+    response = jsonify(error=error.message, code=error.code)
     if error.retry_after:
         response.headers['Retry-After'] = str(error.retry_after)
     return response, error.status

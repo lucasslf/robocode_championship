@@ -113,6 +113,8 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
       headers: requestHeaders,
       body,
       cache: "no-store",
+      // A hung backend must not hang the SSR render forever (#163).
+      signal: AbortSignal.timeout(30_000),
     });
   } catch {
     throw new ApiError(
@@ -207,6 +209,15 @@ export function getRobot(robotId: string) {
   return request<Robot>(`/robots/${encodeURIComponent(robotId)}`);
 }
 
+export function listVersionsBatch(
+  robotIds: string[],
+): Promise<Record<string, RobotVersion[]>> {
+  if (robotIds.length === 0) return Promise.resolve({});
+  return request<Record<string, RobotVersion[]>>(
+    `/robots/versions?ids=${robotIds.map(encodeURIComponent).join(",")}`,
+  );
+}
+
 export function listVersions(robotId: string) {
   return request<RobotVersion[]>(
     `/robots/${encodeURIComponent(robotId)}/versions`,
@@ -272,10 +283,18 @@ export type ChampionshipEntry = {
   url: string | null;
 };
 
+export type ChampionshipStatus =
+  | "pending"
+  | "ready"
+  | "invalid"
+  | "started"
+  | "finished"
+  | "deleted";
+
 export type Championship = {
   id: string;
   name: string | null;
-  status: string;
+  status: ChampionshipStatus;
   robots: string[];
   entries: ChampionshipEntry[];
   participant_owner_ids: string[];
@@ -291,7 +310,7 @@ export type BattleResult = {
   championship_id: string;
   robot_1: string;
   robot_2: string;
-  status: string;
+  status: "pending" | "finished" | "failed";
   robot_1_name: string | null;
   robot_2_name: string | null;
   score_1: number | null;

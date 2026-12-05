@@ -7,7 +7,6 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import lucasslf.battle_service.infra.MongoRecordingStore;
 import lucasslf.battle_service.infra.RecordingStore;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -80,8 +79,11 @@ public class RecordingController {
                 }
             };
 
-    @Autowired
-    RecordingStore recordingStore;
+    private final RecordingStore recordingStore;
+
+    public RecordingController(RecordingStore recordingStore) {
+        this.recordingStore = recordingStore;
+    }
 
     @GetMapping(value = "/battles/{battleId}/recording",
             produces = MediaType.APPLICATION_JSON_VALUE)

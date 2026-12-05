@@ -94,42 +94,42 @@ class SandboxBattleRunnerTest {
     @Test
     void deadlineAndHeapEnvParsing() {
         assertEquals(Duration.ofSeconds(180),
-                SandboxBattleRunner.deadlineFromEnv(Map.of()));
-        assertEquals(Duration.ofSeconds(45), SandboxBattleRunner.deadlineFromEnv(
+                SandboxConfig.deadlineFromEnv(Map.of()));
+        assertEquals(Duration.ofSeconds(45), SandboxConfig.deadlineFromEnv(
                 Map.of("BATTLE_DEADLINE_SECONDS", "45")));
-        assertEquals(Duration.ofSeconds(180), SandboxBattleRunner.deadlineFromEnv(
+        assertEquals(Duration.ofSeconds(180), SandboxConfig.deadlineFromEnv(
                 Map.of("BATTLE_DEADLINE_SECONDS", "soon")));
-        assertEquals(Duration.ofSeconds(180), SandboxBattleRunner.deadlineFromEnv(
+        assertEquals(Duration.ofSeconds(180), SandboxConfig.deadlineFromEnv(
                 Map.of("BATTLE_DEADLINE_SECONDS", "-5")));
 
         assertEquals(Duration.ofSeconds(25),
-                SandboxBattleRunner.deadlinePerRoundFromEnv(Map.of()));
+                SandboxConfig.deadlinePerRoundFromEnv(Map.of()));
         assertEquals(Duration.ofSeconds(10),
-                SandboxBattleRunner.deadlinePerRoundFromEnv(
+                SandboxConfig.deadlinePerRoundFromEnv(
                         Map.of("BATTLE_DEADLINE_PER_ROUND_SECONDS", "10")));
         assertEquals(Duration.ofSeconds(25),
-                SandboxBattleRunner.deadlinePerRoundFromEnv(
+                SandboxConfig.deadlinePerRoundFromEnv(
                         Map.of("BATTLE_DEADLINE_PER_ROUND_SECONDS", "soon")));
         assertEquals(Duration.ofSeconds(25),
-                SandboxBattleRunner.deadlinePerRoundFromEnv(
+                SandboxConfig.deadlinePerRoundFromEnv(
                         Map.of("BATTLE_DEADLINE_PER_ROUND_SECONDS", "0")));
 
-        assertEquals("512m", SandboxBattleRunner.xmxFromEnv(Map.of()));
-        assertEquals("1g", SandboxBattleRunner.xmxFromEnv(
+        assertEquals("512m", SandboxConfig.xmxFromEnv(Map.of()));
+        assertEquals("1g", SandboxConfig.xmxFromEnv(
                 Map.of("BATTLE_SANDBOX_XMX", "1g")));
         // Flag-smuggling attempts fall back to the default.
-        assertEquals("512m", SandboxBattleRunner.xmxFromEnv(
+        assertEquals("512m", SandboxConfig.xmxFromEnv(
                 Map.of("BATTLE_SANDBOX_XMX", "512m -Dfoo=bar")));
     }
 
     @Test
     void jvmFlagsEnvParsing() {
         assertEquals(List.of("-XX:TieredStopAtLevel=1"),
-                SandboxBattleRunner.jvmFlagsFromEnv(Map.of()));
-        assertEquals(List.of(), SandboxBattleRunner.jvmFlagsFromEnv(
+                SandboxConfig.jvmFlagsFromEnv(Map.of()));
+        assertEquals(List.of(), SandboxConfig.jvmFlagsFromEnv(
                 Map.of("BATTLE_SANDBOX_JVM_FLAGS", "off")));
         assertEquals(List.of("-XX:+UseSerialGC", "-Xss512k"),
-                SandboxBattleRunner.jvmFlagsFromEnv(Map.of(
+                SandboxConfig.jvmFlagsFromEnv(Map.of(
                         "BATTLE_SANDBOX_JVM_FLAGS",
                         "-XX:+UseSerialGC -Xss512k")));
         // Anything that changes what code runs (or disables
@@ -137,8 +137,8 @@ class SandboxBattleRunnerTest {
         for (String bad : List.of("-jar /tmp/evil.jar", "-cp /tmp",
                 "-javaagent:/tmp/a.jar", "-Dfoo=bar", "-Xverify:none",
                 "TieredStopAtLevel=1")) {
-            assertEquals(SandboxBattleRunner.DEFAULT_JVM_FLAGS,
-                    SandboxBattleRunner.jvmFlagsFromEnv(
+            assertEquals(SandboxConfig.DEFAULT_JVM_FLAGS,
+                    SandboxConfig.jvmFlagsFromEnv(
                             Map.of("BATTLE_SANDBOX_JVM_FLAGS", bad)),
                     bad);
         }
@@ -150,26 +150,26 @@ class SandboxBattleRunnerTest {
         Duration perRound = Duration.ofSeconds(25);
         // Access division: per-round term already above the base.
         assertEquals(Duration.ofSeconds(250),
-                SandboxBattleRunner.effectiveDeadline(base, perRound, 10));
+                SandboxConfig.effectiveDeadline(base, perRound, 10));
         // Main division regression: 35 rounds at ~9s/round observed
         // (~320s) must fit; the old flat 180s cap killed these.
         assertEquals(Duration.ofSeconds(875),
-                SandboxBattleRunner.effectiveDeadline(base, perRound, 35));
+                SandboxConfig.effectiveDeadline(base, perRound, 35));
         assertEquals(Duration.ofSeconds(1250),
-                SandboxBattleRunner.effectiveDeadline(base, perRound, 50));
+                SandboxConfig.effectiveDeadline(base, perRound, 50));
         // Base is a floor for short battles / startup overhead.
         assertEquals(base,
-                SandboxBattleRunner.effectiveDeadline(base, perRound, 1));
+                SandboxConfig.effectiveDeadline(base, perRound, 1));
         assertEquals(base,
-                SandboxBattleRunner.effectiveDeadline(base, perRound, 0));
+                SandboxConfig.effectiveDeadline(base, perRound, 0));
         // Env overrides compose the same way.
         assertEquals(Duration.ofSeconds(350),
-                SandboxBattleRunner.effectiveDeadline(
+                SandboxConfig.effectiveDeadline(
                         Duration.ofSeconds(45), Duration.ofSeconds(10), 35));
         // prlimit CPU cap derives from the effective deadline.
-        assertEquals(1780, SandboxBattleRunner.cpuLimitSeconds(
-                SandboxBattleRunner.effectiveDeadline(base, perRound, 35)));
-        assertEquals(390, SandboxBattleRunner.cpuLimitSeconds(base));
+        assertEquals(1780, SandboxConfig.cpuLimitSeconds(
+                SandboxConfig.effectiveDeadline(base, perRound, 35)));
+        assertEquals(390, SandboxConfig.cpuLimitSeconds(base));
     }
 
     @Test
@@ -181,7 +181,7 @@ class SandboxBattleRunnerTest {
                 .build();
         List<String> command = SandboxBattleRunner.buildCommand(
                 Path.of("/usr/bin/java"), "512m",
-                SandboxBattleRunner.DEFAULT_JVM_FLAGS,
+                SandboxConfig.DEFAULT_JVM_FLAGS,
                 Path.of("/battle-engine.jar"),
                 tempDir, battleId,
                 Path.of("robots/a.jar"), Path.of("robots/b.jar"),
@@ -242,53 +242,53 @@ class SandboxBattleRunnerTest {
 
     @Test
     void sandboxUidAndNetnsEnvParsing() {
-        assertEquals(10001, SandboxBattleRunner.sandboxUidFromEnv(Map.of()));
-        assertEquals(12345, SandboxBattleRunner.sandboxUidFromEnv(
+        assertEquals(10001, SandboxConfig.sandboxUidFromEnv(Map.of()));
+        assertEquals(12345, SandboxConfig.sandboxUidFromEnv(
                 Map.of("BATTLE_SANDBOX_UID", "12345")));
-        assertNull(SandboxBattleRunner.sandboxUidFromEnv(
+        assertNull(SandboxConfig.sandboxUidFromEnv(
                 Map.of("BATTLE_SANDBOX_UID", "off")));
         // Invalid values (incl. 0) fall back to the default UID,
         // never silently to no isolation.
-        assertEquals(10001, SandboxBattleRunner.sandboxUidFromEnv(
+        assertEquals(10001, SandboxConfig.sandboxUidFromEnv(
                 Map.of("BATTLE_SANDBOX_UID", "0")));
-        assertEquals(10001, SandboxBattleRunner.sandboxUidFromEnv(
+        assertEquals(10001, SandboxConfig.sandboxUidFromEnv(
                 Map.of("BATTLE_SANDBOX_UID", "sandbox;rm -rf")));
         // Pool base beyond the safe range falls back too.
-        assertEquals(10001, SandboxBattleRunner.sandboxUidFromEnv(
+        assertEquals(10001, SandboxConfig.sandboxUidFromEnv(
                 Map.of("BATTLE_SANDBOX_UID", "65534")));
 
-        assertEquals(64, SandboxBattleRunner.sandboxUidCountFromEnv(Map.of()));
-        assertEquals(8, SandboxBattleRunner.sandboxUidCountFromEnv(
+        assertEquals(64, SandboxConfig.sandboxUidCountFromEnv(Map.of()));
+        assertEquals(8, SandboxConfig.sandboxUidCountFromEnv(
                 Map.of("BATTLE_SANDBOX_UID_COUNT", "8")));
-        assertEquals(64, SandboxBattleRunner.sandboxUidCountFromEnv(
+        assertEquals(64, SandboxConfig.sandboxUidCountFromEnv(
                 Map.of("BATTLE_SANDBOX_UID_COUNT", "0")));
-        assertEquals(64, SandboxBattleRunner.sandboxUidCountFromEnv(
+        assertEquals(64, SandboxConfig.sandboxUidCountFromEnv(
                 Map.of("BATTLE_SANDBOX_UID_COUNT", "99999")));
         // Range clamps at MAX_SANDBOX_UID.
-        assertEquals(2, SandboxBattleRunner.effectiveSandboxUidCount(
+        assertEquals(2, SandboxConfig.effectiveSandboxUidCount(
                 59999, 64));
-        assertEquals(0, SandboxBattleRunner.effectiveSandboxUidCount(
+        assertEquals(0, SandboxConfig.effectiveSandboxUidCount(
                 null, 64));
 
-        assertEquals(SandboxBattleRunner.IsolationMode.AUTO,
-                SandboxBattleRunner.isolationModeFromEnv(Map.of()));
-        assertEquals(SandboxBattleRunner.IsolationMode.REQUIRED,
-                SandboxBattleRunner.isolationModeFromEnv(
+        assertEquals(SandboxConfig.IsolationMode.AUTO,
+                SandboxConfig.isolationModeFromEnv(Map.of()));
+        assertEquals(SandboxConfig.IsolationMode.REQUIRED,
+                SandboxConfig.isolationModeFromEnv(
                         Map.of("BATTLE_SANDBOX_ISOLATION", "required")));
-        assertEquals(SandboxBattleRunner.IsolationMode.AUTO,
-                SandboxBattleRunner.isolationModeFromEnv(
+        assertEquals(SandboxConfig.IsolationMode.AUTO,
+                SandboxConfig.isolationModeFromEnv(
                         Map.of("BATTLE_SANDBOX_ISOLATION", "off")));
 
-        assertEquals(SandboxBattleRunner.NetnsMode.AUTO,
-                SandboxBattleRunner.netnsModeFromEnv(Map.of()));
-        assertEquals(SandboxBattleRunner.NetnsMode.OFF,
-                SandboxBattleRunner.netnsModeFromEnv(
+        assertEquals(SandboxConfig.NetnsMode.AUTO,
+                SandboxConfig.netnsModeFromEnv(Map.of()));
+        assertEquals(SandboxConfig.NetnsMode.OFF,
+                SandboxConfig.netnsModeFromEnv(
                         Map.of("BATTLE_SANDBOX_NETNS", "off")));
-        assertEquals(SandboxBattleRunner.NetnsMode.REQUIRED,
-                SandboxBattleRunner.netnsModeFromEnv(
+        assertEquals(SandboxConfig.NetnsMode.REQUIRED,
+                SandboxConfig.netnsModeFromEnv(
                         Map.of("BATTLE_SANDBOX_NETNS", "required")));
-        assertEquals(SandboxBattleRunner.NetnsMode.AUTO,
-                SandboxBattleRunner.netnsModeFromEnv(
+        assertEquals(SandboxConfig.NetnsMode.AUTO,
+                SandboxConfig.netnsModeFromEnv(
                         Map.of("BATTLE_SANDBOX_NETNS", "sometimes")));
     }
 
@@ -340,7 +340,7 @@ class SandboxBattleRunnerTest {
         List<String> mainWrapped = SandboxBattleRunner.wrapCommand(
                 List.of("java"),
                 plan(10001, SandboxBattleRunner.NetnsStrategy.NONE, true),
-                SandboxBattleRunner.effectiveDeadline(
+                SandboxConfig.effectiveDeadline(
                         Duration.ofSeconds(180), Duration.ofSeconds(25), 35),
                 10001);
         assertTrue(mainWrapped.contains("--cpu=1780"),
@@ -386,7 +386,7 @@ class SandboxBattleRunnerTest {
         // DROP_THEN_USERNS probe fails (e.g. Docker blocks
         // unprivileged user namespaces), NETNS_THEN_DROP verifies.
         var resolved = SandboxBattleRunner.resolveIsolation(
-                10001, 64, SandboxBattleRunner.NetnsMode.AUTO,
+                10001, 64, SandboxConfig.NetnsMode.AUTO,
                 Duration.ofSeconds(180), 0,
                 Path.of("/usr/bin/setpriv"), Path.of("/usr/bin/unshare"),
                 Path.of("/usr/bin/prlimit"), Path.of("/usr/bin/setsid"),
@@ -422,7 +422,7 @@ class SandboxBattleRunnerTest {
         // not isolated, must not be claimed. Falls back to
         // drop-only with a loud warning in the summary.
         var resolved = SandboxBattleRunner.resolveIsolation(
-                10001, 64, SandboxBattleRunner.NetnsMode.AUTO,
+                10001, 64, SandboxConfig.NetnsMode.AUTO,
                 Duration.ofSeconds(180), 0,
                 Path.of("/usr/bin/setpriv"), Path.of("/usr/bin/unshare"),
                 null, Path.of("/usr/bin/setsid"), "net:[1]",
@@ -447,7 +447,7 @@ class SandboxBattleRunnerTest {
     @Test
     void resolveNonRootSupervisorCannotDropUid() {
         var resolved = SandboxBattleRunner.resolveIsolation(
-                10001, 64, SandboxBattleRunner.NetnsMode.AUTO,
+                10001, 64, SandboxConfig.NetnsMode.AUTO,
                 Duration.ofSeconds(180), 1000,
                 Path.of("/usr/bin/setpriv"), Path.of("/usr/bin/unshare"),
                 null, null, "net:[1]", false, false,
@@ -483,7 +483,7 @@ class SandboxBattleRunnerTest {
     @Test
     void resolveSingleUidPoolMissesRequiredControl() {
         var resolved = SandboxBattleRunner.resolveIsolation(
-                10001, 1, SandboxBattleRunner.NetnsMode.OFF,
+                10001, 1, SandboxConfig.NetnsMode.OFF,
                 Duration.ofSeconds(180), 0,
                 Path.of("/usr/bin/setpriv"), Path.of("/usr/bin/unshare"),
                 Path.of("/usr/bin/prlimit"), Path.of("/usr/bin/setsid"),
@@ -500,7 +500,7 @@ class SandboxBattleRunnerTest {
     @Test
     void resolveRequiredNetnsFailureIsVisibleInPlan() {
         var resolved = SandboxBattleRunner.resolveIsolation(
-                10001, 64, SandboxBattleRunner.NetnsMode.REQUIRED,
+                10001, 64, SandboxConfig.NetnsMode.REQUIRED,
                 Duration.ofSeconds(180), 0,
                 Path.of("/usr/bin/setpriv"), Path.of("/usr/bin/unshare"),
                 null, null, "net:[1]", true, true, tmpfsQuota(),
@@ -569,7 +569,7 @@ class SandboxBattleRunnerTest {
         // isolation must fail closed, never claim the custom
         // profile from Seccomp: 2 alone.
         var resolved = SandboxBattleRunner.resolveIsolation(
-                10001, 64, SandboxBattleRunner.NetnsMode.OFF,
+                10001, 64, SandboxConfig.NetnsMode.OFF,
                 Duration.ofSeconds(180), 0,
                 Path.of("/usr/bin/setpriv"), Path.of("/usr/bin/unshare"),
                 Path.of("/usr/bin/prlimit"), Path.of("/usr/bin/setsid"),
@@ -588,11 +588,11 @@ class SandboxBattleRunnerTest {
     @Test
     void seccompProbeEnvAndMissingHelper() {
         assertEquals(Path.of("/usr/local/bin/seccomp-probe"),
-                SandboxBattleRunner.seccompProbeFromEnv(Map.of()));
-        assertNull(SandboxBattleRunner.seccompProbeFromEnv(
+                SandboxConfig.seccompProbeFromEnv(Map.of()));
+        assertNull(SandboxConfig.seccompProbeFromEnv(
                 Map.of("BATTLE_SANDBOX_SECCOMP_PROBE", "off")));
         assertEquals(Path.of("/opt/probe"),
-                SandboxBattleRunner.seccompProbeFromEnv(
+                SandboxConfig.seccompProbeFromEnv(
                         Map.of("BATTLE_SANDBOX_SECCOMP_PROBE",
                                 "/opt/probe")));
         // Missing/disabled helper never verifies.

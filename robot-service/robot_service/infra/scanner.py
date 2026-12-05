@@ -1156,7 +1156,7 @@ def scan_robot_jar(file, legacy_import=False):
     try:
         file.seek(0)
     except (OSError, ValueError):
-        raise ValueError('uploaded file could not be re-read after scanning')
+        raise RejectedJarError('uploaded file could not be re-read after scanning')
     if len(data) > MAX_JAR_BYTES:
         raise RejectedJarError(
             f'rejected: jar size exceeds the {MAX_JAR_BYTES} byte limit'
@@ -1182,20 +1182,20 @@ def extract_robot_metadata(file):
     try:
         file.seek(0)
     except (OSError, ValueError):
-        raise ValueError('uploaded file could not be re-read')
+        raise RejectedJarError('uploaded file could not be re-read')
     try:
         zf = zipfile.ZipFile(io.BytesIO(data))
     except zipfile.BadZipFile:
-        raise ValueError('not a valid jar file')
+        raise RejectedJarError('not a valid jar file')
     with zf:
         _, props, _ = _find_robot_properties(zf)
         if props is None or isinstance(props, int):
-            raise ValueError(
+            raise RejectedJarError(
                 'jar must contain exactly one .properties file with '
                 'robot.classname')
     classname = _java_trim(props.get('robot.classname') or '')
     if not classname:
-        raise ValueError('the .properties file has no robot.classname')
+        raise RejectedJarError('the .properties file has no robot.classname')
     return {
         'classname': classname,
         'version_label': _java_trim(props.get('robot.version') or '') or None,

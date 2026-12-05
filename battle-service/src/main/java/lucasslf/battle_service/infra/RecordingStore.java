@@ -1,5 +1,8 @@
 package lucasslf.battle_service.infra;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
@@ -28,6 +31,8 @@ import java.util.stream.Stream;
  */
 public interface RecordingStore {
 
+    Logger log = LoggerFactory.getLogger(RecordingStore.class);
+
     /** One stored recording: battle id and when it was written. */
     record RecordingInfo(String battleId, Instant lastModified) {
     }
@@ -50,7 +55,7 @@ public interface RecordingStore {
                 recordingFile, StandardCharsets.UTF_8)) {
             write(battleId, lines.toList());
         } catch (IOException e) {
-            System.err.println("Failed to read recording file for battle "
+            log.error("Failed to read recording file for battle "
                     + battleId + ": " + e);
         }
     }

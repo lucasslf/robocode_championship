@@ -19,6 +19,7 @@ from robot_service.service.robot import (
     get_robots,
     get_robots_by_id,
     list_versions,
+    list_versions_for_robots,
     parse_bool,
     update_robot,
 )
@@ -31,7 +32,7 @@ logger = logging.getLogger(__name__)
 
 @bp.errorhandler(RobotError)
 def handle_robot_error(error):
-    return jsonify(error=error.message), error.status
+    return jsonify(error=error.message, code=error.code), error.status
 
 
 @bp.route('/', methods=['GET'])
@@ -43,6 +44,17 @@ def list_robots():
         ai_built=parse_bool(ai_built, 'ai_built')
         if ai_built is not None else None,
     )
+    # Optional pagination (#163); absent params keep the full list
+    # existing callers (membership sync, catalog) rely on.
+    try:
+        offset = max(0, int(request.args.get('offset', 0)))
+        limit = request.args.get('limit')
+        limit = None if limit is None else max(0, int(limit))
+    except ValueError:
+        raise RobotError('limit/offset must be integers')
+    if offset or limit is not None:
+        robots = robots[offset:offset + limit if limit is not None
+                        else None]
     return json_response(robots)
 
 
@@ -65,7 +77,10 @@ def create_robot():
             author_name=author_name)
     except RobotError:
         raise
-    except ValueError:
+    except RejectedJarError:
+        # Scanner/metadata rejection of the submitted jar: a client
+        # error. Other ValueErrors are bugs and fall through to the
+        # generic 500 below instead of masquerading as bad input.
         logger.exception('invalid robot upload')
         raise RobotError(
             'invalid robot jar or request data', status=400)
@@ -98,6 +113,18 @@ def remove_robot(robot_id):
     return '', 204
 
 
+@bp.route('/versions', methods=['GET'])
+def versions_batch():
+    # ?ids=<uuid>,<uuid> - one query for the new-ladder page
+    # instead of one request per robot (#163).
+    ids = [value for value in
+           request.args.get('ids', '').split(',') if value]
+    grouped = list_versions_for_robots(ids[:200])
+    return jsonify({robot_id: [version.serialize()
+                                for version in versions]
+                    for robot_id, versions in grouped.items()})
+
+
 @bp.route('/<robot_id>/versions', methods=['GET'])
 def versions(robot_id):
     return json_response(list_versions(robot_id))
@@ -118,7 +145,10 @@ def create_version(robot_id):
             activate=activate, auth_method=g.auth_method)
     except RobotError:
         raise
-    except ValueError:
+    except RejectedJarError:
+        # Scanner/metadata rejection of the submitted jar: a client
+        # error. Other ValueErrors are bugs and fall through to the
+        # generic 500 below instead of masquerading as bad input.
         logger.exception('invalid robot upload')
         raise RobotError(
             'invalid robot jar or request data', status=400)

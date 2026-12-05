@@ -36,7 +36,6 @@ from robot_service.auth_tokens import (
     derive_private_key,
     issue_token,
     private_key_from_seed,
-    public_key_b64,
     verify_token,
 )
 from robot_service.domain.account import (
@@ -111,11 +110,6 @@ def _signing_key():
             status=500,
         )
     return derive_private_key(secret)
-
-
-def verify_public_key_b64() -> str:
-    """Public key other services set as AUTH_VERIFY_PUBLIC_KEY."""
-    return public_key_b64(_signing_key())
 
 
 def _token_ttl_seconds() -> int:
@@ -527,16 +521,19 @@ def require_auth(jwt_only=False, scope=None):
             try:
                 user, method = authenticate()
             except AuthError as error:
-                response = jsonify(error=error.message)
+                response = jsonify(error=error.message,
+                                   code=error.code)
                 if error.retry_after:
                     response.headers['Retry-After'] = str(error.retry_after)
                 return response, error.status
             if user is None or (jwt_only and method != 'jwt'):
-                return jsonify(error='authentication required'), 401
+                return jsonify(error='authentication required',
+                           code='unauthorized'), 401
             if scope is not None and method == 'api_key' \
                     and scope not in (g.api_key_scopes or []):
                 return jsonify(
-                    error='api key lacks required scope: %s' % scope), 403
+                    error='api key lacks required scope: %s' % scope,
+                    code='forbidden'), 403
             g.current_user = user
             g.auth_method = method
             return view(*args, **kwargs)
@@ -549,7 +546,8 @@ def require_admin(view):
     @require_auth(jwt_only=True)
     def wrapped(*args, **kwargs):
         if g.current_user.role != ROLE_ADMIN:
-            return jsonify(error='admin role required'), 403
+            return jsonify(error='admin role required',
+                           code='forbidden'), 403
         return view(*args, **kwargs)
     return wrapped
 

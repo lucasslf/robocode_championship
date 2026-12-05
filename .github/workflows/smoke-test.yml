@@ -36,6 +36,11 @@ jobs:
           pip install -r championship-service/requirements.txt
           pip install pytest-cov ruff
 
+      - name: Check shared module copies have not drifted
+        # infra modules duplicated across both Python services
+        # must stay byte-identical (#163).
+        run: python3 scripts/check-shared-copies.py
+
       - name: Check battle-runner seccomp profile
         # Guards the custom profile's denied/required syscall sets;
         # the smoke job then proves it live in the runner container.

@@ -79,7 +79,12 @@ class TestChampionshipDomain(TestCase):
         assert c.current_state.name == name
         assert c.current_state.status == 'started'
 
-        c.add_event(ChampionshipEvent.championship_finished(championship_id))
+        c.add_event(ChampionshipEvent.decode({
+            'id': str(uuid4()),
+            'championship_id': str(championship_id),
+            'created_at': datetime.now(timezone.utc).isoformat(),
+            'event': 'ChampionshipFinished',
+        }))
         assert len(c.events) == 4
         assert c.current_state.id == championship_id
         assert c.current_state.name == name
@@ -159,8 +164,12 @@ class TestChampionshipDomain(TestCase):
         c = Championship(championship_id)
         c.add_event(ChampionshipEvent.championship_created(
             championship_id, 'Roborumble', robots))
-        c.add_event(ChampionshipEvent.championship_finished(
-            championship_id))
+        c.add_event(ChampionshipEvent.decode({
+            'id': str(uuid4()),
+            'championship_id': str(championship_id),
+            'created_at': datetime.now(timezone.utc).isoformat(),
+            'event': 'ChampionshipFinished',
+        }))
         assert c.current_state.status == 'finished'
 
     def test_delete(self):

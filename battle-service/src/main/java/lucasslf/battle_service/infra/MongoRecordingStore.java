@@ -1,5 +1,8 @@
 package lucasslf.battle_service.infra;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import org.bson.Document;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.mongodb.core.MongoTemplate;
@@ -39,6 +42,9 @@ import java.util.stream.Stream;
  */
 public class MongoRecordingStore implements RecordingStore {
 
+    private static final Logger log =
+            LoggerFactory.getLogger(MongoRecordingStore.class);
+
     static final String COLLECTION = "battle_recordings";
     private static final int BATCH_SIZE = 1000;
     private static final String QUARANTINE_PREFIX = "quarantine:";
@@ -62,7 +68,7 @@ public class MongoRecordingStore implements RecordingStore {
                             .on("round", Sort.Direction.ASC)
                             .on("seq", Sort.Direction.ASC));
         } catch (Exception e) {
-            System.err.println("Failed to ensure recording index: " + e);
+            log.error("Failed to ensure recording index: " + e);
         }
     }
 
@@ -104,7 +110,7 @@ public class MongoRecordingStore implements RecordingStore {
                 recordingFile, StandardCharsets.UTF_8)) {
             writeDocs(QUARANTINE_PREFIX + battleId, lines);
         } catch (IOException e) {
-            System.err.println("Failed to quarantine recording for "
+            log.error("Failed to quarantine recording for "
                     + "battle " + battleId + ": " + e);
         }
     }
@@ -144,9 +150,8 @@ public class MongoRecordingStore implements RecordingStore {
             // Best-effort by design: the battle result was already
             // computed by the time the recording is stored, and the
             // BattleFinished event goes out regardless.
-            System.err.println("Failed to store recording for battle "
-                    + battleId + ": " + e);
-            e.printStackTrace(System.err);
+            log.error("Failed to store recording for battle "
+                    + battleId, e);
         }
     }
 

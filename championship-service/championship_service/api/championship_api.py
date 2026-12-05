@@ -7,18 +7,15 @@ from werkzeug.exceptions import HTTPException
 
 from championship_service.data.events import ChampionshipEvent
 from championship_service.domain import agent_battles, public_ladders, results
-from championship_service.domain.championship import Championship, ChampionshipEventRepository
+from championship_service.domain.championship import Championship
 from championship_service.infra import robot_client
 from championship_service.infra.auth import (
     optional_claims, optional_scoped_claims, require_admin,
     require_auth)
 from championship_service.infra.db import db
 from championship_service.infra.errors import (
-    ApiError, ForbiddenError, ValidationError)
-from championship_service.infra.kafka import (
-    championship_event_one_time_consumer_factory,
-    championship_message_sender,
-)
+    ConflictError, ForbiddenError, ValidationError)
+from championship_service.infra.kafka import championship_message_sender
 from championship_service.infra.rate_limit import (
     RateLimitExceeded, check_rate_limit)
 from championship_service.utils import serializer
@@ -101,20 +98,6 @@ def _check_creation_rate_limit():
         ) from error
 
 
-def _repo():
-    return ChampionshipEventRepository(
-        championship_event_one_time_consumer_factory(),
-        championship_message_sender,
-    )
-
-
-def _bad_request(e):
-    # Unexpected failure: traceback server-side, generic 500 out.
-    logger.exception('request failed')
-    raise ApiError('internal server error', status=500,
-                   code='internal_error') from e
-
-
 def _visible(championship, claims=None):
     """Private ladders only (tournaments and public championships
     were removed 2026-12-04; legacy rows are unreachable): creator,
@@ -178,7 +161,7 @@ def root():
             visibility=visibility,
             owner_id=g.current_user_id,
         )
-        _repo().save(c)
+        championship_message_sender.send(c.events[0])
         # Project immediately so list/detail work before the listener
         # consumes our own ChampionshipCreated event.
         results.record_championship_event(
@@ -189,19 +172,9 @@ def root():
             battles_per_pairing=battles_per_pairing,
         )
         return json_response(c.current_state)
-    except HTTPException:
-        raise
     except robot_client.RobotServiceError as e:
-        return jsonify(error=e.message), e.status
-    except ApiError:
-        raise
-    except ValueError:
-        raise ValidationError('invalid id in request data')
-    except Exception as e:
-        _bad_request(e)
+        return jsonify(error=e.message, code='robot_service_error'), e.status
 
-
-_Forbidden = ForbiddenError
 
 
 def _battles_per_pairing(data):
@@ -214,6 +187,13 @@ def _battles_per_pairing(data):
     return value
 
 
+def _uuid_or_validation(value):
+    try:
+        return str(UUID(str(value)))
+    except ValueError:
+        raise ValidationError('invalid id in request data')
+
+
 def _requested_entries(data):
     """Normalize entries/robots input to [{robot_id, version_id}]."""
     if data.get('entries') is not None:
@@ -222,14 +202,15 @@ def _requested_entries(data):
             if not isinstance(item, dict) or not item.get('robot_id'):
                 raise ValidationError('each entry needs a robot_id.')
             requested.append({
-                'robot_id': str(UUID(str(item['robot_id']))),
-                'version_id': (str(UUID(str(item['version_id'])))
+                'robot_id': _uuid_or_validation(item['robot_id']),
+                'version_id': (_uuid_or_validation(item['version_id'])
                                if item.get('version_id') else None),
             })
         return requested
     # Private ladders always snapshot versions, even when the
     # caller only named robots.
-    return [{'robot_id': str(UUID(str(robot_id))), 'version_id': None}
+    return [{'robot_id': _uuid_or_validation(robot_id),
+             'version_id': None}
             for robot_id in data['robots']]
 
 
@@ -261,7 +242,7 @@ def _resolve_entries(data):
         owner_id = robot.get('owner_id')
         if owner_id != str(g.current_user_id) and \
                 not robot.get('private_ladder_allowed', True):
-            raise _Forbidden(
+            raise ForbiddenError(
                 f"robot {robot.get('name') or item['robot_id']} does not "
                 'allow private ladder participation.')
         version = _resolve_version(robot, item['version_id'])
@@ -309,62 +290,53 @@ def _can_manage(championship_id):
         'sub': getattr(g, 'current_user_id', None),
         'role': getattr(g, 'current_role', None),
     }
-    if projection is not None and not _visible(projection, claims):
-        return None, (jsonify(error='private ladder not found'), 404)
-    if projection is not None and projection.get('owner_id') and \
+    if projection is None or not _visible(projection, claims):
+        return None, (jsonify(error='private ladder not found',
+                              code='not_found'), 404)
+    if projection.get('owner_id') and \
             projection['owner_id'] != str(g.current_user_id) and \
             g.current_role != 'admin':
         return None, (jsonify(
-            error='only the creator or an admin can do that'), 403)
+            error='only the creator or an admin can do that',
+            code='forbidden'), 403)
     return projection, None
 
 
 @bp.route('/<championship_id>/start', methods=['POST'])
 @require_auth
 def start_championship(championship_id):
-    _, error = _can_manage(championship_id)
+    # Projection-driven (#157): the SQL projection holds monotonic
+    # status/entries, so start no longer replays the whole Kafka
+    # topic through a leaked one-time consumer (whose bounded poll
+    # could also miss ChampionshipValidated and 409 a valid start).
+    projection, error = _can_manage(championship_id)
     if error:
         return error
-    try:
-        repo = _repo()
-        championship = repo.get(championship_id)
-        championship.start()
-        repo.save(championship)
-        results.record_event(championship.events[-1])
-        return json_response(championship.current_state)
-    except HTTPException:
-        raise
-    except Exception as e:
-        _bad_request(e)
+    if projection.get('status') != 'ready':
+        raise ConflictError('Invalid action')
+    event = ChampionshipEvent.championship_started(
+        UUID(projection['id']),
+        [UUID(str(robot_id)) for robot_id in projection.get('robots') or []],
+        entries=projection.get('entries'),
+        battles_per_pairing=projection.get('battles_per_pairing'),
+        kind=projection.get('kind'),
+        format=projection.get('format'),
+    )
+    championship_message_sender.send(event)
+    results.record_event(event)
+    return jsonify(results.get_championship(championship_id))
 
 
 @bp.route('/<championship_id>', methods=['GET'])
 def championship_by_id(championship_id):
-    claims = optional_claims()
+    # Projection only (#157): the pre-projection Kafka replay
+    # fallback leaked a consumer per miss and legacy rows are
+    # unreachable through the API anyway.
     projection = results.get_championship(championship_id)
-    if projection is not None:
-        if not _visible(projection, claims):
-            return jsonify(error='private ladder not found'), 404
-        return jsonify(projection)
-    # Fall back to the Kafka event store for championships that predate
-    # the results projection.
-    championship = _repo().get(championship_id)
-    if championship.current_state.status == 'transient':
-        return jsonify(error='private ladder not found'), 404
-    state = championship.current_state
-    fallback = {
-        'visibility': state.visibility,
-        'kind': state.kind,
-        'format': state.format,
-        'owner_id': state.owner_id,
-        'participant_owner_ids': sorted({
-            entry['owner_id'] for entry in state.entries or []
-            if isinstance(entry, dict) and entry.get('owner_id')
-        }),
-    }
-    if not _visible(fallback, claims):
-        return jsonify(error='private ladder not found'), 404
-    return json_response(state)
+    if projection is None or not _visible(projection, optional_claims()):
+        return jsonify(error='private ladder not found',
+                       code='not_found'), 404
+    return jsonify(projection)
 
 
 @bp.route('/<championship_id>', methods=['DELETE'])
@@ -373,22 +345,16 @@ def delete_championship(championship_id):
     try:
         deleted_id = UUID(str(championship_id))
     except ValueError:
-        return jsonify(error='private ladder not found'), 404
+        return jsonify(error='private ladder not found',
+                       code='not_found'), 404
     projection, error = _can_manage(championship_id)
     if error:
         return error
-    if projection is not None and projection.get('status') == 'deleted':
+    if projection.get('status') == 'deleted':
         return '', 204  # already deleted; janitor delete is idempotent
-    repo = _repo()
-    championship = repo.get(championship_id)
-    if projection is None and \
-            championship.current_state.status == 'transient':
-        return jsonify(error='private ladder not found'), 404
-    championship.delete()
-    repo.save(championship)
-    results.record_event(
-        ChampionshipEvent.championship_deleted(deleted_id)
-    )
+    event = ChampionshipEvent.championship_deleted(deleted_id)
+    championship_message_sender.send(event)
+    results.record_event(event)
     return '', 204
 
 
@@ -398,7 +364,7 @@ def championship_results(championship_id):
     payload = results.championship_results(championship_id)
     if payload is None or not _visible(payload['championship'],
                                         optional_claims()):
-        return jsonify(error='private ladder not found'), 404
+        return jsonify(error='private ladder not found', code='not_found'), 404
     return jsonify(payload)
 
 
@@ -407,7 +373,7 @@ def championship_standings(championship_id):
     payload = results.championship_results(championship_id)
     if payload is None or not _visible(payload['championship'],
                                         optional_claims()):
-        return jsonify(error='private ladder not found'), 404
+        return jsonify(error='private ladder not found', code='not_found'), 404
     return jsonify(payload['standings'])
 
 
@@ -484,7 +450,7 @@ def battle_result(battle_id):
     """Single battle result query (issue #10)."""
     record = results.get_battle_result(battle_id)
     if record is None:
-        return jsonify(error='battle not found'), 404
+        return jsonify(error='battle not found', code='not_found'), 404
     # Agent-requested battles are owner-only (agentic CLI slice):
     # they belong to no championship, so without this check the
     # legacy public-battle readability below would leak them to
@@ -495,7 +461,7 @@ def battle_result(battle_id):
         if not claims or (claims.get('role') != 'admin'
                           and agent_battle.owner_id
                           != str(claims.get('sub'))):
-            return jsonify(error='battle not found'), 404
+            return jsonify(error='battle not found', code='not_found'), 404
         return jsonify(record)
     championship = results.get_championship(record['championship_id'])
     claims = optional_claims()
@@ -504,7 +470,7 @@ def battle_result(battle_id):
     if championship is not None and \
             championship.get('visibility') == results.VISIBILITY_PRIVATE \
             and not _visible(championship, claims):
-        return jsonify(error='battle not found'), 404
+        return jsonify(error='battle not found', code='not_found'), 404
     record = dict(record)
     record['capture_access'] = _capture_access(
         record, championship, claims)

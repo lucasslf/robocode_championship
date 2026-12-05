@@ -1,5 +1,8 @@
 package lucasslf.battle_service.core;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import lucasslf.battle_engine.BattleConfig;
 import lucasslf.battle_engine.BattleEngine;
 import lucasslf.battle_engine.RobotFaultException;
@@ -13,7 +16,6 @@ import lucasslf.battle_service.infra.BufferingRecordingWriter;
 import lucasslf.battle_service.infra.KafkaSender;
 import lucasslf.battle_service.infra.RecordingStore;
 import lucasslf.battle_service.infra.RobotDownloader;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.io.IOException;
@@ -27,22 +29,31 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.Executors;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 @Component
 @lucasslf.battle_service.RunnerRole
 public class BattleManager {
 
-    @Autowired
-    RobotRepository robotRepository;
+    private static final Logger log =
+            LoggerFactory.getLogger(BattleManager.class);
 
-    @Autowired
-    KafkaSender messageSender;
+    private final RobotRepository robotRepository;
+    private final KafkaSender messageSender;
+    private final RecordingStore recordingStore;
 
-    @Autowired
-    RecordingStore recordingStore;
+    public BattleManager(RobotRepository robotRepository,
+                         KafkaSender messageSender,
+                         RecordingStore recordingStore) {
+        this.robotRepository = robotRepository;
+        this.messageSender = messageSender;
+        this.recordingStore = recordingStore;
+    }
 
     /**
      * Base battle config: 800x600, 50 rounds by default.
@@ -72,6 +83,60 @@ public class BattleManager {
     }
 
     /**
+     * Battles run on a bounded pool: the scheduler can emit many
+     * BattleCreated events at once, and one thread per battle let
+     * dozens run concurrently on the 2-vCPU host (load 22, GC
+     * thrashing, recording endpoint starved). Extra battles queue.
+     * BATTLE_CONCURRENCY overrides the default of 2.
+     */
+    // Bounded queue (#163): the fixed pool used to queue without
+    // limit. A full queue applies backpressure to the Kafka
+    // listener thread (CallerRuns) instead of dropping battles or
+    // growing memory; the scheduler caps pending battles far
+    // below this in practice.
+    private final ExecutorService battleExecutor = new ThreadPoolExecutor(
+            concurrencyFromEnv(System.getenv()),
+            concurrencyFromEnv(System.getenv()),
+            0L, TimeUnit.MILLISECONDS,
+            new ArrayBlockingQueue<>(1024),
+            runnable -> {
+                Thread thread = new Thread(runnable, "battle-worker");
+                thread.setDaemon(true);
+                return thread;
+            },
+            new ThreadPoolExecutor.CallerRunsPolicy());
+
+    static int concurrencyFromEnv(Map<String, String> env) {
+        String value = env.get("BATTLE_CONCURRENCY");
+        if (value == null || value.isBlank()) {
+            return 2;
+        }
+        try {
+            return Math.max(1, Integer.parseInt(value.trim()));
+        } catch (NumberFormatException e) {
+            log.warn("Ignoring invalid BATTLE_CONCURRENCY=" + value
+                    + ", using 2");
+            return 2;
+        }
+    }
+
+    // Battle ids already accepted by this process: a duplicate
+    // BattleCreated delivery must not run (and record) the same
+    // battle twice. Bounded LRU (#163): the set used to grow for
+    // the life of the process; 10k ids cover any realistic
+    // redelivery window.
+    private static final int MAX_SEEN_BATTLES = 10_000;
+    private final java.util.Set<UUID> seenBattles = Collections
+            .synchronizedSet(Collections.newSetFromMap(
+                    new LinkedHashMap<UUID, Boolean>(1024, 0.75f, true) {
+                        @Override
+                        protected boolean removeEldestEntry(
+                                Map.Entry<UUID, Boolean> eldest) {
+                            return size() > MAX_SEEN_BATTLES;
+                        }
+                    }));
+
+    /**
      * Robot lookup retries: a BattleCreated event can arrive before
      * the RobotCreated events for its robots have been consumed (the
      * two topics are consumed independently, with no ordering between
@@ -81,28 +146,6 @@ public class BattleManager {
      * the battle is failed. Package-visible so tests can shrink
      * the wait; the production defaults must stay as set here.
      */
-    /**
-     * Battles run on a bounded pool: the scheduler can emit many
-     * BattleCreated events at once, and one thread per battle let
-     * dozens run concurrently on the 2-vCPU host (load 22, GC
-     * thrashing, recording endpoint starved). Extra battles queue.
-     * BATTLE_CONCURRENCY overrides the default of 2.
-     */
-    private final ExecutorService battleExecutor = Executors.newFixedThreadPool(
-            Math.max(1, Integer.parseInt(
-                    System.getenv().getOrDefault("BATTLE_CONCURRENCY", "2"))),
-            runnable -> {
-                Thread thread = new Thread(runnable, "battle-worker");
-                thread.setDaemon(true);
-                return thread;
-            });
-
-    // Battle ids already accepted by this process: a duplicate
-    // BattleCreated delivery must not run (and record) the same
-    // battle twice.
-    private final java.util.Set<UUID> seenBattles =
-            ConcurrentHashMap.newKeySet();
-
     int robotLookupMaxAttempts = 5;
     long robotLookupRetryDelayMillis = 2000;
 
@@ -111,7 +154,7 @@ public class BattleManager {
      * SandboxBattleRunner), not in this process. Package-visible so
      * tests can point at a missing jar and exercise the fallback.
      */
-    Path engineJar = SandboxBattleRunner.engineJarFromEnv(System.getenv());
+    Path engineJar = SandboxConfig.engineJarFromEnv(System.getenv());
 
     /**
      * Fail-closed (#105): in-process battles (robot code sharing
@@ -131,24 +174,24 @@ public class BattleManager {
     // Deadline scales with rounds: max(base, rounds * perRound).
     // A flat cap killed 35-round main-division battles (~320s
     // observed) at the 180s base sized for 10-round access battles.
-    Duration battleDeadline = SandboxBattleRunner.deadlineFromEnv(System.getenv());
+    Duration battleDeadline = SandboxConfig.deadlineFromEnv(System.getenv());
     Duration battleDeadlinePerRound =
-            SandboxBattleRunner.deadlinePerRoundFromEnv(System.getenv());
-    String sandboxXmx = SandboxBattleRunner.xmxFromEnv(System.getenv());
+            SandboxConfig.deadlinePerRoundFromEnv(System.getenv());
+    String sandboxXmx = SandboxConfig.xmxFromEnv(System.getenv());
     List<String> sandboxJvmFlags =
-            SandboxBattleRunner.jvmFlagsFromEnv(System.getenv());
+            SandboxConfig.jvmFlagsFromEnv(System.getenv());
     // Slice 5 + #85 OS hardening: per-battle leased UID pool,
     // network namespace, process-group descendant kill, disk
     // quota, seccomp verification (BATTLE_SANDBOX_UID /
     // BATTLE_SANDBOX_UID_COUNT / BATTLE_SANDBOX_NETNS /
     // BATTLE_SANDBOX_ISOLATION).
-    Integer sandboxUid = SandboxBattleRunner.sandboxUidFromEnv(System.getenv());
+    Integer sandboxUid = SandboxConfig.sandboxUidFromEnv(System.getenv());
     int sandboxUidCount =
-            SandboxBattleRunner.sandboxUidCountFromEnv(System.getenv());
-    SandboxBattleRunner.NetnsMode sandboxNetnsMode =
-            SandboxBattleRunner.netnsModeFromEnv(System.getenv());
-    SandboxBattleRunner.IsolationMode sandboxIsolationMode =
-            SandboxBattleRunner.isolationModeFromEnv(System.getenv());
+            SandboxConfig.sandboxUidCountFromEnv(System.getenv());
+    SandboxConfig.NetnsMode sandboxNetnsMode =
+            SandboxConfig.netnsModeFromEnv(System.getenv());
+    SandboxConfig.IsolationMode sandboxIsolationMode =
+            SandboxConfig.isolationModeFromEnv(System.getenv());
 
     /**
      * Startup self-test: probe the sandbox isolation chain once
@@ -165,10 +208,10 @@ public class BattleManager {
                 SandboxBattleRunner.isolationPlan(sandboxUid,
                         sandboxUidCount, sandboxNetnsMode, battleDeadline);
         if (sandboxIsolationMode
-                        == SandboxBattleRunner.IsolationMode.REQUIRED
+                        == SandboxConfig.IsolationMode.REQUIRED
                 && !plan.missingRequiredControls().isEmpty()) {
             throw new IllegalStateException(
-                    SandboxBattleRunner.ISOLATION_ENV
+                    SandboxConfig.ISOLATION_ENV
                             + "=required but missing required controls "
                             + plan.missingRequiredControls() + " ("
                             + plan.summary()
@@ -179,10 +222,10 @@ public class BattleManager {
 
     public void runBattle(Battle battle){
         if (!seenBattles.add(battle.getId())) {
-            System.out.println("Ignoring duplicate battle " + battle.getId());
+            log.info("Ignoring duplicate battle " + battle.getId());
             return;
         }
-        System.out.println("Preparing battle "+battle);
+        log.info("Preparing battle "+battle);
         List<UUID> robot_ids = new ArrayList<UUID>(){{
             add(battle.getRobot1()); add(battle.getRobot2());}};
 
@@ -222,14 +265,14 @@ public class BattleManager {
             if (attempt < robotLookupMaxAttempts) {
                 UUID missingId = robotMap.containsKey(battle.getRobot1())
                         ? battle.getRobot2() : battle.getRobot1();
-                System.out.println("Robot " + missingId
+                log.info("Robot " + missingId
                         + " not found in repository; retrying (attempt "
                         + attempt + "/" + robotLookupMaxAttempts + ")...");
                 try {
                     Thread.sleep(robotLookupRetryDelayMillis);
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
-                    System.out.println("BATTLE " + battle
+                    log.info("BATTLE " + battle
                             + " FAILED! Robot lookup interrupted; skipping battle.");
                     return;
                 }
@@ -246,7 +289,7 @@ public class BattleManager {
             // cleanly instead: log it, run nothing, send no
             // BattleFinished event.
             UUID missingId = robot1 == null ? battle.getRobot1() : battle.getRobot2();
-            System.out.println("BATTLE " + battle + " FAILED! Robot " + missingId
+            log.info("BATTLE " + battle + " FAILED! Robot " + missingId
                     + " not found in repository; skipping battle.");
             return;
         }
@@ -269,7 +312,7 @@ public class BattleManager {
             verifyJarHash(robot1, battle.getRobot1JarSha256());
             verifyJarHash(robot2, battle.getRobot2JarSha256());
         } catch (IOException | RuntimeException e) {
-            System.out.println("BATTLE " + battle + " FAILED! " + e.getMessage());
+            log.info("BATTLE " + battle + " FAILED! " + e.getMessage());
             return;
         }
         battleExecutor.submit(() -> runBattleExecution(battle, robot1, robot2));
@@ -285,14 +328,14 @@ public class BattleManager {
     void runBattleExecution(Battle battle, Robot robot1, Robot robot2) {
         if (!Files.isRegularFile(engineJar)) {
             if (!allowInProcessBattles) {
-                System.err.println("ERROR: engine jar " + engineJar
+                log.error("ERROR: engine jar " + engineJar
                         + " not found and in-process battles are not"
                         + " allowed (BATTLE_ALLOW_IN_PROCESS_BATTLES"
                         + " unset); battle " + battle.getId()
                         + " FAILED without running robot code");
                 return;
             }
-            System.err.println("WARNING: engine jar " + engineJar
+            log.warn("WARNING: engine jar " + engineJar
                     + " not found; running battle " + battle.getId()
                     + " IN-PROCESS (explicitly allowed dev/test mode —"
                     + " robot code shares the battle-service JVM)");
@@ -337,7 +380,7 @@ public class BattleManager {
                              int rounds, BattleFailureException failure) {
         if (failure.kind()
                 == BattleFailureException.Kind.INFRA_BEFORE_START) {
-            System.out.println("BATTLE " + battle
+            log.info("BATTLE " + battle
                     + " INFRA FAILURE BEFORE START (retryable, no result): "
                     + failure.getMessage());
             return;
@@ -361,7 +404,7 @@ public class BattleManager {
             result2 = BattleResult.forfeitLoser(
                     battleId, name2, rounds, failure.reason());
         }
-        System.out.println("BATTLE " + battle + " FORFEIT ("
+        log.info("BATTLE " + battle + " FORFEIT ("
                 + failure.kind() + ", fault="
                 + failure.faultRobotIndex() + ", reason="
                 + failure.reason() + "): " + failure.getMessage());
@@ -456,7 +499,7 @@ public class BattleManager {
             try {
                 recording.close();
             } catch (Exception e) {
-                System.err.println("BATTLE " + battle + ": failed to close recording: " + e);
+                log.warn("BATTLE " + battle + ": failed to close recording: " + e);
             }
         }
         if (results.size() != 2) {

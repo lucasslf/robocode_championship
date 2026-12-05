@@ -316,11 +316,12 @@ class TestResultsApi:
             self, app, client, monkeypatch):
         from championship_service.api import championship_api
 
-        class FakeRepo:
-            def save(self, championship):
-                self.saved = championship
+        class FakeSender:
+            def send(self, event):
+                self.sent = event
 
-        monkeypatch.setattr(championship_api, '_repo', lambda: FakeRepo())
+        monkeypatch.setattr(
+            championship_api, 'championship_message_sender', FakeSender())
         robot_1, robot_2 = uuid4(), uuid4()
         owner = uuid4()
 
@@ -354,7 +355,7 @@ class TestResultsApi:
         from championship_service.api import championship_api
 
         monkeypatch.setattr(
-            championship_api, '_repo', lambda: object()
+            championship_api, 'championship_message_sender', object()
         )
         response = client.post(
             '/championship/',

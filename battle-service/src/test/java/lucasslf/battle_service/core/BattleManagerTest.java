@@ -45,9 +45,12 @@ class BattleManagerTest {
     KafkaSender messageSender;
 
     private BattleManager manager() {
-        BattleManager manager = new BattleManager();
-        manager.robotRepository = robotRepository;
-        manager.messageSender = messageSender;
+        return manager(null);
+    }
+
+    private BattleManager manager(RecordingStore recordingStore) {
+        BattleManager manager = new BattleManager(
+                robotRepository, messageSender, recordingStore);
         // Tests run without the sandbox engine jar: opt in to
         // in-process mode explicitly (#105 fail-closed default).
         manager.allowInProcessBattles = true;
@@ -215,8 +218,7 @@ class BattleManagerTest {
                 return null;
             }).when(messageSender).sendBattleFinishedEvent(any());
 
-            BattleManager manager = manager();
-            manager.recordingStore = fakeStore;
+            BattleManager manager = manager(fakeStore);
             // Short battle: 2 rounds (seed refreshed per battle
             // by configForBattle; the pinned seed is never used).
             manager.battleConfig = BattleConfig.builder().seed(99).rounds(2).build();
