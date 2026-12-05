@@ -396,6 +396,7 @@ export type Standing = {
   pairings_possible: number;
   battles: number;
   total_score: number;
+  provisional: boolean;
 };
 
 export type ChampionshipResults = {
