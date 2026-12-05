@@ -69,3 +69,12 @@ def list_invites():
 def revoke_invite(invite_id):
     admin_service.revoke_invite(invite_id)
     return '', 204
+
+
+@bp.route('/users/<user_id>/password-reset', methods=['POST'])
+@auth_service.require_admin
+def create_password_reset(user_id):
+    # Plaintext reset token is returned only here; hand it to the
+    # user out of band. It expires in 1 hour and is single-use.
+    return jsonify(admin_service.create_password_reset(
+        g.current_user, user_id)), 201

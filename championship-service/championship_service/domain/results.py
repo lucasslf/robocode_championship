@@ -16,12 +16,14 @@ longer listed or reachable through the API.
 """
 
 import logging
-from datetime import datetime, timezone
+from datetime import timezone
 
 from sqlalchemy.exc import IntegrityError
 
 from championship_service.data.events import BattleEvent, ChampionshipEvent
 from championship_service.domain import aps as aps_module
+from championship_service.domain.common import iso as _iso
+from championship_service.domain.common import utcnow as _utcnow
 from championship_service.infra.db import db
 
 logger = logging.getLogger(__name__)
@@ -33,9 +35,6 @@ VISIBILITY_PRIVATE = 'private'
 KIND_CHAMPIONSHIP = 'championship'
 
 
-def _utcnow():
-    return datetime.now(timezone.utc).replace(tzinfo=None)
-
 
 def _naive_utc(value):
     if value is None:
@@ -44,9 +43,6 @@ def _naive_utc(value):
         return value.astimezone(timezone.utc).replace(tzinfo=None)
     return value
 
-
-def _iso(value):
-    return value.isoformat() + 'Z' if value else None
 
 
 def _int(value):
@@ -111,6 +107,17 @@ class ChampionshipProjection(db.Model):
 
 class BattleResultRecord(db.Model):
     __tablename__ = 'battle_result'
+    # Issue #98: standings/scheduler filter by status + robot,
+    # expiry by status + created_at, private ladders by
+    # championship + status. Existing DBs get these from
+    # infra.db._add_missing_indexes at startup.
+    __table_args__ = (
+        db.Index('ix_battle_result_status_robot_1', 'status', 'robot_1'),
+        db.Index('ix_battle_result_status_robot_2', 'status', 'robot_2'),
+        db.Index('ix_battle_result_status_created', 'status', 'created_at'),
+        db.Index('ix_battle_result_champ_status',
+                 'championship_id', 'status'),
+    )
 
     battle_id = db.Column(db.String(36), primary_key=True)
     championship_id = db.Column(db.String(36), nullable=False, index=True)

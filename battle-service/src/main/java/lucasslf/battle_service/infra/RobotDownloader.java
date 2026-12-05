@@ -14,6 +14,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.PosixFilePermission;
+import java.util.EnumSet;
 import java.util.regex.Pattern;
 
 /**
@@ -70,6 +72,19 @@ public class RobotDownloader {
         Path temp = null;
         try {
             Files.createDirectories(baseDir);
+            // Supervisor-only cache (#85): sandbox UIDs must not
+            // list or read other battles' jars. Battles receive
+            // private copies in their temp dirs instead
+            // (SandboxBattleRunner.copyJarIntoSandbox).
+            try {
+                Files.setPosixFilePermissions(baseDir, EnumSet.of(
+                        PosixFilePermission.OWNER_READ,
+                        PosixFilePermission.OWNER_WRITE,
+                        PosixFilePermission.OWNER_EXECUTE));
+            } catch (Exception ignored) {
+                // Non-POSIX filesystem (dev); compose tmpfs mode
+                // and SandboxBattleRunner tightening backstop.
+            }
             System.out.println("Downloading " + uri);
             HttpURLConnection connection =
                     (HttpURLConnection) uri.toURL().openConnection();
@@ -92,13 +107,16 @@ public class RobotDownloader {
                         + maxBytes + " byte download cap");
             }
             temp = Files.createTempFile(baseDir, ".download-", ".tmp");
-            // Temp files are 0600; the sandbox runs as uid 10001
-            // and must read the jar, so widen to 0644 before the
-            // rename (the old FileOutputStream path was 0644).
+            // Keep the cached jar supervisor-only (0600, #85):
+            // unlike the old shared-UID sandbox, battles no longer
+            // read the cache directly — each gets a private copy
+            // chowned to its leased UID — so there is no need to
+            // widen to 0644. createTempFile is already 0600; set
+            // it explicitly so the rename preserves the intent.
             try {
-                Files.setPosixFilePermissions(temp,
-                        java.nio.file.attribute.PosixFilePermissions
-                                .fromString("rw-r--r--"));
+                Files.setPosixFilePermissions(temp, EnumSet.of(
+                        PosixFilePermission.OWNER_READ,
+                        PosixFilePermission.OWNER_WRITE));
             } catch (UnsupportedOperationException ignored) {
                 // Non-POSIX filesystem: default permissions apply.
             }

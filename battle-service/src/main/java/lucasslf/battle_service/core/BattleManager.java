@@ -111,6 +111,22 @@ public class BattleManager {
      * tests can point at a missing jar and exercise the fallback.
      */
     Path engineJar = SandboxBattleRunner.engineJarFromEnv(System.getenv());
+
+    /**
+     * Fail-closed (#105): in-process battles (robot code sharing
+     * this JVM) require explicit opt-in via
+     * BATTLE_ALLOW_IN_PROCESS_BATTLES=true, for dev/tests only.
+     * Default false: a missing engine jar fails the battle loudly
+     * instead of silently downgrading isolation.
+     */
+    boolean allowInProcessBattles =
+            allowInProcessFromEnv(System.getenv());
+
+    static boolean allowInProcessFromEnv(Map<String, String> env) {
+        return "true".equalsIgnoreCase(
+                env.getOrDefault("BATTLE_ALLOW_IN_PROCESS_BATTLES", "")
+                        .trim());
+    }
     // Deadline scales with rounds: max(base, rounds * perRound).
     // A flat cap killed 35-round main-division battles (~320s
     // observed) at the 180s base sized for 10-round access battles.
@@ -120,22 +136,44 @@ public class BattleManager {
     String sandboxXmx = SandboxBattleRunner.xmxFromEnv(System.getenv());
     List<String> sandboxJvmFlags =
             SandboxBattleRunner.jvmFlagsFromEnv(System.getenv());
-    // Slice 5 OS hardening: sandbox UID drop + network namespace
-    // (BATTLE_SANDBOX_UID / BATTLE_SANDBOX_NETNS).
+    // Slice 5 + #85 OS hardening: per-battle leased UID pool,
+    // network namespace, process-group descendant kill, disk
+    // quota, seccomp verification (BATTLE_SANDBOX_UID /
+    // BATTLE_SANDBOX_UID_COUNT / BATTLE_SANDBOX_NETNS /
+    // BATTLE_SANDBOX_ISOLATION).
     Integer sandboxUid = SandboxBattleRunner.sandboxUidFromEnv(System.getenv());
+    int sandboxUidCount =
+            SandboxBattleRunner.sandboxUidCountFromEnv(System.getenv());
     SandboxBattleRunner.NetnsMode sandboxNetnsMode =
             SandboxBattleRunner.netnsModeFromEnv(System.getenv());
+    SandboxBattleRunner.IsolationMode sandboxIsolationMode =
+            SandboxBattleRunner.isolationModeFromEnv(System.getenv());
 
     /**
      * Startup self-test: probe the sandbox isolation chain once
-     * and log what is actually in effect (UID drop, netns,
-     * prlimit), including loud warnings for anything unavailable
-     * on this platform. Battles reuse the verified plan.
+     * and log what is actually in effect (UID lease pool, netns,
+     * process group, prlimit, disk cap, seccomp), including loud
+     * warnings for anything unavailable on this platform.
+     * Battles reuse the verified plan. With
+     * BATTLE_SANDBOX_ISOLATION=required, missing required
+     * controls fail startup closed instead of degrading.
      */
     @jakarta.annotation.PostConstruct
     void logSandboxIsolation() {
-        SandboxBattleRunner.isolationPlan(
-                sandboxUid, sandboxNetnsMode, battleDeadline);
+        SandboxBattleRunner.IsolationPlan plan =
+                SandboxBattleRunner.isolationPlan(sandboxUid,
+                        sandboxUidCount, sandboxNetnsMode, battleDeadline);
+        if (sandboxIsolationMode
+                        == SandboxBattleRunner.IsolationMode.REQUIRED
+                && !plan.missingRequiredControls().isEmpty()) {
+            throw new IllegalStateException(
+                    SandboxBattleRunner.ISOLATION_ENV
+                            + "=required but missing required controls "
+                            + plan.missingRequiredControls() + " ("
+                            + plan.summary()
+                            + "); refusing to start runner with "
+                            + "degraded sandbox isolation");
+        }
     }
 
     public void runBattle(Battle battle){
@@ -239,24 +277,32 @@ public class BattleManager {
     /**
      * Runs one battle and sends the BattleFinished event. Normally
      * the battle runs in a sandbox JVM (SandboxBattleRunner). Only
-     * when the engine jar is missing (dev/unit tests without the
-     * Docker image) does it fall back to running in-process, loudly:
+     * when the engine jar is missing AND in-process mode was
+     * explicitly allowed does it run in-process, loudly:
      * production images always carry the jar at BATTLE_ENGINE_JAR.
      */
     void runBattleExecution(Battle battle, Robot robot1, Robot robot2) {
         if (!Files.isRegularFile(engineJar)) {
+            if (!allowInProcessBattles) {
+                System.err.println("ERROR: engine jar " + engineJar
+                        + " not found and in-process battles are not"
+                        + " allowed (BATTLE_ALLOW_IN_PROCESS_BATTLES"
+                        + " unset); battle " + battle.getId()
+                        + " FAILED without running robot code");
+                return;
+            }
             System.err.println("WARNING: engine jar " + engineJar
                     + " not found; running battle " + battle.getId()
-                    + " IN-PROCESS (dev/test fallback only — robot code"
-                    + " shares the battle-service JVM)");
+                    + " IN-PROCESS (explicitly allowed dev/test mode —"
+                    + " robot code shares the battle-service JVM)");
             runBattleInProcess(battle, robot1, robot2);
             return;
         }
         BattleConfig config = configForBattle(battle);
         SandboxBattleRunner runner = new SandboxBattleRunner(
                 engineJar, battleDeadline, battleDeadlinePerRound,
-                sandboxXmx, recordingStore, sandboxUid, sandboxNetnsMode,
-                sandboxJvmFlags);
+                sandboxXmx, recordingStore, sandboxUid, sandboxUidCount,
+                sandboxNetnsMode, sandboxIsolationMode, sandboxJvmFlags);
         List<BattleResult> results;
         try {
             results = runner.run(battle.getId(),

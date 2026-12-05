@@ -12,6 +12,8 @@ from championship_service.infra import robot_client
 from championship_service.infra.auth import (
     optional_claims, require_admin, require_auth)
 from championship_service.infra.db import db
+from championship_service.infra.errors import (
+    ApiError, ForbiddenError, ValidationError)
 from championship_service.infra.kafka import (
     championship_event_one_time_consumer_factory,
     championship_message_sender,
@@ -57,7 +59,7 @@ def _check_ladder_quotas(entry_count, battles_per_pairing):
     limit = _env_int(
         'PRIVATE_LADDER_MAX_BATTLES', MAX_BATTLES_PER_LADDER)
     if limit > 0 and total_battles > limit:
-        raise Exception(
+        raise ValidationError(
             f'private ladder would run {total_battles} battles, '
             f'over the {limit} battle limit; reduce entries or '
             'battles_per_pairing.')
@@ -74,7 +76,7 @@ def _check_ladder_quotas(entry_count, battles_per_pairing):
                     ('deleted', 'finished', 'invalid')),
             )).scalar_one()
         if active >= per_user:
-            raise Exception(
+            raise ValidationError(
                 f'private ladder quota reached ({per_user} active '
                 'ladders per user); delete or finish one first.')
 
@@ -106,11 +108,10 @@ def _repo():
 
 
 def _bad_request(e):
-    logger.error(str(e))
-    raise HTTPException(
-        description=str(e),
-        response=Response(status=400, response=str(e)),
-    )
+    # Unexpected failure: traceback server-side, generic 500 out.
+    logger.exception('request failed')
+    raise ApiError('internal server error', status=500,
+                   code='internal_error') from e
 
 
 def _visible(championship, claims=None):
@@ -191,21 +192,22 @@ def root():
         raise
     except robot_client.RobotServiceError as e:
         return jsonify(error=e.message), e.status
-    except _Forbidden as e:
-        return jsonify(error=str(e)), 403
+    except ApiError:
+        raise
+    except ValueError:
+        raise ValidationError('invalid id in request data')
     except Exception as e:
         _bad_request(e)
 
 
-class _Forbidden(Exception):
-    pass
+_Forbidden = ForbiddenError
 
 
 def _battles_per_pairing(data):
     value = data.get('battles_per_pairing', 1)
     if isinstance(value, bool) or not isinstance(value, int) or \
             not 1 <= value <= _max_battles_per_pairing():
-        raise Exception(
+        raise ValidationError(
             f'battles_per_pairing must be between 1 and '
             f'{_max_battles_per_pairing()}.')
     return value
@@ -217,7 +219,7 @@ def _requested_entries(data):
         requested = []
         for item in data['entries']:
             if not isinstance(item, dict) or not item.get('robot_id'):
-                raise Exception('each entry needs a robot_id.')
+                raise ValidationError('each entry needs a robot_id.')
             requested.append({
                 'robot_id': str(UUID(str(item['robot_id']))),
                 'version_id': (str(UUID(str(item['version_id'])))
@@ -240,9 +242,9 @@ def _resolve_entries(data):
     """
     requested = _requested_entries(data)
     if len(requested) < 2:
-        raise Exception('A private ladder needs at least two robots.')
+        raise ValidationError('A private ladder needs at least two robots.')
     if len(requested) > _max_entries():
-        raise Exception(
+        raise ValidationError(
             f'At most {_max_entries()} entries per private ladder.')
 
     robot_ids = sorted({item['robot_id'] for item in requested})
@@ -254,7 +256,7 @@ def _resolve_entries(data):
     for item in requested:
         robot = robots.get(item['robot_id'])
         if robot is None:
-            raise Exception(f"robot {item['robot_id']} not found.")
+            raise ValidationError(f"robot {item['robot_id']} not found.")
         owner_id = robot.get('owner_id')
         if owner_id != str(g.current_user_id) and \
                 not robot.get('private_ladder_allowed', True):
@@ -264,7 +266,7 @@ def _resolve_entries(data):
         version = _resolve_version(robot, item['version_id'])
         entry_id = str(version['id'])
         if entry_id in seen:
-            raise Exception('duplicate entry: same robot version twice.')
+            raise ValidationError('duplicate entry: same robot version twice.')
         seen.add(entry_id)
         entries.append({
             'entry_id': entry_id,
@@ -283,7 +285,7 @@ def _resolve_version(robot, version_id):
     if version_id is None:
         active = robot.get('active_version')
         if not active:
-            raise Exception(
+            raise ValidationError(
                 f"robot {robot.get('name') or robot['id']} has no "
                 'active version.')
         return active
@@ -293,7 +295,7 @@ def _resolve_version(robot, version_id):
     for version in robot_client.get_versions(robot['id']):
         if str(version['id']) == version_id:
             return version
-    raise Exception(
+    raise ValidationError(
         f"version {version_id} not found for robot "
         f"{robot.get('name') or robot['id']}.")
 
@@ -451,7 +453,7 @@ def _validate_new_data(data):
             'tournaments were removed; create a private ladder.')
 
     if errors:
-        raise Exception(''.join(errors))
+        raise ValidationError(''.join(errors))
 
 
 def json_response(data):

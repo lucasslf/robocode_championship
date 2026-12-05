@@ -4,6 +4,8 @@ from flask import jsonify
 
 
 def init_web(app):
+    from championship_service.infra.errors import install_error_handlers
+    install_error_handlers(app)
     # JSON-only API: cap request bodies (security review #6/#11).
     try:
         app.config['MAX_CONTENT_LENGTH'] = int(os.environ.get(

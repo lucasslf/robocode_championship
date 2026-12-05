@@ -40,6 +40,8 @@ import lucasslf.battle_engine.test.StatusTimeRobot;
 import lucasslf.battle_engine.test.LeadProbeRobot;
 import lucasslf.battle_engine.test.LifecycleEventsRobot;
 import lucasslf.battle_engine.test.CpuBudgetRobot;
+import lucasslf.battle_engine.test.MirrorRobot;
+import lucasslf.battle_engine.test.ThreadSpawnerRobot;
 import lucasslf.battle_engine.test.WaitScanRobot;
 import lucasslf.battle_engine.test.SkipFreezeRobot;
 import lucasslf.battle_engine.test.QuotaRobot;
@@ -121,10 +123,13 @@ public final class EngineSelfTest {
         testGetAllEventsContents();
         testVersionedRobotNames();
         testRobotLoaderPropertiesAndManifest();
+        testAllowlistClassLoader();
         testConditionNames();
         testLifecycleEventsAndFireSemantics();
         testWaitForTicksAndScanFlag();
         testPerRobotCpuBudget();
+        testSpawnedThreadCpuCharged();
+        testSameClassnameMirror();
         testSkippedTurnRemainingFreeze();
         testDataQuotaEnforcement();
         testBulletOverkillCap();
@@ -377,6 +382,13 @@ public final class EngineSelfTest {
                 RobotSpec.fromInstance("DuelA", new DuelRobot()),
                 RobotSpec.fromInstance("NoOpB", new NoOpRobot()));
         check("config: 10 round_started events", countOccurrences(recording, "\"type\":\"round_started\"") == 10);
+        check("recording: participant details recorded",
+                recording.contains("\"participantDetails\":[{\"name\":\"DuelA\"")
+                        && recording.contains("\"displayName\":\"DuelA\""));
+        check("recording: prevRadarHeading recorded",
+                recording.contains("\"prevRadarHeading\":"));
+        check("recording: explosions array recorded",
+                recording.contains("\"explosions\":["));
         check("config: battle_started records 1000x800",
                 recording.contains("\"battlefieldWidth\":1000")
                         && recording.contains("\"battlefieldHeight\":800"));
@@ -2015,6 +2027,96 @@ public final class EngineSelfTest {
         Files.deleteIfExists(jar);
     }
 
+    /**
+     * Anti-cheat (issue #86): robot classes load through an
+     * allowlist classloader. Known bypass families are unreachable
+     * even by runtime-assembled name, the engine classpath is not
+     * a fallback, resources are jar-only, and legitimate robot
+     * surface (collections, painting, lambdas' bootstrap classes,
+     * the robocode API, the robot's own jar classes) still loads.
+     */
+    private static void testAllowlistClassLoader() throws Exception {
+        Path jar = robotJar(
+                "lucasslf/battle_engine/test/NoOpRobot.properties",
+                "robot.classname=lucasslf.battle_engine.test.NoOpRobot\n",
+                "data.txt", "hello\n");
+        try (AllowlistClassLoader loader = new AllowlistClassLoader(
+                jar.toUri().toURL(),
+                EngineSelfTest.class.getClassLoader())) {
+            String[] blocked = {
+                "java.net.Socket",
+                "java.nio.channels.SocketChannel",
+                "java.nio.file.Files",
+                "java.lang.Thread",
+                "java.lang.ProcessBuilder",
+                "java.lang.ClassLoader",
+                "java.lang.reflect.Method",
+                "java.util.ServiceLoader",
+                "java.util.Formatter",
+                "java.util.Timer",
+                "java.util.concurrent.Executors",
+                "java.util.concurrent.ForkJoinPool",
+                "java.beans.XMLDecoder",
+                "javax.script.ScriptEngineManager",
+                "javax.management.MBeanServerFactory",
+                "java.sql.DriverManager",
+                "javax.naming.InitialContext",
+                "java.rmi.registry.LocateRegistry",
+                "jdk.internal.misc.Unsafe",
+                "sun.misc.Unsafe",
+                "java.io.Console",
+                "java.io.FileDescriptor",
+                "java.awt.Robot",
+                "java.awt.Desktop",
+                "lucasslf.battle_engine.BattleEngine",
+                "robocode.robotinterfaces.peer.IBasicRobotPeer",
+                // On the engine/test classpath but not in the jar:
+                // no parent fallback for robot classes.
+                "lucasslf.battle_engine.test.SniperRobot",
+            };
+            for (String name : blocked) {
+                check("allowlist: " + name + " unreachable",
+                        loadClassThrows(loader, name));
+            }
+            String[] allowed = {
+                "java.lang.Object",
+                "java.lang.Math",
+                "java.util.ArrayList",
+                "java.util.HashMap",
+                "java.util.concurrent.ConcurrentHashMap",
+                "java.awt.Color",
+                "java.awt.Graphics2D",
+                "java.awt.geom.Point2D",
+                "java.io.ByteArrayOutputStream",
+                "java.io.File",
+                "java.lang.invoke.LambdaMetafactory",
+                "robocode.AdvancedRobot",
+                "lucasslf.battle_engine.test.NoOpRobot",
+            };
+            for (String name : allowed) {
+                check("allowlist: " + name + " loads",
+                        !loadClassThrows(loader, name));
+            }
+            check("allowlist: jar resource readable",
+                    loader.getResource("data.txt") != null);
+            check("allowlist: engine classpath resource unreachable",
+                    loader.getResource(
+                            "lucasslf/battle_engine/EngineSelfTest.class")
+                            == null);
+        }
+        Files.deleteIfExists(jar);
+    }
+
+    private static boolean loadClassThrows(
+            ClassLoader loader, String name) {
+        try {
+            Class.forName(name, false, loader);
+            return false;
+        } catch (ClassNotFoundException | LinkageError e) {
+            return true;
+        }
+    }
+
     /** Jar holding NoOpRobot.class plus the given name/content entries. */
     private static Path robotJar(String... nameContentPairs) throws Exception {
         Path jar = Files.createTempFile("loader-robot-", ".jar");
@@ -2536,6 +2638,72 @@ public final class EngineSelfTest {
                 recording.lines()
                         .filter(l -> l.contains("\"skipped_turn\""))
                         .noneMatch(l -> l.contains("\"Light\"")));
+    }
+
+    /**
+     * Issue #87: a spawned thread's CPU is charged to its robot.
+     * The main thread parks instantly every turn; only the
+     * spinning spawned thread can produce the skipped turns.
+     * Small budget keeps the first-10-turns 100x grace short.
+     */
+    private static void testSpawnedThreadCpuCharged() throws Exception {
+        UUID battleId = UUID.fromString("cccccccc-cccc-cccc-cccc-ccccccccccc3");
+        BattleConfig config = BattleConfig.builder().seed(5).rounds(1)
+                .maxTurnsPerRound(40).maxTurnWaitMillis(2).build();
+        ThreadSpawnerRobot.stopSpinner = false;
+        ThreadSpawnerRobot.skippedTurns = 0;
+        String recording;
+        try {
+            recording = runSpecsToString(battleId, config,
+                    RobotSpec.fromInstance("Spawner", new ThreadSpawnerRobot()),
+                    RobotSpec.fromInstance("Light", new NoOpRobot()));
+        } finally {
+            ThreadSpawnerRobot.stopSpinner = true;
+        }
+        check("spawned-thread cpu: spawner skips turns",
+                recording.lines()
+                        .filter(l -> l.contains("\"skipped_turn\""))
+                        .anyMatch(l -> l.contains("\"Spawner\"")));
+        check("spawned-thread cpu: light opponent never skipped",
+                recording.lines()
+                        .filter(l -> l.contains("\"skipped_turn\""))
+                        .noneMatch(l -> l.contains("\"Light\"")));
+    }
+
+    /**
+     * Issue #87: two robots with identical classnames fight with
+     * distinct identities (#1/#2), distinct data directories, and
+     * bullets that can hit the same-classname opponent.
+     */
+    private static void testSameClassnameMirror() throws Exception {
+        UUID battleId = UUID.fromString("cccccccc-cccc-cccc-cccc-ccccccccccc4");
+        BattleConfig config = BattleConfig.builder().seed(11).rounds(1)
+                .maxTurnsPerRound(600).maxTurnWaitMillis(1000).build();
+        MirrorRobot.dataDirectories.clear();
+        MirrorRobot.bulletHits = 0;
+        List<BattleResult> results;
+        StringWriter out = new StringWriter();
+        try (JsonLinesRecordingWriter writer = new JsonLinesRecordingWriter(out)) {
+            BattleEngine engine = new BattleEngine(battleId, config, writer);
+            results = engine.runBattle(List.of(
+                    RobotSpec.fromInstance(new MirrorRobot()),
+                    RobotSpec.fromInstance(new MirrorRobot())));
+        }
+        String mirror = MirrorRobot.class.getName();
+        check("mirror: distinct result identities in order",
+                results.size() == 2
+                        && results.get(0).robotName().equals(mirror + "#1")
+                        && results.get(1).robotName().equals(mirror + "#2"));
+        check("mirror: recording participants are the identities",
+                out.toString().contains("\"participants\":[\""
+                        + mirror + "#1\",\"" + mirror + "#2\"]"));
+        check("mirror: bullets hit same-classname opponent",
+                MirrorRobot.bulletHits > 0
+                        && results.stream().anyMatch(r -> r.bulletDamage() > 0));
+        check("mirror: distinct data directories",
+                MirrorRobot.dataDirectories.size() == 2
+                        && !MirrorRobot.dataDirectories.get(0)
+                                .equals(MirrorRobot.dataDirectories.get(1)));
     }
 
     /**

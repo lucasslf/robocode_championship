@@ -3,7 +3,6 @@ package lucasslf.battle_engine;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URL;
-import java.net.URLClassLoader;
 import java.nio.file.Path;
 import java.util.Enumeration;
 import java.util.Properties;
@@ -17,16 +16,17 @@ import robocode._RobotBase;
  * Loads a robot from a jar, the way Robocode does: the robot class
  * name comes from the jar's {@code .properties} file
  * ({@code robot.classname}), and the jar loads in its own
- * {@link URLClassLoader} whose parent is the engine's classloader.
- * Parent-first delegation means the robot's base classes resolve to
- * <em>this engine's</em> {@code robocode.*} classes — that is what
- * makes an existing jar run unchanged.
+ * {@link AllowlistClassLoader} whose parent is the engine's
+ * classloader. The robot's base classes resolve to <em>this
+ * engine's</em> {@code robocode.*} classes — that is what makes an
+ * existing jar run unchanged — while non-allowlisted JDK and
+ * engine classes are unreachable (issue #86).
  */
 public final class RobotLoader implements AutoCloseable {
 
-    private final URLClassLoader loader;
+    private final AllowlistClassLoader loader;
 
-    private RobotLoader(URLClassLoader loader) {
+    private RobotLoader(AllowlistClassLoader loader) {
         this.loader = loader;
     }
 
@@ -58,9 +58,16 @@ public final class RobotLoader implements AutoCloseable {
                 version = null;
             }
         }
-        URLClassLoader loader = new URLClassLoader(
-                new URL[]{jarPath.toUri().toURL()},
+        AllowlistClassLoader loader = new AllowlistClassLoader(
+                jarPath.toUri().toURL(),
                 RobotLoader.class.getClassLoader());
+        // Static initializers and the constructor run robot code:
+        // pin the TCCL to the robot's loader so ServiceLoader and
+        // resource lookups cannot resolve against the engine
+        // classpath (review finding 10).
+        ClassLoader previousTccl =
+                Thread.currentThread().getContextClassLoader();
+        Thread.currentThread().setContextClassLoader(loader);
         try {
             Class<?> clazz = Class.forName(className, true, loader);
             Object instance = clazz.getDeclaredConstructor().newInstance();
@@ -74,6 +81,8 @@ public final class RobotLoader implements AutoCloseable {
             } catch (IOException ignored) {
             }
             throw new IOException("cannot instantiate robot " + className + " from " + jarPath, e);
+        } finally {
+            Thread.currentThread().setContextClassLoader(previousTccl);
         }
     }
 

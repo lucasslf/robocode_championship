@@ -8,17 +8,15 @@ from robot_service.domain.account import ROLE_ADMIN
 from robot_service.domain.repository import Repository
 from robot_service.domain.robot import Robot, RobotVersion
 from robot_service.infra.db import db
+from robot_service.infra.errors import ApiError
 from robot_service.infra.scanner import extract_robot_metadata
 from robot_service.infra.upload import (
     robot_file_sha256, save_robot_file, stored_robot_file_size,
     uploaded_file_size)
 
 
-class RobotError(Exception):
-    def __init__(self, message, status=400):
-        super().__init__(message)
-        self.message = message
-        self.status = status
+class RobotError(ApiError):
+    code = 'robot_error'
 
 
 def _env_int(name, default):
