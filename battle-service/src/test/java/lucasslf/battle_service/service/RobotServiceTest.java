@@ -64,8 +64,7 @@ class RobotServiceTest {
             // directory and never creates it; in compose the directory
             // exists because it is a mounted volume. The test provides it.
             Files.createDirectories(Paths.get("robots"));
-            RobotService service = new RobotService();
-            service.repository = repository;
+            RobotService service = new RobotService(repository);
             UUID robotId = UUID.randomUUID();
             String url = "http://127.0.0.1:" + server.getAddress().getPort()
                     + "/_uploads/robots/smoke.TestBot_1.0.jar";
@@ -94,8 +93,7 @@ class RobotServiceTest {
         // handler returns normally: RobotDownloader throws
         // UncheckedIOException, and handle() catches it and logs it.
         // This test pins that behaviour.
-        RobotService service = new RobotService();
-        service.repository = repository;
+        RobotService service = new RobotService(repository);
         UUID robotId = UUID.randomUUID();
 
         assertDoesNotThrow(() -> service.handle(new RobotCreatedEvent(
@@ -126,8 +124,7 @@ class RobotServiceTest {
             } catch (DirectoryNotEmptyException ignored) {
                 // Another file landed in robots/; the directory stays.
             }
-            RobotService service = new RobotService();
-            service.repository = repository;
+            RobotService service = new RobotService(repository);
             String url = "http://127.0.0.1:" + server.getAddress().getPort()
                     + "/_uploads/robots/smoke.TestBot_1.0.jar";
 

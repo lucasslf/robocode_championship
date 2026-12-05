@@ -1,12 +1,9 @@
-import abc
-from abc import abstractmethod
 from dataclasses import dataclass
 from typing import Optional
 from uuid import UUID
 
 from championship_service.data.events import ChampionshipEvent
 from championship_service.infra.errors import ConflictError
-from championship_service.infra.kafka import ChampionshipKafkaProducer, ChampionshipKafkaConsumer
 
 
 @dataclass
@@ -102,39 +99,3 @@ class Championship:
 
     def get_events_to_flush(self):
         return [self.events[i] for i in range(self._unflushed_index, len(self.events))]
-
-
-class ChampionshipRepository(abc.ABC):
-    
-    @abstractmethod
-    def get(self, championship_id: UUID):
-        pass
-
-    @abstractmethod
-    def save(self, championship: Championship):
-        pass
-    
-    
-class ChampionshipEventRepository(ChampionshipRepository):
-
-    def __init__(self, event_store: ChampionshipKafkaConsumer, publisher: ChampionshipKafkaProducer):
-        self._event_store = event_store
-
-        self._publisher = publisher
-
-    def get(self, championship_id: UUID):
-        
-        all_events = self._event_store.get_all_events()
-        events = [
-            e for e in all_events
-            if 'championship_id' in e and e['championship_id'].lower() == str(championship_id)
-        ]
-        championship = Championship(championship_id)
-        for e in events:
-            championship.add_event(ChampionshipEvent.decode(e), loading=True)
-
-        return championship
-    
-    def save(self, championship: Championship):
-        for e in championship.get_events_to_flush():
-            self._publisher.send(e)

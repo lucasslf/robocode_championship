@@ -1,10 +1,12 @@
 package lucasslf.battle_service.service;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import lucasslf.battle_service.domain.Robot;
 import lucasslf.battle_service.domain.RobotRepository;
 import lucasslf.battle_service.event.RobotCreatedEvent;
 import lucasslf.battle_service.infra.RobotDownloader;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.io.UncheckedIOException;
@@ -15,8 +17,14 @@ import java.net.URL;
 @lucasslf.battle_service.RunnerRole
 public class RobotService {
 
-    @Autowired
-    RobotRepository repository;
+    private static final Logger log =
+            LoggerFactory.getLogger(RobotService.class);
+
+    private final RobotRepository repository;
+
+    public RobotService(RobotRepository repository) {
+        this.repository = repository;
+    }
 
     public void handle(RobotCreatedEvent event){
         Robot robot = new Robot(event.getRobotId(), event.getRobotName(), event.getRobotURL(),
@@ -28,9 +36,7 @@ public class RobotService {
             // The robot is already recorded; a jar that cannot be fetched
             // must not fail the handler, but the failure is logged with
             // its cause instead of being swallowed.
-            System.err.println("Failed to download robot " + robot.getFileName()
-                    + ": " + ex.getMessage());
-            ex.printStackTrace();
+            log.error("Failed to download robot " + robot.getFileName(), ex);
         }
     }
 }

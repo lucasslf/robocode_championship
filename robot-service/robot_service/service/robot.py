@@ -236,12 +236,12 @@ def add_robot(owner, data, file, author_name=None):
 
 
 def get_robots(owner_id=None, ai_built=None):
-    robots = Repository.get()
     if owner_id is not None:
-        robots = [r for r in robots if str(r.owner_id) == str(owner_id)]
-    if ai_built is not None:
-        robots = [r for r in robots if bool(r.ai_built) == ai_built]
-    return robots
+        try:
+            owner_id = UUID(str(owner_id))
+        except ValueError:
+            return []  # no robot has a malformed owner id
+    return Repository.list(owner_id=owner_id, ai_built=ai_built)
 
 
 def get_robot(robot_id):
@@ -446,6 +446,30 @@ def _activate(robot, version):
 def list_versions(robot_id):
     robot = get_robot(robot_id)
     return list(robot.versions)
+
+
+def list_versions_for_robots(robot_ids):
+    """Versions for many robots in one query (#163: the new-ladder
+    page used to fetch versions per robot, N+1). Returns
+    {robot_id: [versions]}; unknown/deleted robots are absent."""
+    ids = []
+    for value in robot_ids or []:
+        try:
+            ids.append(UUID(str(value)))
+        except ValueError:
+            continue
+    if not ids:
+        return {}
+    live = {robot.id for robot in Repository.get(ids)}
+    grouped = {}
+    versions = db.session.execute(
+        db.select(RobotVersion)
+        .where(RobotVersion.robot_id.in_(live))
+        .order_by(RobotVersion.created_at)
+    ).scalars().all()
+    for version in versions:
+        grouped.setdefault(str(version.robot_id), []).append(version)
+    return grouped
 
 
 def delete_robot(user, robot_id, auth_method=None):

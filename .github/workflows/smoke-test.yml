@@ -53,6 +53,11 @@ jobs:
           .venv-robot/bin/pip-audit -r robot-service/requirements.txt -r robot-service/requirements-dev.txt
           .venv-championship/bin/pip-audit -r championship-service/requirements.txt -r championship-service/requirements-dev.txt
 
+      - name: Check shared module copies have not drifted
+        # infra modules duplicated across both Python services
+        # must stay byte-identical (#163).
+        run: python3 scripts/check-shared-copies.py
+
       - name: Check battle-runner seccomp profile
         # Guards the custom profile's denied/required syscall sets;
         # the smoke job then proves it live in the runner container.

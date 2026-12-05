@@ -1,5 +1,8 @@
 package lucasslf.battle_service.infra;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lucasslf.battle_service.RunnerRole;
@@ -7,7 +10,6 @@ import lucasslf.battle_service.event.BattleCreatedEvent;
 import lucasslf.battle_service.event.RobotCreatedEvent;
 import lucasslf.battle_service.service.BattleService;
 import lucasslf.battle_service.service.RobotService;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.kafka.annotation.KafkaListener;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.springframework.stereotype.Component;
@@ -20,27 +22,32 @@ import java.util.UUID;
 @RunnerRole
 public class KafkaConsumer {
 
+    private static final Logger log =
+            LoggerFactory.getLogger(KafkaConsumer.class);
+
     static String BATTLE_CREATED_EVENT = "BattleCreated";
     static String ROBOT_CREATED_EVENT = "RobotCreated";
 
-    @Autowired
-    RobotService robotService;
+    private static final ObjectMapper MAPPER = new ObjectMapper();
 
-    @Autowired
-    BattleService battleService;
+    private final RobotService robotService;
+    private final BattleService battleService;
+
+    public KafkaConsumer(RobotService robotService,
+                         BattleService battleService) {
+        this.robotService = robotService;
+        this.battleService = battleService;
+    }
 
     // Test seam: null in production (keys from env).
     Map<String, String> signingKeys;
 
 
 
-    // BattleCreated moved to its own topic (slice 4) so it can be
-    // partitioned for runner replicas; the shared championships
-    // topic must stay single-partition (ordering + the partition-0
-    // event-store replay in championship-service). The legacy
-    // championships listener stays so battles queued before the
-    // switch still run; producers send BattleCreated to exactly
-    // one of the two topics, never both.
+    // BattleCreated has its own partitioned topic (slice 4) so
+    // runner replicas can split battles; producers route it there
+    // only. The legacy championships-topic BattleCreated listener
+    // was deleted in #163 (pre-split queue long drained).
     // Consumer-side config bounds (issue #83), enforced regardless
     // of producer: even a signed-but-compromised producer cannot
     // queue unbounded-round battles.
@@ -55,27 +62,15 @@ public class KafkaConsumer {
     @KafkaListener(topics = "robot-championship.battles", groupId = "battle-service")
     public void listenToBattleEvents(ConsumerRecord<String, String> record) {
         try {
-            handleChampionshipEvent(record);
+            handleBattleEvent(record);
         } catch (Exception e) {
-            System.err.println("Skipping poison battles message: " + e);
-            e.printStackTrace(System.err);
+            log.warn("Skipping poison battles message", e);
         }
     }
 
-    @KafkaListener(topics = "robot-championship.championships", groupId = "battle-service")
-    public void listenToChampionshipEvents(ConsumerRecord<String, String> record) {
-        try {
-            handleChampionshipEvent(record);
-        } catch (Exception e) {
-            System.err.println("Skipping poison championships message: " + e);
-            e.printStackTrace(System.err);
-        }
-    }
-
-    private void handleChampionshipEvent(ConsumerRecord<String, String> record) throws Exception {
+    private void handleBattleEvent(ConsumerRecord<String, String> record) throws Exception {
         String event = record.value();
-        ObjectMapper mapper = new ObjectMapper();
-        Map<String, Object> map = mapper.readValue(event, new TypeReference<Map<String, Object>>() {
+        Map<String, Object> map = MAPPER.readValue(event, new TypeReference<Map<String, Object>>() {
         });
         if (BATTLE_CREATED_EVENT.equals(map.get("event"))) {
             // Verify signature before trusting the payload (#83):
@@ -88,7 +83,7 @@ public class KafkaConsumer {
             if (roundsValue != null && (!(roundsValue instanceof Number)
                     || ((Number) roundsValue).intValue() < 1
                     || ((Number) roundsValue).intValue() > MAX_ROUNDS)) {
-                System.out.println("REJECTED BattleCreated: rounds "
+                log.warn("REJECTED BattleCreated: rounds "
                         + roundsValue + " out of bounds");
                 return;
             }
@@ -125,15 +120,13 @@ public class KafkaConsumer {
         try {
             handleRobotsEvent(record);
         } catch (Exception e) {
-            System.err.println("Skipping poison robots message: " + e);
-            e.printStackTrace(System.err);
+            log.warn("Skipping poison robots message", e);
         }
     }
 
     private void handleRobotsEvent(ConsumerRecord<String, String> record) throws Exception {
         String event = record.value();
-        ObjectMapper mapper = new ObjectMapper();
-        Map<String, String> map = mapper.readValue(event, new TypeReference<Map<String, String>>() {
+        Map<String, String> map = MAPPER.readValue(event, new TypeReference<Map<String, String>>() {
         });
         if (ROBOT_CREATED_EVENT.equals(map.get("event"))) {
             if (!verify(ROBOT_CREATED_EVENT, event, record)) {

@@ -531,3 +531,70 @@ class TestQueryPerformance:
         standings = public_ladders.ladder_standings('human')
         rows = standings['divisions']['access']
         assert sum(row['battles'] for row in rows) == 2
+
+
+class TestStandingsReadPath:
+    """#157: no write on GET, no cache stampede, cheap 404s."""
+
+    def test_unchanged_sync_does_not_rewrite_rows(self, app):
+        robot = _robot('A')
+        public_ladders.sync_memberships([robot])
+        entry = db.session.get(
+            public_ladders.PublicLadderEntry, ('human', robot['id']))
+        before = entry.updated_at
+        summary = public_ladders.sync_memberships([robot])
+        assert summary['entered'] == 0
+        assert summary['deactivated'] == 0
+        db.session.expire_all()
+        entry = db.session.get(
+            public_ladders.PublicLadderEntry, ('human', robot['id']))
+        assert entry.updated_at == before
+
+    def test_try_sync_swallows_db_errors(self, app, monkeypatch):
+        def boom(robots=None):
+            raise RuntimeError('db down')
+        monkeypatch.setattr(public_ladders, 'sync_memberships', boom)
+        assert public_ladders.try_sync_memberships() is None
+
+    def test_cache_builds_once_under_concurrency(self, app):
+        import threading
+        public_ladders_api.clear_standings_cache()
+        builds = []
+
+        def build():
+            builds.append(1)
+            time.sleep(0.05)
+            return {'ok': True}
+
+        def run():
+            with app.app_context():
+                public_ladders_api._cached_json('k', build)
+
+        threads = [threading.Thread(target=run) for _ in range(8)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        assert len(builds) == 1
+        public_ladders_api.clear_standings_cache()
+
+    def test_negative_result_cached(self, app):
+        public_ladders_api.clear_standings_cache()
+        builds = []
+
+        def build():
+            builds.append(1)
+            return None
+
+        assert public_ladders_api._cached_json('missing', build) is None
+        assert public_ladders_api._cached_json('missing', build) is None
+        assert len(builds) == 1
+        public_ladders_api.clear_standings_cache()
+
+    def test_robot_details_unknown_robot_is_cheap_none(self, app):
+        robot = _robot('A')
+        public_ladders.sync_memberships([robot])
+        assert public_ladders.robot_details(
+            'human', str(uuid4())) is None
+        assert public_ladders.robot_details(
+            'human', robot['id']) is not None

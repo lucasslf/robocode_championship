@@ -1,5 +1,8 @@
 package lucasslf.battle_service.infra;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.common.header.Header;
 import org.apache.kafka.common.header.Headers;
@@ -28,6 +31,9 @@ import java.util.Map;
  * producer's EVENT_SIGNING_KEY_ID, then drop the old entry.
  */
 final class EventSigning {
+
+    private static final Logger log =
+            LoggerFactory.getLogger(EventSigning.class);
 
     static final String KEY_ID_HEADER = "x-event-key-id";
     static final String SIGNATURE_HEADER = "x-event-signature";
@@ -118,13 +124,13 @@ final class EventSigning {
         String keyId = header(headers, KEY_ID_HEADER);
         String sig = header(headers, SIGNATURE_HEADER);
         if (expectedProducer == null) {
-            System.out.println("REJECTED event " + eventType
+            log.warn("REJECTED event " + eventType
                     + ": unknown event type");
             return false;
         }
         if (keyId == null
                 || !expectedProducer.equals(keyId.split("/")[0])) {
-            System.out.println("REJECTED " + eventType
+            log.warn("REJECTED " + eventType
                     + ": key id " + keyId
                     + " is not authorised producer "
                     + expectedProducer);
@@ -132,7 +138,7 @@ final class EventSigning {
         }
         String secret = keys.get(keyId);
         if (secret == null || sig == null) {
-            System.out.println("REJECTED " + eventType
+            log.warn("REJECTED " + eventType
                     + ": unsigned or unknown key " + keyId);
             return false;
         }
@@ -141,7 +147,7 @@ final class EventSigning {
         if (!MessageDigest.isEqual(
                 expected.getBytes(StandardCharsets.UTF_8),
                 sig.getBytes(StandardCharsets.UTF_8))) {
-            System.out.println("REJECTED " + eventType
+            log.warn("REJECTED " + eventType
                     + ": bad signature (key " + keyId + ")");
             return false;
         }

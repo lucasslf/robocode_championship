@@ -55,7 +55,7 @@ def _naive_utc(value):
 
 
 def _int(value):
-    """BattleResult numbers arrive as strings in the Kafka payload."""
+    """BattleResult numbers may arrive as strings or numbers."""
     try:
         return int(float(value))
     except (TypeError, ValueError):

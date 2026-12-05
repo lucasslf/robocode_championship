@@ -166,18 +166,6 @@ class ChampionshipEvent:
         )
 
     @classmethod
-    def championship_finished(cls, championship_id: UUID):
-
-        return cls(
-            id=uuid4(),
-            championship_id=championship_id,
-            championship_name=None,
-            robots=None,
-            created_at=datetime.now(timezone.utc),
-            event='ChampionshipFinished',
-        )
-
-    @classmethod
     def championship_deleted(cls, championship_id: UUID):
 
         return cls(

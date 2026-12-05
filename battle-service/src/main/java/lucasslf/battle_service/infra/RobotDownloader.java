@@ -1,5 +1,8 @@
 package lucasslf.battle_service.infra;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import lucasslf.battle_service.domain.Robot;
 
 import java.io.IOException;
@@ -42,6 +45,9 @@ import java.util.regex.Pattern;
  * in the cache.
  */
 public class RobotDownloader {
+
+    private static final Logger log =
+            LoggerFactory.getLogger(RobotDownloader.class);
 
     public static final String BASE_DIR = "robots";
 
@@ -97,7 +103,7 @@ public class RobotDownloader {
                 // Non-POSIX filesystem (dev); compose tmpfs mode
                 // and SandboxBattleRunner tightening backstop.
             }
-            System.out.println("Downloading " + uri);
+            log.info("Downloading " + uri);
             HttpURLConnection connection =
                     (HttpURLConnection) uri.toURL().openConnection();
             connection.setInstanceFollowRedirects(false);
