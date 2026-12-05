@@ -33,6 +33,7 @@ from championship_service.domain.ladder_config import LadderConfig  # noqa: F401
 from championship_service.domain.results import BattleResultRecord
 from championship_service.infra import robot_client
 from championship_service.infra.db import db
+from championship_service.infra.leader_lock import quota_anchor
 
 logger = logging.getLogger(__name__)
 
@@ -565,6 +566,62 @@ def robot_details(ladder, robot_id):
     }
 
 
+def linked_recording_battle_ids(limit=None):
+    """Battle ids behind the ladder pages' active Watch links.
+
+    Robot details link the latest counted battle per opponent
+    (latest per pairing, per ladder; the summary link is one of
+    those). Battle-service retention protects these recordings
+    from pruning so a Watch link never points at a purged replay,
+    so this mirrors exactly what robot_details can link: finished
+    counted battles (current versions both sides) where at least
+    one side is still an active member of that ladder — the page
+    is only reachable for active members, but it still lists
+    opponents who have since left.
+
+    Newest first, so a bounded protection budget keeps the most
+    recent links and lets the oldest expire (their links are then
+    hidden by the details endpoint). Battles tied on finish time
+    for a pairing are all included: robot_details picks one by
+    scan order, and protecting only the other would leave the
+    actual link purgeable.
+    """
+    records = _ladder_battle_query(('finished',)).all()
+    latest = {}  # (ladder, pairing) -> (finished_at, {battle_id})
+    for ladder in LADDERS:
+        entries = _entries(ladder, active_only=False)
+        by_robot = {entry.robot_id: entry for entry in entries}
+        for battle in _counted_battles(
+                ladder, by_robot, records=records):
+            entry_1 = by_robot[battle.robot_1]
+            entry_2 = by_robot[battle.robot_2]
+            if not (entry_1.active or entry_2.active):
+                continue
+            finished = battle.finished_at or battle.created_at
+            if not finished:
+                continue
+            pairing = tuple(sorted((battle.robot_1, battle.robot_2)))
+            key = (ladder, pairing)
+            current = latest.get(key)
+            if current is None or finished > current[0]:
+                latest[key] = (finished, {battle.battle_id})
+            elif finished == current[0]:
+                current[1].add(battle.battle_id)
+    by_battle = {}
+    for finished, battle_ids in latest.values():
+        for battle_id in battle_ids:
+            if finished > by_battle.get(battle_id, finished) or \
+                    battle_id not in by_battle:
+                by_battle[battle_id] = finished
+    ordered = sorted(
+        by_battle, key=lambda battle_id: (by_battle[battle_id],
+                                          battle_id),
+        reverse=True)
+    if limit is not None:
+        ordered = ordered[:max(0, int(limit))]
+    return ordered
+
+
 # --- scheduler ---------------------------------------------------------
 
 def _pairing_counts_by_ladder(memberships):
@@ -727,72 +784,99 @@ def schedule_battles(producer, config=None, limit=None, sync=True):
     # legit queued 35-round battles expire before they finish.
     stale_before = _utcnow() - timedelta(
         minutes=config.scheduler_pending_expiry_minutes)
-    # Public-ladder battles only (ladder_contexts set, #155): a
-    # private ladder's battles legitimately queue far longer than
-    # the public expiry, and expiring their records here failed
-    # private ladders whose battles were still queued.
-    expired = BattleResultRecord.query.filter(
-        BattleResultRecord.status == 'pending',
-        BattleResultRecord.ladder_contexts.isnot(None),
-        BattleResultRecord.created_at.isnot(None),
-        BattleResultRecord.created_at < stale_before).update(
-            {'status': 'failed'}, synchronize_session=False)
-    if expired:
-        db.session.commit()
-        logger.info('Expired %s stale pending battles', expired)
     if limit is None:
         limit = config.scheduler_batch_limit
     limit = max(0, min(int(limit), 1000))
-    # Keep only a small queue ahead of the battle pool: with the
-    # scheduler ticking every minute, topping up to max_pending
-    # keeps workers busy back-to-back without flooding Kafka/the
-    # executor queue (the overload mode bounded in PR #59).
-    # Count public battles only (#155): private/agent pendings are
-    # bounded by their own budgets and must not starve public
-    # scheduling to zero while their queue drains.
-    pending = BattleResultRecord.query.filter(
-        BattleResultRecord.status == 'pending',
-        BattleResultRecord.ladder_contexts.isnot(None)).count()
-    limit = min(limit, max(0, config.scheduler_max_pending - pending))
-    plan = plan_battles(config, limit)
+    # Pending-cap check, planning, and the pending-record inserts
+    # are one atomic section under the quota anchor: the admin
+    # schedule endpoint racing the scheduler loop (or a private
+    # start / agent request counting the same pending rows)
+    # cannot both pass the cap. Emits follow the reserving
+    # commit, outside the lock; a failed emit drops its record.
+    with quota_anchor():
+        # Expire stale pending battles: a battle-service restart
+        # (e.g. auto-deploy) can lose in-flight battles, leaving
+        # records pending forever; with the max-pending cap a few
+        # deploys could stall scheduling completely. The expiry
+        # must exceed worst case queue+run (see
+        # scheduler_pending_expiry_minutes), or legit queued
+        # 35-round battles expire before they finish.
+        # Public-ladder battles only (ladder_contexts set, #155):
+        # a private ladder's battles legitimately queue far
+        # longer than the public expiry, and expiring their
+        # records here failed private ladders whose battles were
+        # still queued.
+        expired = BattleResultRecord.query.filter(
+            BattleResultRecord.status == 'pending',
+            BattleResultRecord.ladder_contexts.isnot(None),
+            BattleResultRecord.created_at.isnot(None),
+            BattleResultRecord.created_at < stale_before).update(
+                {'status': 'failed'}, synchronize_session=False)
+        if expired:
+            logger.info('Expired %s stale pending battles', expired)
+        # Keep only a small queue ahead of the battle pool: with
+        # the scheduler ticking every minute, topping up to
+        # max_pending keeps workers busy back-to-back without
+        # flooding Kafka/the executor queue (the overload mode
+        # bounded in PR #59). Count public battles only (#155):
+        # private/agent pendings are bounded by their own budgets
+        # and must not starve public scheduling to zero while
+        # their queue drains.
+        pending = BattleResultRecord.query.filter(
+            BattleResultRecord.status == 'pending',
+            BattleResultRecord.ladder_contexts.isnot(None)).count()
+        plan = plan_battles(
+            config,
+            min(limit, max(0, config.scheduler_max_pending - pending)))
+        planned = []
+        for item in plan:
+            entry_1, entry_2 = item['entry_1'], item['entry_2']
+            championship_id = uuid5(
+                NAMESPACE_URL, f"public-ladder:{item['ladder']}")
+            event = BattleEvent.battle_created(
+                championship_id=championship_id,
+                robot_1=UUID(entry_1.robot_id),
+                robot_2=UUID(entry_2.robot_id),
+                robot_1_url=entry_1.url,
+                robot_2_url=entry_2.url,
+                robot_1_name=entry_1.robot_name,
+                robot_2_name=entry_2.robot_name,
+                rounds=item['rounds'],
+                ladder_contexts=item['contexts'],
+                robot_1_version_id=entry_1.version_id,
+                robot_2_version_id=entry_2.version_id,
+                robot_1_jar_sha256=entry_1.jar_sha256,
+                robot_2_jar_sha256=entry_2.jar_sha256,
+            )
+            record = BattleResultRecord(
+                battle_id=str(event.battle_id),
+                championship_id=str(championship_id),
+                robot_1=entry_1.robot_id,
+                robot_2=entry_2.robot_id,
+                status='pending',
+                robot_1_name=entry_1.robot_name,
+                robot_2_name=entry_2.robot_name,
+                ladder_contexts=item['contexts'],
+                robot_1_version_id=entry_1.version_id,
+                robot_2_version_id=entry_2.version_id,
+                rounds=item['rounds'],
+                created_at=_utcnow(),
+            )
+            db.session.add(record)
+            planned.append((event, record, {
+                'battle_id': str(event.battle_id),
+                'ladder': item['ladder'],
+                'division': item['division'],
+                'contexts': item['contexts'],
+                'rounds': item['rounds'],
+                'robot_1': entry_1.robot_id,
+                'robot_2': entry_2.robot_id,
+            }))
+        db.session.commit()
 
     scheduled = []
     errors = 0
-    for item in plan:
-        entry_1, entry_2 = item['entry_1'], item['entry_2']
-        championship_id = uuid5(
-            NAMESPACE_URL, f"public-ladder:{item['ladder']}")
-        event = BattleEvent.battle_created(
-            championship_id=championship_id,
-            robot_1=UUID(entry_1.robot_id),
-            robot_2=UUID(entry_2.robot_id),
-            robot_1_url=entry_1.url,
-            robot_2_url=entry_2.url,
-            robot_1_name=entry_1.robot_name,
-            robot_2_name=entry_2.robot_name,
-            rounds=item['rounds'],
-            ladder_contexts=item['contexts'],
-            robot_1_version_id=entry_1.version_id,
-            robot_2_version_id=entry_2.version_id,
-            robot_1_jar_sha256=entry_1.jar_sha256,
-            robot_2_jar_sha256=entry_2.jar_sha256,
-        )
-        record = BattleResultRecord(
-            battle_id=str(event.battle_id),
-            championship_id=str(championship_id),
-            robot_1=entry_1.robot_id,
-            robot_2=entry_2.robot_id,
-            status='pending',
-            robot_1_name=entry_1.robot_name,
-            robot_2_name=entry_2.robot_name,
-            ladder_contexts=item['contexts'],
-            robot_1_version_id=entry_1.version_id,
-            robot_2_version_id=entry_2.version_id,
-            rounds=item['rounds'],
-            created_at=_utcnow(),
-        )
-        db.session.add(record)
-        db.session.commit()
+    for event, record, summary in planned:
         try:
             producer.send(event)
         except Exception:
@@ -801,15 +885,7 @@ def schedule_battles(producer, config=None, limit=None, sync=True):
             db.session.commit()
             errors += 1
             continue
-        scheduled.append({
-            'battle_id': str(event.battle_id),
-            'ladder': item['ladder'],
-            'division': item['division'],
-            'contexts': item['contexts'],
-            'rounds': item['rounds'],
-            'robot_1': entry_1.robot_id,
-            'robot_2': entry_2.robot_id,
-        })
+        scheduled.append(summary)
 
     state = _state()
     state.last_schedule_at = _utcnow()
@@ -837,60 +913,65 @@ def run_promotion(config=None, force=False, now=None, sync=True):
         # not advance the weekly clock: the next tick retries.
         return {'ran': False, 'reason': 'membership sync failed',
                 'changes': []}
-    state = _state()
-    if not force:
-        if state.last_promotion_at is None:
-            # First automatic check starts the clock instead of
-            # promoting an untested field immediately.
-            state.last_promotion_at = now
-            db.session.commit()
-            return {'ran': False, 'reason': 'interval not elapsed',
-                    'changes': []}
-        due = state.last_promotion_at + timedelta(
-            days=config.promotion_interval_days)
-        if now < due:
-            return {'ran': False, 'reason': 'interval not elapsed',
-                    'changes': []}
+    # Standings read, main-cap vacancy math, and the division
+    # updates are one atomic section under the quota anchor:
+    # an admin-triggered promotion racing the scheduler loop
+    # cannot both fill the same vacancies past the main cap.
+    with quota_anchor():
+        state = _state()
+        if not force:
+            if state.last_promotion_at is None:
+                # First automatic check starts the clock instead of
+                # promoting an untested field immediately.
+                state.last_promotion_at = now
+                db.session.commit()
+                return {'ran': False, 'reason': 'interval not elapsed',
+                        'changes': []}
+            due = state.last_promotion_at + timedelta(
+                days=config.promotion_interval_days)
+            if now < due:
+                return {'ran': False, 'reason': 'interval not elapsed',
+                        'changes': []}
 
-    changes = []
-    records = _ladder_battle_query(('finished',)).all()
-    for ladder in LADDERS:
-        standings = ladder_standings(ladder, records=records)['divisions']
-        main_rows = standings[DIVISION_MAIN]
-        access_rows = [row for row in standings[DIVISION_ACCESS]
-                       if row['aps'] is not None]
-        vacancies = config.main_cap - len(main_rows)
-        if vacancies > 0:
-            promote = access_rows[:vacancies]
-            relegate = []
-        elif vacancies < 0:
-            promote = []
-            relegate = main_rows[vacancies:]  # excess over a lowered cap
-        else:
-            swap = min(config.promotion_count, len(access_rows),
-                       len(main_rows))
-            promote = access_rows[:swap]
-            relegate = main_rows[len(main_rows) - swap:] if swap else []
-        for row in promote:
-            entry = db.session.get(
-                PublicLadderEntry, (ladder, row['robot_id']))
-            entry.division = DIVISION_MAIN
-            entry.updated_at = now
-            changes.append({'ladder': ladder, 'robot_id': row['robot_id'],
-                            'robot_name': row['robot_name'],
-                            'from': DIVISION_ACCESS, 'to': DIVISION_MAIN})
-        for row in relegate:
-            entry = db.session.get(
-                PublicLadderEntry, (ladder, row['robot_id']))
-            entry.division = DIVISION_ACCESS
-            entry.updated_at = now
-            changes.append({'ladder': ladder, 'robot_id': row['robot_id'],
-                            'robot_name': row['robot_name'],
-                            'from': DIVISION_MAIN, 'to': DIVISION_ACCESS})
+        changes = []
+        records = _ladder_battle_query(('finished',)).all()
+        for ladder in LADDERS:
+            standings = ladder_standings(ladder, records=records)['divisions']
+            main_rows = standings[DIVISION_MAIN]
+            access_rows = [row for row in standings[DIVISION_ACCESS]
+                           if row['aps'] is not None]
+            vacancies = config.main_cap - len(main_rows)
+            if vacancies > 0:
+                promote = access_rows[:vacancies]
+                relegate = []
+            elif vacancies < 0:
+                promote = []
+                relegate = main_rows[vacancies:]  # excess over a lowered cap
+            else:
+                swap = min(config.promotion_count, len(access_rows),
+                           len(main_rows))
+                promote = access_rows[:swap]
+                relegate = main_rows[len(main_rows) - swap:] if swap else []
+            for row in promote:
+                entry = db.session.get(
+                    PublicLadderEntry, (ladder, row['robot_id']))
+                entry.division = DIVISION_MAIN
+                entry.updated_at = now
+                changes.append({'ladder': ladder, 'robot_id': row['robot_id'],
+                                'robot_name': row['robot_name'],
+                                'from': DIVISION_ACCESS, 'to': DIVISION_MAIN})
+            for row in relegate:
+                entry = db.session.get(
+                    PublicLadderEntry, (ladder, row['robot_id']))
+                entry.division = DIVISION_ACCESS
+                entry.updated_at = now
+                changes.append({'ladder': ladder, 'robot_id': row['robot_id'],
+                                'robot_name': row['robot_name'],
+                                'from': DIVISION_MAIN, 'to': DIVISION_ACCESS})
 
-    state.last_promotion_at = now
-    db.session.commit()
-    return {'ran': True, 'changes': changes}
+        state.last_promotion_at = now
+        db.session.commit()
+        return {'ran': True, 'changes': changes}
 
 
 # --- optional scheduler loop -------------------------------------------

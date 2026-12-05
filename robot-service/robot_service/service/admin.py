@@ -264,13 +264,23 @@ def revoke_invite(invite_id):
         invite_id = UUID(str(invite_id))
     except (ValueError, AttributeError):
         raise AuthError('invite not found', status=404)
+    # Conditional delete, atomic against a registration claiming
+    # the invite concurrently (register's claim is the mirror
+    # conditional UPDATE): exactly one of claim/revoke wins, and
+    # a used invite can never be deleted out from under the
+    # audit trail by a revoke that read it as unused first.
+    deleted = db.session.execute(
+        db.delete(InviteCode).where(
+            InviteCode.id == invite_id,
+            InviteCode.used_at.is_(None))).rowcount
+    if deleted == 1:
+        db.session.commit()
+        return
+    db.session.rollback()
     invite = db.session.get(InviteCode, invite_id)
     if invite is None:
         raise AuthError('invite not found', status=404)
-    if invite.used_at is not None:
-        raise AuthError('a used invite cannot be revoked', status=409)
-    db.session.delete(invite)
-    db.session.commit()
+    raise AuthError('a used invite cannot be revoked', status=409)
 
 
 def create_password_reset(admin, user_id):

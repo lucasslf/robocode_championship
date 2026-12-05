@@ -52,6 +52,11 @@ public class KafkaConsumer {
     // of producer: even a signed-but-compromised producer cannot
     // queue unbounded-round battles.
     static final int MAX_ROUNDS = 100;
+    // Private-ladder retry attempts are capped upstream
+    // (championship-service, default 3); enforce the same hard
+    // ceiling here so a signed-but-buggy producer cannot mint
+    // unbounded attempts.
+    static final int MAX_ATTEMPT = 10;
 
     // Poison-message policy (adversarial review 2026-12-04): a
     // malformed message is logged with its stack trace and skipped,
@@ -87,6 +92,14 @@ public class KafkaConsumer {
                         + roundsValue + " out of bounds");
                 return;
             }
+            Object attemptValue = map.get("attempt");
+            if (attemptValue != null && (!(attemptValue instanceof Number)
+                    || ((Number) attemptValue).intValue() < 1
+                    || ((Number) attemptValue).intValue() > MAX_ATTEMPT)) {
+                log.warn("REJECTED BattleCreated: attempt "
+                        + attemptValue + " out of bounds");
+                return;
+            }
             BattleCreatedEvent battleCreatedEvent = new BattleCreatedEvent(
                     UUID.fromString((String)map.get("id")),
                     UUID.fromString((String)map.get("battle_id")),
@@ -100,7 +113,9 @@ public class KafkaConsumer {
                     map.get("rounds") instanceof Number
                             ? ((Number) map.get("rounds")).intValue() : null,
                     (String) map.get("robot_1_jar_sha256"),
-                    (String) map.get("robot_2_jar_sha256")
+                    (String) map.get("robot_2_jar_sha256"),
+                    attemptValue instanceof Number
+                            ? ((Number) attemptValue).intValue() : 1
             );
             battleService.handle(battleCreatedEvent);
         }
