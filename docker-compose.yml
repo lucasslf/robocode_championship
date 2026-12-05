@@ -12,7 +12,7 @@ services:
     kafka:
         networks: [events, host-access]
         container_name: robot-championship-kafka
-        image: apache/kafka:4.0.0@sha256:3f7b939115cd4872e9cee9369d80bd69712fde55f9902f46d793f64848dedc75
+        image: apache/kafka:4.3.1@sha256:77e3df9054047a88b520d0cc46e16696d3b22022e1d580aeccd2632df6532837
         ports:
             - "9092:9092"
         environment:
@@ -37,7 +37,7 @@ services:
     # docs/battle-runner-service.md for the alter command).
     kafka-init:
         networks: [events]
-        image: apache/kafka:4.0.0@sha256:3f7b939115cd4872e9cee9369d80bd69712fde55f9902f46d793f64848dedc75
+        image: apache/kafka:4.3.1@sha256:77e3df9054047a88b520d0cc46e16696d3b22022e1d580aeccd2632df6532837
         depends_on:
             - kafka
         entrypoint: ["/bin/sh", "-c"]
@@ -49,7 +49,7 @@ services:
 
     database:
         networks: [db, host-access]
-        image: mysql:8.4@sha256:dda33f32f0a2dce4cdbf3ffc3ea4db2a99d8f3fa4f22ad41986995f5b9fa46e5
+        image: mysql:26.7@sha256:625f74ddf93652d9d0f8d4ea7d741b9189554a5e96d27bb770abd0902d89c6e3
         container_name: robot-service-db
         restart: always
         ports:
@@ -67,7 +67,7 @@ services:
     battle-service-mongo:
         networks: [mongo, host-access]
         container_name: battle-service-mongo
-        image: mongo:8@sha256:a387ca714af4a646dc05ae2006998315875726f93be45fe83be5f7076b636afa
+        image: mongo:9@sha256:f3ab7aaf2a3e69494655e418eb450569a0bb6a1a913c3dc624245a0000bfaf4b
         ports:
             - "27017:27017"
         volumes:
