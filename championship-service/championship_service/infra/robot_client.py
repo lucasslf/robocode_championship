@@ -7,6 +7,7 @@ layer, so direct API callers cannot bypass the permission check.
 Stdlib urllib only — no new dependency.
 """
 
+import http.client
 import json
 import os
 import urllib.error
@@ -38,7 +39,10 @@ def _get_json(path, headers=None):
         raise RobotServiceError(
             f'robot-service returned {error.code}',
             status=error.code) from error
-    except (urllib.error.URLError, TimeoutError, ValueError) as error:
+    except (OSError, http.client.HTTPException, ValueError) as error:
+        # OSError covers URLError and connection resets
+        # (RemoteDisconnected); callers fail closed on
+        # RobotServiceError, so transport errors must not leak.
         raise RobotServiceError('robot-service is unavailable') from error
 
 
@@ -76,3 +80,21 @@ def get_current_user(token):
     if not user:
         raise RobotServiceError('robot-service returned no user')
     return user
+
+
+def get_api_key_user(api_key):
+    """(user, scopes) behind an API key, validated by robot-service.
+
+    Key hashes live in robot-service's database, so championship-
+    service cannot check a key locally; it forwards the key to
+    GET /auth/me over the internal network (agentic CLI slice).
+    Raises RobotServiceError with status 401 for an invalid,
+    expired, or revoked key, 502 when robot-service is unreachable.
+    """
+    data = _get_json('/auth/me', headers={'X-Api-Key': api_key})
+    user = data.get('user') if isinstance(data, dict) else None
+    if not user or data.get('auth_method') != 'api_key':
+        raise RobotServiceError(
+            'robot-service returned no api-key user', status=401)
+    scopes = data.get('api_key_scopes')
+    return user, scopes if isinstance(scopes, list) else []

@@ -35,6 +35,7 @@ function DivisionTable({
                 <th scope="col">Rank</th>
                 <th scope="col">Robot</th>
                 <th scope="col">Owner</th>
+                <th scope="col">Rank score</th>
                 <th scope="col">APS</th>
                 <th scope="col">Pairings</th>
                 <th scope="col">Battles</th>
@@ -50,7 +51,15 @@ function DivisionTable({
                   }
                   key={row.robot_id}
                 >
-                  <td>{row.rank}</td>
+                  <td>
+                    {row.rank_score === null ? (
+                      <>
+                        —<span className="visually-hidden"> unranked, no battles yet</span>
+                      </>
+                    ) : (
+                      row.rank
+                    )}
+                  </td>
                   <td>
                     <Link
                       href={`/public-ladders/${ladder}/robots/${row.robot_id}`}
@@ -77,6 +86,9 @@ function DivisionTable({
                     ) : null}
                   </td>
                   <td>{row.owner_username ?? "—"}</td>
+                  <td>
+                    {row.rank_score === null ? "—" : row.rank_score.toFixed(1)}
+                  </td>
                   <td>{row.aps === null ? "—" : row.aps.toFixed(1)}</td>
                   <td>
                     {row.pairings}/{row.pairings_possible}
@@ -102,18 +114,28 @@ export function PublicLadderView({
   return (
     <section className="card" aria-label={`${ladder.name} standings`}>
       <h2>{ladder.name}</h2>
+      <p className="muted">
+        Ranked by rank score: APS adjusted for pairing coverage (shrunk
+        toward 50 until a robot has faced most of its division), so a
+        provisional robot can rank below a proven robot with lower raw APS.
+        Robots with no battles yet are unranked.
+      </p>
       <details className="standings-definitions">
         <summary>What APS, pairings, and battles mean</summary>
         <dl>
-          <dt>APS</dt>
+          <dt>Rank score</dt>
           <dd>
-            Average percentage score across opponents. Rank uses
-            coverage-adjusted APS: shrunk toward 50 until a robot has faced
-            most of its division, so one lucky battle cannot outrank a proven
-            robot.
+            The score rows are sorted by: APS adjusted for pairing coverage,
+            shrunk toward 50 until a robot has faced most of its division,
+            so one lucky battle cannot outrank a proven robot.
           </dd>
+          <dt>APS</dt>
+          <dd>Average percentage score across opponents faced.</dd>
           <dt>Pairings</dt>
-          <dd>Distinct opponents faced out of the division size.</dd>
+          <dd>
+            Distinct opponents faced, out of the other robots in the
+            division.
+          </dd>
           <dt>Battles</dt>
           <dd>Individual battles fought.</dd>
         </dl>
