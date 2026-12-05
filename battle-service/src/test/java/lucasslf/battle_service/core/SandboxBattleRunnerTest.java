@@ -742,6 +742,27 @@ class SandboxBattleRunnerTest {
                 failure.kind());
     }
 
+    /** Issue #87: same-classname jars get distinct identities. */
+    @Test
+    void sameClassnameParticipantsDisambiguated(@TempDir Path tempDir)
+            throws Exception {
+        Path jar1 = tempDir.resolve("mirror1.jar");
+        Path jar2 = tempDir.resolve("mirror2.jar");
+        for (Path jarPath : List.of(jar1, jar2)) {
+            try (java.util.jar.JarOutputStream jar =
+                         new java.util.jar.JarOutputStream(
+                                 Files.newOutputStream(jarPath))) {
+                jar.putNextEntry(new java.util.jar.JarEntry(
+                        "test/Mirror.properties"));
+                jar.write("robot.classname=test.Mirror\n"
+                        .getBytes(StandardCharsets.UTF_8));
+                jar.closeEntry();
+            }
+        }
+        assertEquals(List.of("test.Mirror#1", "test.Mirror#2"),
+                SandboxBattleRunner.expectedParticipants(jar1, jar2));
+    }
+
     /** An unloadable jar forfeits its robot, not the battle. */
     @Test
     void unloadableJarIsRobotFault(@TempDir Path tempDir) throws Exception {
