@@ -248,7 +248,7 @@ class TestScheduler:
             producer, config=config, sync=False)
         assert first['scheduled'] == 2
         old = datetime.now(timezone.utc).replace(tzinfo=None) \
-            - timedelta(minutes=31)
+            - timedelta(minutes=61)
         BattleResultRecord.query.update({'created_at': old})
         db.session.commit()
         second = public_ladders.schedule_battles(
@@ -256,6 +256,50 @@ class TestScheduler:
         assert second['scheduled'] == 2  # stale ones expired, cap freed
         statuses = [r.status for r in BattleResultRecord.query.all()]
         assert statuses.count('failed') == 2
+
+    def test_pending_not_expired_before_sixty_minutes(self, app):
+        # Regression: 30min expiry churned legit queued 35-round
+        # battles (queue+run worst case ~24min, deadline cap
+        # 875s) into 'failed'. Default expiry is 60min.
+        from datetime import datetime, timedelta, timezone
+        from championship_service.domain.results import BattleResultRecord
+        from championship_service.infra.db import db
+        robots = [_robot(f'H{i}') for i in range(4)]
+        public_ladders.sync_memberships(robots)
+        producer = FakeProducer()
+        config = LadderConfig(battles_per_pairing=10,
+                              scheduler_max_pending=2)
+        assert config.scheduler_pending_expiry_minutes == 60
+        first = public_ladders.schedule_battles(
+            producer, config=config, sync=False)
+        assert first['scheduled'] == 2
+        old = datetime.now(timezone.utc).replace(tzinfo=None) \
+            - timedelta(minutes=31)
+        BattleResultRecord.query.update({'created_at': old})
+        db.session.commit()
+        second = public_ladders.schedule_battles(
+            producer, config=config, sync=False)
+        assert second['scheduled'] == 0  # still pending, cap full
+        statuses = [r.status for r in BattleResultRecord.query.all()]
+        assert statuses.count('pending') == 2
+        # A shorter configured expiry still frees the cap.
+        short = LadderConfig(battles_per_pairing=10,
+                             scheduler_max_pending=2,
+                             scheduler_pending_expiry_minutes=30)
+        third = public_ladders.schedule_battles(
+            producer, config=short, sync=False)
+        assert third['scheduled'] == 2
+
+    def test_pending_expiry_env_config(self, monkeypatch):
+        monkeypatch.setenv(
+            'PUBLIC_LADDER_SCHEDULER_PENDING_EXPIRY_MINUTES', '45')
+        config = LadderConfig.from_env()
+        assert config.scheduler_pending_expiry_minutes == 45
+        assert config.to_dict()['scheduler_pending_expiry_minutes'] == 45
+        monkeypatch.setenv(
+            'PUBLIC_LADDER_SCHEDULER_PENDING_EXPIRY_MINUTES', 'soon')
+        assert LadderConfig.from_env(
+        ).scheduler_pending_expiry_minutes == 60
 
     def test_standings_aps_pairings_provisional(self, app):
         robots = [_robot('A'), _robot('B'), _robot('C')]

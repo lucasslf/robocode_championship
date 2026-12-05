@@ -299,7 +299,17 @@ enforced at enqueue time, not in the runner.
      spawns a sandbox JVM running the engine jar (DemoBattle)
      with scrubbed environment, heap cap
      (`BATTLE_SANDBOX_XMX`, default 512m), wall-clock deadline
-     (`BATTLE_DEADLINE_SECONDS`, default 180, destroyForcibly),
+     scaled by rounds — `max(BATTLE_DEADLINE_SECONDS` (base,
+     default 180), `rounds * BATTLE_DEADLINE_PER_ROUND_SECONDS`
+     (default 25))`, destroyForcibly. A flat 180s cap killed
+     35-round main-division battles (~320s observed for top
+     robots on shared CPU, ~9s/round); defaults give 250s for
+     10 rounds and 875s for 35. The prlimit CPU cap derives
+     from the same effective deadline (2x + 30s). Scheduler
+     stale-pending expiry defaults to 60min
+     (`PUBLIC_LADDER_SCHEDULER_PENDING_EXPIRY_MINUTES`) so
+     queued battles survive worst-case queue+run (8 pending,
+     pool 2, ~6min battles) instead of expiring at 30min.
      stdout/stderr/recording temp files with size caps, results
      parsed from BattleResult lines (exactly 2, battleId checked),
      recording stored via the existing RecordingStore. Engine jar
