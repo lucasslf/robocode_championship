@@ -16,7 +16,8 @@ longer listed or reachable through the API.
 """
 
 import logging
-from datetime import timezone
+import os
+from datetime import timedelta, timezone
 from uuid import NAMESPACE_URL, uuid5
 
 from sqlalchemy.exc import IntegrityError
@@ -42,6 +43,36 @@ KIND_CHAMPIONSHIP = 'championship'
 # battle into one fake, guest-readable championship).
 AGENT_BATTLE_CHAMPIONSHIP_ID = str(
     uuid5(NAMESPACE_URL, 'agent-battles'))
+
+# Private-ladder battle retry bounds. Only transient infra
+# failures before a battle starts are retried (battle-service
+# reports those as BattleFailed; a battle that started always
+# finishes, by result or forfeit, and is never rerolled). The
+# attempt cap is hard-bounded so a misconfigured env cannot turn
+# retries into unbounded compute; battle-service enforces the
+# same ceiling on the attempt number it accepts.
+MAX_BATTLE_ATTEMPTS_CEILING = 10
+
+
+def _env_int(name, default):
+    try:
+        return int(os.environ.get(name, default))
+    except (TypeError, ValueError):
+        return default
+
+
+def max_battle_attempts():
+    """Total attempts per private-ladder battle (1 = no retry)."""
+    return max(1, min(MAX_BATTLE_ATTEMPTS_CEILING, _env_int(
+        'PRIVATE_LADDER_BATTLE_MAX_ATTEMPTS', 3)))
+
+
+def battle_retry_backoff_seconds(attempts):
+    """Delay before retrying after `attempts` failed attempts:
+    exponential from the configured base, capped."""
+    base = max(1, _env_int(
+        'PRIVATE_LADDER_BATTLE_RETRY_BACKOFF_SECONDS', 60))
+    return min(600, base * (2 ** max(0, attempts - 1)))
 
 
 
@@ -149,6 +180,19 @@ class BattleResultRecord(db.Model):
     robot_1_version_id = db.Column(db.String(36), nullable=True)
     robot_2_version_id = db.Column(db.String(36), nullable=True)
     rounds = db.Column(db.Integer, nullable=True)
+    # Private-ladder battle retry: attempts emitted so far (1 =
+    # the original), the last infra-before-start failure reason,
+    # when the next bounded retry is due (status='retrying' with
+    # next_retry_at set = scheduled; null = retry emitted and
+    # awaiting its result), and when the current attempt was
+    # emitted (stale/lost-battle detection). Finished/forfeit
+    # battles are never retried, so these only move while the
+    # battle has no result.
+    attempts = db.Column(
+        db.Integer, nullable=False, default=1, server_default='1')
+    failure_reason = db.Column(db.String(64), nullable=True)
+    next_retry_at = db.Column(db.DateTime, nullable=True)
+    last_attempt_at = db.Column(db.DateTime, nullable=True)
 
     def to_dict(self):
         return {
@@ -169,6 +213,10 @@ class BattleResultRecord(db.Model):
             'robot_1_version_id': self.robot_1_version_id,
             'robot_2_version_id': self.robot_2_version_id,
             'rounds': self.rounds,
+            'attempts': self.attempts or 1,
+            'failure_reason': self.failure_reason,
+            'next_retry_at': _iso(self.next_retry_at),
+            'last_attempt_at': _iso(self.last_attempt_at),
         }
 
 
@@ -179,7 +227,11 @@ class BattleResultRecord(db.Model):
 # resurrect it into listings (finished -> deleted still applies).
 _STATUS_RANK = {
     'pending': 0, 'ready': 1, 'invalid': 1,
-    'started': 2, 'finished': 3, 'deleted': 4,
+    # 'failed' is derived, never an event: every battle terminal
+    # but at least one exhausted its retries, so the ladder can
+    # never finish. Same rank as finished (both terminal);
+    # deleted still outranks both.
+    'started': 2, 'finished': 3, 'failed': 3, 'deleted': 4,
 }
 
 _CHAMPIONSHIP_STATUS = {
@@ -269,13 +321,46 @@ def _record_championship_event_once(event: ChampionshipEvent, owner_id=None,
     return projection
 
 
+def is_private_ladder_battle(championship, record):
+    """True only for a battle belonging to a private ladder.
+
+    Public-ladder battles (ladder_contexts set) and agent battles
+    (sentinel championship) keep their existing expiry semantics
+    and are never retried by the private-ladder retry path.
+    """
+    return (
+        championship is not None
+        and record is not None
+        and not record.ladder_contexts
+        and championship.visibility == VISIBILITY_PRIVATE
+        and (championship.kind or KIND_CHAMPIONSHIP) == KIND_CHAMPIONSHIP
+        and str(record.championship_id) == str(championship.id)
+        and str(record.championship_id) != AGENT_BATTLE_CHAMPIONSHIP_ID
+    )
+
+
 def _record_battle_event_once(event: BattleEvent):
-    """Persist BattleCreated (pending) / BattleFinished (result).
+    """Persist BattleCreated (pending) / BattleFinished (result) /
+    BattleFailed (infra failure before start; schedule a bounded
+    retry for private ladders).
 
     Idempotent on battle_id: a redelivered BattleFinished updates the
     same row instead of double-counting in the standings.
     """
     record = db.session.get(BattleResultRecord, str(event.battle_id))
+    if event.event == 'BattleFailed' and (
+            record is None
+            or str(record.championship_id) != str(event.championship_id)
+            or str(record.robot_1) != str(event.robot_1)
+            or str(record.robot_2) != str(event.robot_2)):
+        # BattleCreated is always recorded before a private battle
+        # is emitted, so a failure for an unknown/mismatched battle
+        # has nothing safe to retry. Never invent a record (or a
+        # championship) from a failure signal alone.
+        logger.warning(
+            'Ignoring BattleFailed for unknown battle %s',
+            event.battle_id)
+        return record
     # Public-ladder battles carry ladder contexts (on the event, or on
     # the pending record the scheduler wrote before emitting). They
     # have no championship; do not project a sentinel championship.
@@ -312,6 +397,14 @@ def _record_battle_event_once(event: BattleEvent):
             record.robot_1_name = event.robot_1_name
         if getattr(event, 'robot_2_name', None):
             record.robot_2_name = event.robot_2_name
+        attempt = getattr(event, 'attempt', None) or 1
+        if record.last_attempt_at is None:
+            record.attempts = max(record.attempts or 1, attempt)
+            record.last_attempt_at = (
+                _naive_utc(event.created_at) or _utcnow())
+
+    if event.event == 'BattleFailed':
+        _record_battle_failed(record, championship, event)
 
     if event.event == 'BattleFinished':
         result_1 = event.battle_result_robot_1 or {}
@@ -324,9 +417,13 @@ def _record_battle_event_once(event: BattleEvent):
         record.result_1 = result_1
         record.result_2 = result_2
         record.finished_at = _naive_utc(event.created_at) or _utcnow()
+        # A result (fought or forfeit) is terminal: no retry is
+        # due anymore, whatever an earlier infra failure scheduled.
+        # failure_reason/attempts stay as visible history.
+        record.next_retry_at = None
         db.session.flush()
         if championship is not None:
-            _maybe_finish_championship(championship)
+            derive_championship_terminal(championship)
 
     if championship is not None:
         championship.updated_at = _utcnow()
@@ -334,9 +431,63 @@ def _record_battle_event_once(event: BattleEvent):
     return record
 
 
-def _maybe_finish_championship(championship):
-    """Round-robin: finished once every pairing has finished its
-    battles_per_pairing battles (finite private ladders, slice 5)."""
+def _record_battle_failed(record, championship, event, now=None):
+    """Schedule a bounded retry for an infra-before-start failure.
+
+    BattleFailed is only emitted when no robot code ran, so
+    retrying cannot reroll a started battle; robot faults and
+    unattributable after-start failures arrive as forfeit
+    BattleFinished results and never reach here. Guards keep that
+    true even under redelivery/reordering: terminal records are
+    untouched, a failure from a superseded attempt is stale, and
+    a duplicate failure for the current attempt does not push
+    the scheduled retry back.
+    """
+    if not is_private_ladder_battle(championship, record):
+        return
+    if championship.status in ('deleted', 'finished', 'failed'):
+        return
+    if record.status not in ('pending', 'retrying'):
+        return
+    attempt = getattr(event, 'attempt', None) or 1
+    if attempt < (record.attempts or 1):
+        return
+    if record.status == 'retrying' and record.next_retry_at is not None \
+            and attempt == (record.attempts or 1):
+        return
+    now = now or _utcnow()
+    record.attempts = max(record.attempts or 1, attempt)
+    record.failure_reason = (
+        getattr(event, 'failure_reason', None) or 'infra_before_start')
+    if record.attempts >= max_battle_attempts():
+        record.status = 'failed'
+        record.next_retry_at = None
+        db.session.flush()
+        derive_championship_terminal(championship)
+        logger.info(
+            'Private-ladder battle %s failed after %d attempt(s): %s',
+            record.battle_id, record.attempts, record.failure_reason)
+    else:
+        record.status = 'retrying'
+        record.next_retry_at = now + timedelta(
+            seconds=battle_retry_backoff_seconds(record.attempts))
+        logger.info(
+            'Private-ladder battle %s attempt %d failed (%s); '
+            'retry due at %s',
+            record.battle_id, record.attempts, record.failure_reason,
+            record.next_retry_at)
+
+
+def derive_championship_terminal(championship):
+    """Round-robin terminal state (finite private ladders, slice 5).
+
+    Finished once every pairing has finished its
+    battles_per_pairing battles. Failed once every expected battle
+    is terminal (finished or retry-exhausted) but some pairing
+    never completed, so the ladder cannot hang in 'started'
+    forever. A late BattleFinished can still move failed ->
+    finished; deleted is never overridden.
+    """
     entries = championship.entries or []
     entry_ids = [entry['entry_id'] for entry in entries
                  if isinstance(entry, dict) and entry.get('entry_id')]
@@ -345,18 +496,27 @@ def _maybe_finish_championship(championship):
         return
     expected_pairings = len(robots) * (len(robots) - 1) // 2
     per_pairing = championship.battles_per_pairing or 1
-    finished = (
+    battles = (
         BattleResultRecord.query
-        .filter_by(championship_id=championship.id, status='finished')
+        .filter_by(championship_id=championship.id)
         .all()
     )
     counts = {}
-    for battle in finished:
-        pairing = frozenset((battle.robot_1, battle.robot_2))
-        counts[pairing] = counts.get(pairing, 0) + 1
+    failed = 0
+    terminal = 0
+    for battle in battles:
+        if battle.status == 'finished':
+            terminal += 1
+            pairing = frozenset((battle.robot_1, battle.robot_2))
+            counts[pairing] = counts.get(pairing, 0) + 1
+        elif battle.status == 'failed':
+            terminal += 1
+            failed += 1
     complete = sum(1 for count in counts.values() if count >= per_pairing)
     if complete >= expected_pairings:
         championship.status = 'finished'
+    elif failed and terminal >= expected_pairings * per_pairing:
+        championship.status = 'failed'
 
 
 def record_event(event):

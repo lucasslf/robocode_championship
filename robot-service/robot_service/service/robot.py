@@ -367,13 +367,25 @@ def _insert_robot(owner_id, name, file, metadata, author_name,
     return robot
 
 
-def get_robots(owner_id=None, ai_built=None):
+def get_robots(owner_id=None, ai_built=None, limit=None, offset=0):
+    """One page of the guest robot catalog plus the filtered total.
+
+    Returns (robots, total). limit=None means unbounded and is
+    only for internal callers; the HTTP layer always passes a
+    bounded limit. An offset past the end short-circuits instead
+    of handing an arbitrarily large OFFSET to the database."""
     if owner_id is not None:
         try:
             owner_id = UUID(str(owner_id))
         except ValueError:
-            return []  # no robot has a malformed owner id
-    return Repository.list(owner_id=owner_id, ai_built=ai_built)
+            return [], 0  # no robot has a malformed owner id
+    total = Repository.count(owner_id=owner_id, ai_built=ai_built)
+    if offset >= total:
+        return [], total
+    robots = Repository.list(
+        owner_id=owner_id, ai_built=ai_built,
+        limit=limit, offset=offset)
+    return robots, total
 
 
 def get_robot(robot_id):
@@ -650,9 +662,28 @@ def _activate(robot, version):
     robot.file_name = version.file_name
 
 
-def list_versions(robot_id):
+def list_versions(robot_id, limit=None, offset=0):
+    """One page of a robot's versions plus the total.
+
+    Returns (versions, total), ordered (created_at, id) so page
+    boundaries are stable. limit=None is internal-only; the HTTP
+    layer always passes a bounded limit."""
     robot = get_robot(robot_id)
-    return list(robot.versions)
+    total = db.session.execute(
+        db.select(db.func.count(RobotVersion.id)).where(
+            RobotVersion.robot_id == robot.id)).scalar_one()
+    if offset >= total:
+        return [], total
+    query = (
+        db.select(RobotVersion)
+        .where(RobotVersion.robot_id == robot.id)
+        .order_by(RobotVersion.created_at, RobotVersion.id))
+    if limit is not None:
+        query = query.limit(limit).offset(offset)
+    elif offset:
+        query = query.offset(offset)
+    versions = db.session.execute(query).scalars().all()
+    return versions, total
 
 
 def list_versions_for_robots(robot_ids):
@@ -672,7 +703,7 @@ def list_versions_for_robots(robot_ids):
     versions = db.session.execute(
         db.select(RobotVersion)
         .where(RobotVersion.robot_id.in_(live))
-        .order_by(RobotVersion.created_at)
+        .order_by(RobotVersion.created_at, RobotVersion.id)
     ).scalars().all()
     for version in versions:
         grouped.setdefault(str(version.robot_id), []).append(version)

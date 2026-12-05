@@ -19,6 +19,9 @@ public class BattleCreatedEvent {
     // Slice 3: recorded jar SHA-256 per side. Null on older events.
     private final String robot1JarSha256;
     private final String robot2JarSha256;
+    // Private-ladder battle retry attempt (1-based; absent on
+    // older events means 1).
+    private final int attempt;
     private final String event = "BattleCreated";
 
     public BattleCreatedEvent(UUID id, UUID battleId, UUID championshipId, UUID robot1, UUID robot2) {
@@ -43,6 +46,16 @@ public class BattleCreatedEvent {
                               String robot1Url, String robot2Url,
                               String robot1Name, String robot2Name, Integer rounds,
                               String robot1JarSha256, String robot2JarSha256) {
+        this(id, battleId, championshipId, robot1, robot2, robot1Url,
+                robot2Url, robot1Name, robot2Name, rounds,
+                robot1JarSha256, robot2JarSha256, 1);
+    }
+
+    public BattleCreatedEvent(UUID id, UUID battleId, UUID championshipId, UUID robot1, UUID robot2,
+                              String robot1Url, String robot2Url,
+                              String robot1Name, String robot2Name, Integer rounds,
+                              String robot1JarSha256, String robot2JarSha256,
+                              int attempt) {
         this.id = id;
         this.battleId = battleId;
         this.championshipId = championshipId;
@@ -55,6 +68,7 @@ public class BattleCreatedEvent {
         this.rounds = rounds;
         this.robot1JarSha256 = robot1JarSha256;
         this.robot2JarSha256 = robot2JarSha256;
+        this.attempt = Math.max(1, attempt);
     }
 
 
@@ -104,6 +118,10 @@ public class BattleCreatedEvent {
 
     public String getRobot2JarSha256() {
         return robot2JarSha256;
+    }
+
+    public int getAttempt() {
+        return attempt;
     }
 
     public String getEvent() {

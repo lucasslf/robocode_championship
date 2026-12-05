@@ -456,3 +456,126 @@ class TestBatchVersionsAndPagination:
         assert len(resp.get_json()) == 1
         resp = test_client.get('/robots/?limit=nope')
         assert resp.status_code == 400
+
+
+def _seed_robots(test_client, count, ai_built=False):
+    """Insert catalog rows directly (uploading 200+ jars would
+    test the scanner, not pagination). All share one created_at
+    so the (created_at, id) tie-breaker is what stabilizes pages."""
+    from datetime import datetime
+    ids = []
+    with test_client.application.app_context():
+        for index in range(count):
+            robot = Robot(
+                name=f'Bot{index:03d}', file_name='bot.jar',
+                owner_id=None, author_name='Seed',
+                ai_built=ai_built,
+                created_at=datetime(2026, 1, 1))
+            db.session.add(robot)
+            db.session.flush()
+            ids.append(str(robot.id))
+        db.session.commit()
+    return ids
+
+
+class TestBoundedCatalogPagination:
+    """Guest catalog reads are bounded: default page 100, max
+    200, bare-array shape kept, total in X-Total-Count."""
+
+    def test_default_page_is_bounded_with_total_header(self, client):
+        test_client, _ = client
+        ids = _seed_robots(test_client, 205)
+        resp = test_client.get('/robots/')
+        assert resp.status_code == 200, resp.data
+        page = resp.get_json()
+        assert isinstance(page, list)
+        assert len(page) == 100
+        assert resp.headers['X-Total-Count'] == '205'
+        assert resp.headers['X-Limit'] == '100'
+        assert resp.headers['X-Offset'] == '0'
+        assert {r['id'] for r in page} <= set(ids)
+
+    def test_limit_clamped_to_max_and_pages_partition(self, client):
+        test_client, _ = client
+        ids = set(_seed_robots(test_client, 205))
+        first = test_client.get('/robots/?limit=10000')
+        assert len(first.get_json()) == 200
+        assert first.headers['X-Limit'] == '200'
+        assert first.headers['X-Total-Count'] == '205'
+        rest = test_client.get('/robots/?limit=200&offset=200')
+        assert len(rest.get_json()) == 5
+        assert rest.headers['X-Offset'] == '200'
+        first_ids = {r['id'] for r in first.get_json()}
+        rest_ids = {r['id'] for r in rest.get_json()}
+        assert not first_ids & rest_ids
+        assert first_ids | rest_ids == ids
+        # Offset past the end (even absurdly past) is an empty
+        # page, not a database error.
+        beyond = test_client.get(
+            '/robots/?offset=99999999999999999999')
+        assert beyond.status_code == 200
+        assert beyond.get_json() == []
+        assert beyond.headers['X-Total-Count'] == '205'
+
+    def test_total_reflects_filters(self, client):
+        test_client, _ = client
+        _seed_robots(test_client, 3, ai_built=False)
+        _seed_robots(test_client, 2, ai_built=True)
+        resp = test_client.get('/robots/?ai_built=true')
+        assert len(resp.get_json()) == 2
+        assert resp.headers['X-Total-Count'] == '2'
+        resp = test_client.get('/robots/?owner_id=not-a-uuid')
+        assert resp.get_json() == []
+        assert resp.headers['X-Total-Count'] == '0'
+
+    def test_invalid_pagination_params(self, client):
+        test_client, _ = client
+        assert test_client.get(
+            '/robots/?offset=nope').status_code == 400
+        # Historical clamps kept: negatives behave as 0.
+        resp = test_client.get('/robots/?limit=-5&offset=-5')
+        assert resp.status_code == 200
+        assert resp.get_json() == []
+        assert resp.headers['X-Limit'] == '0'
+        assert resp.headers['X-Offset'] == '0'
+
+    def test_batch_id_reads_are_bounded(self, client):
+        test_client, _ = client
+        from uuid import uuid4
+        ids = ','.join(str(uuid4()) for _ in range(201))
+        assert test_client.get(
+            f'/robots/{ids}').status_code == 400
+        assert test_client.get(
+            f'/robots/versions?ids={ids}').status_code == 400
+        ok_ids = ','.join(str(uuid4()) for _ in range(200))
+        assert test_client.get(
+            f'/robots/{ok_ids}').status_code == 200
+        assert test_client.get(
+            f'/robots/versions?ids={ok_ids}').status_code == 200
+
+    def test_versions_pagination(self, client):
+        test_client, _ = client
+        from robot_service.domain.robot import RobotVersion
+        robot_id = _seed_robots(test_client, 1)[0]
+        with test_client.application.app_context():
+            from uuid import UUID
+            for index in range(105):
+                db.session.add(RobotVersion(
+                    robot_id=UUID(robot_id),
+                    version_label=f'1.{index}',
+                    classname='Bot', file_name='bot.jar',
+                    is_active=index == 104))
+            db.session.commit()
+        resp = test_client.get(f'/robots/{robot_id}/versions')
+        assert resp.status_code == 200, resp.data
+        assert len(resp.get_json()) == 100
+        assert resp.headers['X-Total-Count'] == '105'
+        rest = test_client.get(
+            f'/robots/{robot_id}/versions?limit=200&offset=100')
+        assert len(rest.get_json()) == 5
+        page_ids = {v['id'] for v in resp.get_json()}
+        rest_ids = {v['id'] for v in rest.get_json()}
+        assert not page_ids & rest_ids
+        assert test_client.get(
+            f'/robots/{robot_id}/versions?limit=nope'
+        ).status_code == 400

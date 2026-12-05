@@ -341,3 +341,29 @@ def test_robot_init_rejects_invalid_names(capsys, tmp_path):
         '--dir', str(tmp_path / 'y'))
     assert code == 1
     assert json.loads(err)['error']['code'] == 'invalid_package_name'
+
+
+def test_robot_list_pages_through_bounded_catalog():
+    """Catalog pages are bounded server-side; the CLI must walk
+    limit/offset instead of showing only the first page."""
+    all_robots = [{'id': str(i), 'name': f'Bot{i}'}
+                  for i in range(201)]
+    calls = []
+
+    class StubClient:
+        robot_url = 'http://robot-service'
+
+        def request(self, base_url, method, path, **kwargs):
+            calls.append(path)
+            query = dict(
+                pair.split('=', 1)
+                for pair in path.split('?', 1)[1].split('&'))
+            offset = int(query['offset'])
+            limit = int(query['limit'])
+            assert limit == 200
+            return all_robots[offset:offset + limit]
+
+    robots = cli._list_all_robots(StubClient())
+    assert robots == all_robots
+    assert len(calls) == 2
+    assert 'offset=200' in calls[1]

@@ -5,6 +5,7 @@ import lucasslf.battle_engine.recording.RecordingReader;
 import lucasslf.battle_service.domain.Battle;
 import lucasslf.battle_service.domain.Robot;
 import lucasslf.battle_service.domain.RobotRepository;
+import lucasslf.battle_service.event.BattleFailedEvent;
 import lucasslf.battle_service.event.BattleFinishedEvent;
 import lucasslf.battle_service.infra.KafkaSender;
 import lucasslf.battle_service.infra.RecordingStore;
@@ -48,6 +49,16 @@ class BattleManagerTest {
         return manager(null);
     }
 
+    /** Captures the BattleFailed event a failure path emitted. */
+    private BattleFailedEvent captureBattleFailed() {
+        org.mockito.ArgumentCaptor<BattleFailedEvent> captor =
+                org.mockito.ArgumentCaptor.forClass(
+                        BattleFailedEvent.class);
+        verify(messageSender).sendBattleFailedEvent(captor.capture());
+        verify(messageSender, never()).sendBattleFinishedEvent(any());
+        return captor.getValue();
+    }
+
     private BattleManager manager(RecordingStore recordingStore) {
         BattleManager manager = new BattleManager(
                 robotRepository, messageSender, recordingStore);
@@ -70,7 +81,10 @@ class BattleManagerTest {
         manager.robotLookupRetryDelayMillis = 10;
 
         assertDoesNotThrow(() -> manager.runBattle(battle));
-        verifyNoInteractions(messageSender);
+        // No result, but the infra-before-start failure is
+        // reported so the battle can be retried (bounded).
+        assertTrue(captureBattleFailed().toJson()
+                .contains("\"failure_reason\":\"robot_lookup_failed\""));
         // The lookup was retried before the battle was given up on.
         verify(robotRepository, times(2)).findAllById(any());
     }
@@ -273,7 +287,8 @@ class BattleManagerTest {
                     "HashBotA", "HashBotB", 2,
                     "0".repeat(64), null);
             assertDoesNotThrow(() -> manager().runBattle(battle));
-            verifyNoInteractions(messageSender);
+            assertTrue(captureBattleFailed().toJson()
+                    .contains("\"failure_reason\":\"jar_unavailable\""));
         } finally {
             Files.deleteIfExists(jarA);
             Files.deleteIfExists(jarB);
@@ -308,6 +323,7 @@ class BattleManagerTest {
                         1, "sandbox_crash", "cannot instantiate robot test.B"));
 
         verify(messageSender).sendBattleFinishedEvent(captor.capture());
+        verify(messageSender, never()).sendBattleFailedEvent(any());
         com.fasterxml.jackson.databind.JsonNode node =
                 new com.fasterxml.jackson.databind.ObjectMapper()
                         .readTree(captor.getValue().toJson());
@@ -342,6 +358,7 @@ class BattleManagerTest {
                         "timeout", "sandbox timed out"));
 
         verify(messageSender).sendBattleFinishedEvent(captor.capture());
+        verify(messageSender, never()).sendBattleFailedEvent(any());
         com.fasterxml.jackson.databind.JsonNode node =
                 new com.fasterxml.jackson.databind.ObjectMapper()
                         .readTree(captor.getValue().toJson());
@@ -355,7 +372,8 @@ class BattleManagerTest {
                 .path("forfeit").asBoolean());
     }
 
-    /** Infra failure before start: no result, retryable. */
+    /** Infra failure before start: no result, retryable, and
+     * reported as BattleFailed for the bounded retry. */
     @Test
     void infraFailureBeforeStartSendsNoResult() {
         BattleManager manager = manager();
@@ -369,7 +387,11 @@ class BattleManagerTest {
         manager.handleBattleFailure(battle, robot1, robot2, 10,
                 BattleFailureException.infra("netns unavailable"));
 
-        verifyNoInteractions(messageSender);
+        String json = captureBattleFailed().toJson();
+        assertTrue(json.contains("\"event\":\"BattleFailed\""), json);
+        assertTrue(json.contains(
+                "\"failure_reason\":\"infra_before_start\""), json);
+        assertTrue(json.contains("\"attempt\":1"), json);
     }
 
 
@@ -388,7 +410,8 @@ class BattleManagerTest {
 
         manager.runBattleExecution(battle, robot1, robot2);
 
-        verifyNoInteractions(messageSender);
+        assertTrue(captureBattleFailed().toJson()
+                .contains("\"failure_reason\":\"engine_unavailable\""));
         assertFalse(BattleManager.allowInProcessFromEnv(java.util.Map.of()));
         assertFalse(BattleManager.allowInProcessFromEnv(
                 java.util.Map.of("BATTLE_ALLOW_IN_PROCESS_BATTLES", "yes")));
@@ -474,12 +497,42 @@ class BattleManagerTest {
         BattleManager manager = manager();
         manager.maxSeenBattles = 3;
         UUID first = UUID.randomUUID();
-        assertTrue(manager.markSeen(first));
-        assertFalse(manager.markSeen(first));
+        assertTrue(manager.markSeen(first, 1));
+        assertFalse(manager.markSeen(first, 1));
         for (int i = 0; i < 10; i++) {
-            assertTrue(manager.markSeen(UUID.randomUUID()));
+            assertTrue(manager.markSeen(UUID.randomUUID(), 1));
         }
         assertTrue(manager.seenBattleCount() <= 3,
                 "seen count " + manager.seenBattleCount());
+    }
+
+    /**
+     * Attempt fencing (private-ladder battle retry): a retry
+     * attempt supersedes a queued attempt, the superseded attempt
+     * never starts, and once an attempt has started no later
+     * attempt is accepted (no reroll after start). An
+     * infra-before-start release lets exactly the next attempt in.
+     */
+    @Test
+    void attemptFencingPreventsRerollAfterStart() {
+        BattleManager manager = manager();
+        UUID battleId = UUID.randomUUID();
+
+        assertTrue(manager.markSeen(battleId, 1));
+        assertFalse(manager.markSeen(battleId, 1));  // duplicate
+        // Retry supersedes the still-queued first attempt.
+        assertTrue(manager.markSeen(battleId, 2));
+        assertFalse(manager.tryMarkStarted(battleId, 1));
+        assertTrue(manager.tryMarkStarted(battleId, 2));
+        assertFalse(manager.tryMarkStarted(battleId, 2));
+        // Started: no later attempt may rerun this battle.
+        assertFalse(manager.markSeen(battleId, 3));
+
+        // Infra failure before start releases the fence for the
+        // next attempt only; the failed attempt stays deduped.
+        manager.releaseForRetry(battleId, 2);
+        assertFalse(manager.markSeen(battleId, 2));
+        assertTrue(manager.markSeen(battleId, 3));
+        assertTrue(manager.tryMarkStarted(battleId, 3));
     }
 }
