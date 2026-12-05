@@ -195,11 +195,10 @@ def emit(payload):
     # (api_key_scopes); the key itself is never in a payload
     # (test_auth_login_writes_0600_config asserts that).
     if sys.stdout.isatty():
-        # codeql[py/clear-text-logging-sensitive-data]
-        print(json.dumps(payload, indent=2, sort_keys=True))
+        text = json.dumps(payload, indent=2, sort_keys=True)
     else:
-        # codeql[py/clear-text-logging-sensitive-data]
-        print(json.dumps(payload, separators=(',', ':')))
+        text = json.dumps(payload, separators=(',', ':'))
+    print(text)  # codeql[py/clear-text-logging-sensitive-data]
 
 
 
