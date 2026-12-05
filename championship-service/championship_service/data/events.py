@@ -31,13 +31,20 @@ class BattleEvent:
     ladder_contexts: Optional[list] = field(default=None)
     robot_1_version_id: Optional[str] = field(default=None)
     robot_2_version_id: Optional[str] = field(default=None)
+    # Additive (battle-runner slice 3): SHA-256 of each side's jar
+    # as recorded by robot-service at upload; battle-service
+    # verifies the jar bytes against it before running. Absent on
+    # older events / legacy robots without a recorded hash.
+    robot_1_jar_sha256: Optional[str] = field(default=None)
+    robot_2_jar_sha256: Optional[str] = field(default=None)
 
     @classmethod
     def battle_created(cls, championship_id: UUID, robot_1: UUID, robot_2: UUID,
                        robot_1_url=None, robot_2_url=None,
                        robot_1_name=None, robot_2_name=None,
                        rounds=None, ladder_contexts=None,
-                       robot_1_version_id=None, robot_2_version_id=None):
+                       robot_1_version_id=None, robot_2_version_id=None,
+                       robot_1_jar_sha256=None, robot_2_jar_sha256=None):
 
         return cls(
             id=uuid4(),
@@ -57,6 +64,8 @@ class BattleEvent:
             ladder_contexts=ladder_contexts,
             robot_1_version_id=robot_1_version_id,
             robot_2_version_id=robot_2_version_id,
+            robot_1_jar_sha256=robot_1_jar_sha256,
+            robot_2_jar_sha256=robot_2_jar_sha256,
         )
 
     @classmethod
@@ -81,6 +90,8 @@ class BattleEvent:
             ladder_contexts=message.get('ladder_contexts'),
             robot_1_version_id=message.get('robot_1_version_id'),
             robot_2_version_id=message.get('robot_2_version_id'),
+            robot_1_jar_sha256=message.get('robot_1_jar_sha256'),
+            robot_2_jar_sha256=message.get('robot_2_jar_sha256'),
         )
 
 

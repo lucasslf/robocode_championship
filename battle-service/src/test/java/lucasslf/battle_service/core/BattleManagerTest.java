@@ -181,6 +181,34 @@ class BattleManagerTest {
     }
 
     /**
+     * Slice 3: a jar whose bytes do not match the recorded SHA-256
+     * on BattleCreated fails the battle before execution — no
+     * BattleFinished is sent.
+     */
+    @Test
+    void jarHashMismatchFailsBattle() throws Exception {
+        Path robotsDir = Paths.get(RobotDownloader.BASE_DIR);
+        Files.createDirectories(robotsDir);
+        Path jarA = robotsDir.resolve("test.HashBotA_1.0.jar");
+        Path jarB = robotsDir.resolve("test.HashBotB_1.0.jar");
+        Files.write(jarA, "jar a".getBytes(StandardCharsets.UTF_8));
+        Files.write(jarB, "jar b".getBytes(StandardCharsets.UTF_8));
+        try {
+            Battle battle = new Battle(UUID.randomUUID(), UUID.randomUUID(),
+                    UUID.randomUUID(), UUID.randomUUID(),
+                    "http://localhost:8080/_uploads/robots/test.HashBotA_1.0.jar",
+                    "http://localhost:8080/_uploads/robots/test.HashBotB_1.0.jar",
+                    "HashBotA", "HashBotB", 2,
+                    "0".repeat(64), null);
+            assertDoesNotThrow(() -> manager().runBattle(battle));
+            verifyNoInteractions(messageSender);
+        } finally {
+            Files.deleteIfExists(jarA);
+            Files.deleteIfExists(jarB);
+        }
+    }
+
+    /**
      * Compiles one tiny test robot against the engine's robocode.*
      * API and jars it (class + .properties, the way the engine's
      * RobotLoader expects) at {@code jarPath}.

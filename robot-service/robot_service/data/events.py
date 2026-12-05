@@ -18,6 +18,11 @@ class RobotEvent:
     ai_built: Optional[bool] = field(default=None)
     version_id: Optional[str] = field(default=None)
     version_label: Optional[str] = field(default=None)
+    # Battle-runner slice 3: SHA-256 of the active version's jar,
+    # recorded at upload; battle-service verifies the downloaded
+    # jar against it before running. Null only for pre-slice-3
+    # versions whose stored jar could not be re-hashed.
+    jar_sha256: Optional[str] = field(default=None)
 
     @classmethod
     def robot_created(cls, robot):
@@ -35,6 +40,7 @@ class RobotEvent:
             ai_built=data.get('ai_built'),
             version_id=active.get('id'),
             version_label=active.get('version_label'),
+            jar_sha256=active.get('jar_sha256'),
         )
 
 

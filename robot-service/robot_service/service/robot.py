@@ -8,7 +8,7 @@ from robot_service.domain.repository import Repository
 from robot_service.domain.robot import Robot, RobotVersion
 from robot_service.infra.db import db
 from robot_service.infra.scanner import extract_robot_metadata
-from robot_service.infra.upload import save_robot_file
+from robot_service.infra.upload import robot_file_sha256, save_robot_file
 
 
 class RobotError(Exception):
@@ -90,6 +90,7 @@ def add_robot(owner, data, file):
         version_label=metadata['version_label'],
         classname=metadata['classname'],
         file_name=file_name,
+        jar_sha256=robot_file_sha256(file_name),
         is_active=True,
     )
     db.session.add(version)
@@ -175,6 +176,7 @@ def add_version(user, robot_id, file, activate=True):
         version_label=metadata['version_label'],
         classname=metadata['classname'],
         file_name=file_name,
+        jar_sha256=robot_file_sha256(file_name),
         is_active=False,
     )
     db.session.add(version)
@@ -201,7 +203,34 @@ def activate_version(user, robot_id, version_id):
     return version
 
 
+def backfill_missing_jar_hashes():
+    """Record jar_sha256 for versions uploaded before slice 3,
+    recomputed from the stored jar. Idempotent; a version whose jar
+    file is gone keeps a null hash (battle-service warns and
+    proceeds for those). Returns how many were filled."""
+    filled = 0
+    versions = db.session.execute(
+        db.select(RobotVersion).where(
+            RobotVersion.jar_sha256.is_(None))).scalars()
+    for version in versions:
+        try:
+            version.jar_sha256 = robot_file_sha256(version.file_name)
+        except OSError:
+            continue
+        filled += 1
+    if filled:
+        db.session.commit()
+    return filled
+
+
 def _activate(robot, version):
+    if version.jar_sha256 is None:
+        # Pre-slice-3 version: record its hash before re-announcing
+        # it, so RobotCreated always carries one when the jar exists.
+        try:
+            version.jar_sha256 = robot_file_sha256(version.file_name)
+        except OSError:
+            pass
     for other in robot.versions:
         other.is_active = other.id == version.id
     version.is_active = True

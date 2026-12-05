@@ -29,6 +29,17 @@ _COLUMNS = {
 
 def ensure_robot_columns(engine):
     inspector = inspect(engine)
+    # Battle-runner slice 3: jar hash on robot_version (existing
+    # rows stay null until the startup backfill re-hashes them).
+    if 'robot_version' in inspector.get_table_names():
+        existing = {c['name']
+                    for c in inspector.get_columns('robot_version')}
+        if 'jar_sha256' not in existing:
+            with engine.begin() as conn:
+                conn.execute(text(
+                    'ALTER TABLE robot_version '
+                    'ADD COLUMN jar_sha256 varchar(64) NULL'))
+            logger.info('Added robot_version.jar_sha256 column')
     if 'robot' not in inspector.get_table_names():
         return
     existing = {c['name'] for c in inspector.get_columns('robot')}

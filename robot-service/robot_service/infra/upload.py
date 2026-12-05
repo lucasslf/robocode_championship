@@ -1,3 +1,4 @@
+import hashlib
 import os
 from uuid import uuid4
 
@@ -25,6 +26,18 @@ def save_robot_file(file):
     os.makedirs(dest, exist_ok=True)
     file.save(os.path.join(dest, filename))
     return filename
+
+
+def robot_file_sha256(file_name):
+    """SHA-256 (hex) of a stored robot jar. This is the platform-
+    recorded hash battle-service verifies before running the jar
+    (battle-runner slice 3); computed from the bytes on disk, so it
+    covers exactly what was saved at upload."""
+    digest = hashlib.sha256()
+    with open(os.path.join(_upload_dest(), file_name), 'rb') as jar:
+        for chunk in iter(lambda: jar.read(1024 * 1024), b''):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def robot_file_url(file_name):

@@ -15,6 +15,10 @@ public class Battle {
     private final String robot1Name;
     private final String robot2Name;
     private final Integer rounds;
+    // Slice 3: recorded jar SHA-256 per side, carried on
+    // BattleCreated. Null on older events / legacy robots.
+    private final String robot1JarSha256;
+    private final String robot2JarSha256;
 
     public Battle(UUID id, UUID championshipId, UUID robot1, UUID robot2) {
         this(id, championshipId, robot1, robot2, null, null, null, null, null);
@@ -30,6 +34,14 @@ public class Battle {
     public Battle(UUID id, UUID championshipId, UUID robot1, UUID robot2,
                   String robot1Url, String robot2Url,
                   String robot1Name, String robot2Name, Integer rounds) {
+        this(id, championshipId, robot1, robot2, robot1Url, robot2Url,
+                robot1Name, robot2Name, rounds, null, null);
+    }
+
+    public Battle(UUID id, UUID championshipId, UUID robot1, UUID robot2,
+                  String robot1Url, String robot2Url,
+                  String robot1Name, String robot2Name, Integer rounds,
+                  String robot1JarSha256, String robot2JarSha256) {
         this.id = id;
         this.championshipId = championshipId;
         this.robot1 = robot1;
@@ -39,6 +51,8 @@ public class Battle {
         this.robot1Name = robot1Name;
         this.robot2Name = robot2Name;
         this.rounds = rounds;
+        this.robot1JarSha256 = robot1JarSha256;
+        this.robot2JarSha256 = robot2JarSha256;
     }
 
     @Override
@@ -85,5 +99,13 @@ public class Battle {
 
     public Integer getRounds() {
         return rounds;
+    }
+
+    public String getRobot1JarSha256() {
+        return robot1JarSha256;
+    }
+
+    public String getRobot2JarSha256() {
+        return robot2JarSha256;
     }
 }

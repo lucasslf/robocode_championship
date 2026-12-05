@@ -18,7 +18,8 @@ public class RobotService {
     RobotRepository repository;
 
     public void handle(RobotCreatedEvent event){
-        Robot robot = new Robot(event.getRobotId(), event.getRobotName(), event.getRobotURL());
+        Robot robot = new Robot(event.getRobotId(), event.getRobotName(), event.getRobotURL(),
+                event.getJarSha256());
         repository.insert(robot);
         try {
             RobotDownloader.downloadRobot(robot);

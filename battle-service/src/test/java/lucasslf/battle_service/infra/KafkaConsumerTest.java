@@ -73,6 +73,8 @@ class KafkaConsumerTest {
                 + ",\"robot_1_name\":\"A\""
                 + ",\"robot_2_name\":\"B\""
                 + ",\"rounds\":10"
+                + ",\"robot_1_jar_sha256\":\"" + "a".repeat(64) + "\""
+                + ",\"robot_2_jar_sha256\":\"" + "b".repeat(64) + "\""
                 + ",\"event\":\"BattleCreated\"}";
 
         consumer().listenToChampionshipEvents(json);
@@ -86,6 +88,8 @@ class KafkaConsumerTest {
                 captor.getValue().getRobot2Url());
         assertEquals("A", captor.getValue().getRobot1Name());
         assertEquals(10, captor.getValue().getRounds());
+        assertEquals("a".repeat(64), captor.getValue().getRobot1JarSha256());
+        assertEquals("b".repeat(64), captor.getValue().getRobot2JarSha256());
     }
 
     @Test
@@ -96,6 +100,7 @@ class KafkaConsumerTest {
                 + ",\"robot_id\":\"" + robotId + "\""
                 + ",\"robot_name\":\"SmokeBotA\""
                 + ",\"robot_url\":\"http://localhost:8080/_uploads/robots/smoke.SmokeBotA_1.0.jar\""
+                + ",\"jar_sha256\":\"" + "c".repeat(64) + "\""
                 + ",\"event\":\"RobotCreated\"}";
 
         consumer().listenToRobotsEvents(json);
@@ -109,6 +114,7 @@ class KafkaConsumerTest {
         assertEquals("SmokeBotA", event.getRobotName());
         assertEquals("http://localhost:8080/_uploads/robots/smoke.SmokeBotA_1.0.jar",
                 event.getRobotURL());
+        assertEquals("c".repeat(64), event.getJarSha256());
         verifyNoInteractions(battleService);
     }
 

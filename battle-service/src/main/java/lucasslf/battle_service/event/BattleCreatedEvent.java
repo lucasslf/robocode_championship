@@ -16,6 +16,9 @@ public class BattleCreatedEvent {
     // Slice 6: per-battle rounds (public-ladder access divisions run
     // fewer). Null on older events: BattleManager default applies.
     private final Integer rounds;
+    // Slice 3: recorded jar SHA-256 per side. Null on older events.
+    private final String robot1JarSha256;
+    private final String robot2JarSha256;
     private final String event = "BattleCreated";
 
     public BattleCreatedEvent(UUID id, UUID battleId, UUID championshipId, UUID robot1, UUID robot2) {
@@ -32,6 +35,14 @@ public class BattleCreatedEvent {
     public BattleCreatedEvent(UUID id, UUID battleId, UUID championshipId, UUID robot1, UUID robot2,
                               String robot1Url, String robot2Url,
                               String robot1Name, String robot2Name, Integer rounds) {
+        this(id, battleId, championshipId, robot1, robot2, robot1Url,
+                robot2Url, robot1Name, robot2Name, rounds, null, null);
+    }
+
+    public BattleCreatedEvent(UUID id, UUID battleId, UUID championshipId, UUID robot1, UUID robot2,
+                              String robot1Url, String robot2Url,
+                              String robot1Name, String robot2Name, Integer rounds,
+                              String robot1JarSha256, String robot2JarSha256) {
         this.id = id;
         this.battleId = battleId;
         this.championshipId = championshipId;
@@ -42,6 +53,8 @@ public class BattleCreatedEvent {
         this.robot1Name = robot1Name;
         this.robot2Name = robot2Name;
         this.rounds = rounds;
+        this.robot1JarSha256 = robot1JarSha256;
+        this.robot2JarSha256 = robot2JarSha256;
     }
 
 
@@ -83,6 +96,14 @@ public class BattleCreatedEvent {
 
     public Integer getRounds() {
         return rounds;
+    }
+
+    public String getRobot1JarSha256() {
+        return robot1JarSha256;
+    }
+
+    public String getRobot2JarSha256() {
+        return robot2JarSha256;
     }
 
     public String getEvent() {

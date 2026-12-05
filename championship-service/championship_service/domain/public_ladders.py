@@ -126,6 +126,9 @@ class PublicLadderEntry(db.Model):
     version_id = db.Column(db.String(36), nullable=True)
     version_label = db.Column(db.String(64), nullable=True)
     url = db.Column(db.String(512), nullable=True)
+    # Slice 3: recorded jar SHA-256 for the active version, synced
+    # from robot-service and carried on BattleCreated.
+    jar_sha256 = db.Column(db.String(64), nullable=True)
     entered_at = db.Column(db.DateTime, nullable=False, default=_utcnow)
     version_since = db.Column(db.DateTime, nullable=True)
     updated_at = db.Column(db.DateTime, nullable=False, default=_utcnow)
@@ -219,6 +222,7 @@ def sync_memberships(robots=None):
             entry.version_id = str(version['id'])
             entry.version_label = version.get('version_label')
             entry.url = version.get('url')
+            entry.jar_sha256 = version.get('jar_sha256')
             entry.updated_at = now
 
     for entry in entries:
@@ -626,6 +630,8 @@ def schedule_battles(producer, config=None, limit=None, sync=True):
             ladder_contexts=item['contexts'],
             robot_1_version_id=entry_1.version_id,
             robot_2_version_id=entry_2.version_id,
+            robot_1_jar_sha256=entry_1.jar_sha256,
+            robot_2_jar_sha256=entry_2.jar_sha256,
         )
         record = BattleResultRecord(
             battle_id=str(event.battle_id),

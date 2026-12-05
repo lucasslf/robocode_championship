@@ -113,12 +113,12 @@ public class BattleManager {
         if (battle.getRobot1Url() != null) {
             robotMap.put(battle.getRobot1(), new Robot(
                     battle.getRobot1(), battle.getRobot1Name(),
-                    battle.getRobot1Url()));
+                    battle.getRobot1Url(), battle.getRobot1JarSha256()));
         }
         if (battle.getRobot2Url() != null) {
             robotMap.put(battle.getRobot2(), new Robot(
                     battle.getRobot2(), battle.getRobot2Name(),
-                    battle.getRobot2Url()));
+                    battle.getRobot2Url(), battle.getRobot2JarSha256()));
         }
         for (int attempt = 1; attempt <= robotLookupMaxAttempts; attempt++) {
             if (robotMap.containsKey(battle.getRobot1())
@@ -175,7 +175,14 @@ public class BattleManager {
         try {
             ensureJarDownloaded(robot1);
             ensureJarDownloaded(robot2);
-        } catch (RuntimeException e) {
+            // Slice 3: verify jar bytes against the recorded hash
+            // before any execution path (sandbox or in-process).
+            // The hash on BattleCreated wins (exact version); the
+            // repository robot's hash (from RobotCreated) covers
+            // legacy battles resolved by lookup.
+            verifyJarHash(robot1, battle.getRobot1JarSha256());
+            verifyJarHash(robot2, battle.getRobot2JarSha256());
+        } catch (IOException | RuntimeException e) {
             System.out.println("BATTLE " + battle + " FAILED! " + e.getMessage());
             return;
         }
@@ -238,6 +245,16 @@ public class BattleManager {
      * recording failure can never lose the BattleFinished event.
      */
     private static final Object JAR_DOWNLOAD_LOCK = new Object();
+
+    static void verifyJarHash(Robot robot, String battleJarSha256)
+            throws IOException {
+        String expected = battleJarSha256 != null
+                ? battleJarSha256 : robot.getJarSha256();
+        JarHashVerifier.verify(
+                Paths.get(RobotDownloader.BASE_DIR, robot.getFileName()),
+                expected,
+                robot.getName() + " (" + robot.getId() + ")");
+    }
 
     static void ensureJarDownloaded(Robot robot) {
         if (Files.exists(Paths.get(RobotDownloader.BASE_DIR, robot.getFileName()))) {

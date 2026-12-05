@@ -1,3 +1,4 @@
+import hashlib
 import io
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -112,12 +113,16 @@ class TestCreateRobot:
         assert body['owner_id']
         assert body['active_version']['version_label'] == '1.0'
         assert body['active_version']['classname'] == 'fixtures.BenignUtilRobot'
+        # Slice 3: jar hash recorded at upload, exposed + on event.
+        expected_hash = hashlib.sha256(_jar()).hexdigest()
+        assert body['active_version']['jar_sha256'] == expected_hash
         sender.send.assert_called_once()
         event = sender.send.call_args[0][0]
         assert event.event == 'RobotCreated'
         assert event.robot_name == 'BenignUtilRobot'
         assert event.owner_id == body['owner_id']
         assert event.ai_built is True
+        assert event.jar_sha256 == expected_hash
 
     def test_name_unique_per_owner_not_globally(self, client):
         test_client, _ = client
@@ -212,6 +217,8 @@ class TestVersions:
         version = resp.get_json()
         assert version['is_active'] is True
         assert version['classname'] == 'smoke.SmokeBotA'
+        assert version['jar_sha256'] == hashlib.sha256(
+            _jar('smoke.SmokeBotA_1.0.jar')).hexdigest()
         versions = test_client.get(
             '/robots/' + robot['id'] + '/versions').get_json()
         assert len(versions) == 2
@@ -251,3 +258,21 @@ class TestVersions:
             data={'file': (io.BytesIO(_jar()), 'benign.jar')},
             content_type='multipart/form-data', headers=_headers(other))
         assert resp.status_code == 403
+
+
+class TestJarHashBackfill:
+
+    def test_backfill_rehashes_pre_slice3_versions(self, client):
+        from robot_service.domain.robot import RobotVersion
+        from robot_service.service.robot import backfill_missing_jar_hashes
+        test_client, _ = client
+        robot = _create(test_client, _player_token(test_client)).get_json()
+        with test_client.application.app_context():
+            version = db.session.get(
+                RobotVersion, robot['active_version_id'])
+            version.jar_sha256 = None  # uploaded before slice 3
+            db.session.commit()
+            assert backfill_missing_jar_hashes() == 1
+            assert version.jar_sha256 == hashlib.sha256(
+                _jar()).hexdigest()
+            assert backfill_missing_jar_hashes() == 0

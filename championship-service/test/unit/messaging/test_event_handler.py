@@ -68,8 +68,10 @@ class TestHandleEvent:
         championship_id = uuid4()
         entries = [
             {'entry_id': str(uuid4()), 'robot_name': 'A',
+             'jar_sha256': 'a' * 64,
              'url': 'http://robot-service:8080/_uploads/robots/A_1.0.jar'},
             {'entry_id': str(uuid4()), 'robot_name': 'B',
+             'jar_sha256': 'b' * 64,
              'url': 'http://robot-service:8080/_uploads/robots/B_2.0.jar'},
         ]
         listener = _listener()
@@ -87,6 +89,8 @@ class TestHandleEvent:
             assert str(battle.robot_2) == entries[1]['entry_id']
             assert battle.robot_1_url == entries[0]['url']
             assert battle.robot_2_url == entries[1]['url']
+            assert battle.robot_1_jar_sha256 == 'a' * 64
+            assert battle.robot_2_jar_sha256 == 'b' * 64
 
     def test_battle_finished_sends_nothing(self):
         listener = _listener()
@@ -129,6 +133,19 @@ class TestDecodeMessage:
         assert isinstance(event, BattleEvent)
         assert event.battle_result_robot_1['robot_name'] == 'SmokeBotA'
         assert event.battle_result_robot_2['robot_name'] == 'SmokeBotB'
+
+    def test_battle_created_without_hashes_decodes(self):
+        # Pre-slice-3 events carry no jar hashes.
+        message = {
+            'id': str(uuid4()), 'battle_id': str(uuid4()),
+            'championship_id': str(uuid4()), 'robot_1': str(uuid4()),
+            'robot_2': str(uuid4()),
+            'created_at': datetime.now(timezone.utc).isoformat(),
+            'event': 'BattleCreated',
+        }
+        event = decode_message(message)
+        assert event.robot_1_jar_sha256 is None
+        assert event.robot_2_jar_sha256 is None
 
     def test_unknown_event_returns_none(self):
         assert decode_message({'event': 'SomethingElse'}) is None

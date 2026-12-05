@@ -239,6 +239,7 @@ def _resolve_entries(data, visibility, kind=results.KIND_CHAMPIONSHIP):
             'version_label': version.get('version_label'),
             'owner_id': owner_id,
             'url': version.get('url'),
+            'jar_sha256': version.get('jar_sha256'),
         })
     return entries
 

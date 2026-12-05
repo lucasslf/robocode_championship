@@ -53,6 +53,8 @@ class ChampionshipKafkaListener(threading.Thread):
                         robot_2_url=pair[1].get('url'),
                         robot_1_name=pair[0].get('robot_name'),
                         robot_2_name=pair[1].get('robot_name'),
+                        robot_1_jar_sha256=pair[0].get('jar_sha256'),
+                        robot_2_jar_sha256=pair[1].get('jar_sha256'),
                     )
                     self._producer.send(battle_created)
         if 'BattleFinished' == event.event:

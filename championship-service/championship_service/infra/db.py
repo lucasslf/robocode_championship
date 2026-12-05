@@ -69,6 +69,10 @@ _NEW_COLUMNS = {
         'winner_robot_name': 'VARCHAR(255)',
         'winner_version_label': 'VARCHAR(64)',
     },
+    # Slice 3 (battle runner): recorded jar hash on ladder entries.
+    'public_ladder_entry': {
+        'jar_sha256': 'VARCHAR(64)',
+    },
     # Slice 6: public-ladder tags on battle results.
     'battle_result': {
         'ladder_contexts': 'JSON',
