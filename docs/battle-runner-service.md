@@ -2,7 +2,8 @@
 
 Status: proposal, 2026-12-04, adversarially reviewed same day.
 Slice 1 (sandbox process per battle, below) implemented 2026-12-04;
-the rest is still proposal.
+slice 2 (recording validator in the supervisor, below) implemented
+2026-12-04; the rest is still proposal.
 
 **Hard gate**: strictly anti-cheating results are only achievable
 when the engine runs on the trusted side and each robot is its own
@@ -309,6 +310,29 @@ enforced at enqueue time, not in the runner.
      object storage, forfeit semantics (timeout/crash currently
      just fails the battle, no BattleFinished).
 2. Recording validator in supervisor; score recomputed from events.
+   - Slice 2 (done 2026-12-04, in battle-service):
+     `RecordingValidator` streams the sandbox recording with caps
+     (256MB, 1MB/line, 2M events, 30s) and checks structure
+     (battle_started/config match, rounds 1..N each closed,
+     exactly one battle_ended last), turn monotonicity, arena
+     bounds, energy/velocity/gun-heat bounds, and recomputes
+     survival, last-survivor bonus, firsts/seconds, bullet
+     damage, bullet/ram kill bonuses, and ram damage from
+     events. Sandbox stdout must match the validated
+     `battle_ended` results field for field; the validated
+     results are what is accepted, and an invalid recording
+     fails the battle with a loud log (no BattleFinished).
+     Precision limits: recorded numbers are rounded to 4
+     decimals and components truncated to ints, so comparisons
+     are truncation-aware; a killing ram's credited damage
+     (capped at the victim's remaining energy, not recorded)
+     is validated as a range. Residual Phase-1 limit: the
+     validator checks legality/consistency, not authenticity —
+     while engine + robots share one JVM, a fully
+     self-consistent fabricated recording would still pass
+     (hard gate above). Invalid recordings are not yet
+     quarantined (temp dir deleted as before); that comes with
+     object-storage recordings.
 3. Signing: platform signs requests, supervisor signs results
    (keys in SSM/KMS; sandbox never sees them).
 4. Re-run audit job: sample + suspicious results.

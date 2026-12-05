@@ -30,6 +30,12 @@ import java.util.stream.Stream;
  * (this class) parses the BattleResult JSON lines, stores the
  * recording, and deletes the temp dir.
  *
+ * <p>Slice 2: the supervisor validates the sandbox recording
+ * ({@link RecordingValidator}) and recomputes the scores from its
+ * events before accepting anything; sandbox stdout must match the
+ * validated recording field for field, and the validated results
+ * are what gets returned. An invalid recording fails the battle.
+ *
  * <p>Containment, not trust: engine and robots still share the
  * sandbox JVM, so a tampering robot could fabricate a result
  * (design doc hard gate). What this slice removes is robot code's
@@ -197,8 +203,9 @@ final class SandboxBattleRunner {
         try {
             Path stdoutFile = tempDir.resolve("stdout.log");
             Path stderrFile = tempDir.resolve("stderr.log");
-            Path recordingFile = recordingStore == null
-                    ? null : tempDir.resolve("recording.jsonl");
+            // Always recorded: slice 2 validation needs the
+            // recording even when no store is wired in.
+            Path recordingFile = tempDir.resolve("recording.jsonl");
             Path javaBinary = Path.of(System.getProperty("java.home"), "bin", "java");
             List<String> command = buildCommand(javaBinary, xmx, engineJar,
                     tempDir, battleId, robotJar1, robotJar2, config, recordingFile);
@@ -218,8 +225,18 @@ final class SandboxBattleRunner {
                 throw new IOException("sandbox exited with code "
                         + outcome.exitCode() + stderrSuffix(stderrFile));
             }
-            List<BattleResult> results = parseResults(
+            List<BattleResult> stdoutResults = parseResults(
                     Files.readAllLines(stdoutFile, StandardCharsets.UTF_8), battleId);
+            List<BattleResult> results;
+            try {
+                results = RecordingValidator.validate(
+                        recordingFile, battleId, config, stdoutResults);
+            } catch (IOException e) {
+                System.err.println("BATTLE " + battleId
+                        + " INVALID RECORDING: " + e.getMessage());
+                throw new IOException("invalid recording: "
+                        + e.getMessage(), e);
+            }
             storeRecording(battleId, recordingFile);
             return results;
         } catch (InterruptedException e) {
