@@ -1,0 +1,13 @@
+# Run the host monitoring checks every 15 minutes
+# (docs/monitoring-alerting.md).
+[Unit]
+Description=Run Robocode host monitoring checks periodically
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=15min
+Persistent=true
+Unit=robocode-monitor.service
+
+[Install]
+WantedBy=timers.target

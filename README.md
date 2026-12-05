@@ -233,7 +233,15 @@ Creating a robot requires uploading its jar plus an explicit `ai_built`
 declaration (`true`/`false`); the name is inferred from the jar's
 `robot.classname` unless provided, and names are unique per owner.
 Reads (`GET /robots/`, `GET /robots/<id>`, versions) are guest-readable;
-writes require auth and are owner-only (admin override). Endpoints:
+writes require auth and are owner-only (admin override). Catalog lists
+are bounded: `GET /robots/` and `GET /robots/<id>/versions` take
+`?limit=` (default 100, max 200) and `?offset=`, return the same bare
+JSON array as before, and carry the filtered total in `X-Total-Count`
+(with `X-Limit`/`X-Offset` echoing the effective page); batch id reads
+(`GET /robots/<id>,<id>`, `GET /robots/versions?ids=`) accept at most
+200 ids per request. Internal callers that need the whole catalog
+(membership sync, web ladder picker, CLI) page/chunk through.
+Endpoints:
 `POST /robots/`, `PATCH /robots/<id>` (rename, `ladder_participation`,
 `private_ladder_allowed`; `ai_built` correction is admin-only),
 `DELETE /robots/<id>` (soft delete), `POST /robots/<id>/versions`
@@ -336,7 +344,9 @@ volumes (database, recordings, uploaded jars, Kafka, Caddy certs),
 containers restart `unless-stopped`, and logs rotate at 10 MB × 3.
 Point the domain's DNS at the host before first start so Caddy can
 issue its certificate. Needs Docker Compose v2.24+ (the override uses
-`!override` to replace dev ports/bind mounts).
+`!override` to replace dev ports/bind mounts). Production monitoring
+(disk, backup age, battle stalls, restart loops, deploy failure,
+external uptime) is in `docs/monitoring-alerting.md`.
 
 ## Testing and CI
 

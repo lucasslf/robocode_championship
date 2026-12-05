@@ -1,0 +1,21 @@
+# Host monitoring checks (docs/monitoring-alerting.md).
+# Install: see the runbook in docs/monitoring-alerting.md.
+# Runs as ubuntu (docker group access, same user deploys use).
+# Optional alert webhook + threshold overrides live in
+# /etc/robocode-monitor.env (chmod 600, owned by ubuntu; the
+# leading "-" makes the file optional so checks run before it
+# exists).
+[Unit]
+Description=Robocode host monitoring checks
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=ubuntu
+WorkingDirectory=/opt/robocode
+EnvironmentFile=-/etc/robocode-monitor.env
+ExecStart=/usr/bin/python3 /opt/robocode/scripts/monitor-host.py
+# Exit 1 = warn (reported via webhook/journal, unit not failed);
+# exit 2 = crit fails the unit so `systemctl --failed` shows it.
+SuccessExitStatus=1
