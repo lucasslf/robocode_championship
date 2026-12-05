@@ -333,12 +333,15 @@ class TestAdminApiKeySessionGate:
                        legacy_import='true')
         assert resp.status_code == 400, resp.data
 
-        # The admin session can still legacy-import for an owner.
+        # The admin session can still legacy-import for an owner
+        # (author_name is required: attribution always clear).
         resp = _upload(test_client, _headers(admin),
                        'FileAccessRobot.jar',
-                       legacy_import='true', owner_id=player_id)
+                       legacy_import='true', owner_id=player_id,
+                       author_name='Original Author')
         assert resp.status_code == 201, resp.data
         assert resp.get_json()['owner_id'] == player_id
+        assert resp.get_json()['author_name'] == 'Original Author'
 
     def test_admin_key_cannot_mutate_another_users_robot(self, client):
         test_client, _ = client

@@ -25,10 +25,45 @@ _LEGACY_REPLAY_EVENTS = {
 }
 
 
+def _send_timeout_seconds():
+    try:
+        return max(1.0, float(os.environ.get(
+            'KAFKA_SEND_TIMEOUT_SECONDS', '15')))
+    except (TypeError, ValueError):
+        return 15.0
+
+
+# Issue #150: sends used to be fire-and-forget — async delivery
+# failures vanished, so create/start returned 200 for events that
+# never reached the broker and the scheduler left phantom pending
+# records. Producers now require acks from all in-sync replicas,
+# retry transient failures in-order (max one in flight, so retries
+# cannot reorder), and send() blocks on the delivery future: a
+# failure raises to the caller (API error the user can retry,
+# scheduler phantom-record cleanup, consumer supervised retry).
+_PRODUCER_CONFIG = dict(
+    acks='all',
+    retries=3,
+    max_in_flight_requests_per_connection=1,
+    request_timeout_ms=5000,
+    retry_backoff_ms=200,
+    max_block_ms=10000,
+)
+
+
+def _await_delivery(future, event_name):
+    try:
+        return future.get(timeout=_send_timeout_seconds())
+    except Exception:
+        logger.exception('Kafka delivery failed for %s', event_name)
+        raise
+
+
 class ChampionshipKafkaProducer(KafkaProducer):
     def __init__(self):
         super().__init__(
-            bootstrap_servers='robot-championship-kafka:9092'
+            bootstrap_servers='robot-championship-kafka:9092',
+            **_PRODUCER_CONFIG,
         )
 
     def send(self, value):
@@ -44,8 +79,10 @@ class ChampionshipKafkaProducer(KafkaProducer):
         # Sign the exact payload bytes (issue #83); consumers
         # verify the headers before acting on the event.
         payload = dumps(value).encode('utf-8')
-        return super().send(topic, value=payload,
-                            headers=sign_headers(payload))
+        future = super().send(topic, value=payload,
+                              headers=sign_headers(payload))
+        return _await_delivery(
+            future, getattr(value, 'event', type(value).__name__))
 
 
 class ChampionshipKafkaConsumer(KafkaConsumer):

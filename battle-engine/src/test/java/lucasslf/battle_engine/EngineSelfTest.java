@@ -1,7 +1,9 @@
 package lucasslf.battle_engine;
 
+import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.PrintStream;
 import java.io.StringWriter;
 import java.nio.charset.StandardCharsets;
 import java.util.jar.JarEntry;
@@ -47,6 +49,8 @@ import lucasslf.battle_engine.test.WaitScanRobot;
 import lucasslf.battle_engine.test.SkipFreezeRobot;
 import lucasslf.battle_engine.test.QuotaRobot;
 import lucasslf.battle_engine.test.OverkillRobot;
+import lucasslf.battle_engine.test.SabotageOutputRobot;
+import lucasslf.battle_engine.test.ConstructorFailRobot;
 import lucasslf.battle_engine.test.LifecycleProbeRobot;
 import lucasslf.battle_engine.test.MatesProbeRobot;
 import lucasslf.battle_engine.test.ReturnProbeRobot;
@@ -135,6 +139,7 @@ public final class EngineSelfTest {
         testSkippedTurnRemainingFreeze();
         testDataQuotaEnforcement();
         testBulletOverkillCap();
+        testOutputSabotageRoutedAndFaultAttribution();
         if (failures == 0) {
             System.out.println("EngineSelfTest: ALL CHECKS PASSED");
         } else {
@@ -2828,6 +2833,91 @@ public final class EngineSelfTest {
                 shooter.score() == 180);
         check("overkill: shooter firsts == 1", shooter.firsts() == 1);
         check("overkill: target seconds == 1", results.get(1).seconds() == 1);
+    }
+
+    /**
+     * Issue #149: robot stdout/stderr sabotage (fake BattleResult,
+     * forged fault marker, stream close, flood) routes to the
+     * robot's console capture and never reaches the real streams,
+     * so it cannot force a double forfeit; load and per-round
+     * re-instantiation failures attribute to the culprit's index.
+     */
+    private static void testOutputSabotageRoutedAndFaultAttribution()
+            throws Exception {
+        UUID battleId = UUID.fromString("dddddddd-dddd-dddd-dddd-ddddddddddd4");
+        BattleConfig config = BattleConfig.builder().seed(5).rounds(1)
+                .maxTurnsPerRound(30).maxTurnWaitMillis(1000).build();
+        PrintStream realOut = System.out;
+        PrintStream realErr = System.err;
+        ByteArrayOutputStream capturedOut = new ByteArrayOutputStream();
+        ByteArrayOutputStream capturedErr = new ByteArrayOutputStream();
+        PrintStream captureOut = new PrintStream(
+                capturedOut, true, StandardCharsets.UTF_8);
+        PrintStream captureErr = new PrintStream(
+                capturedErr, true, StandardCharsets.UTF_8);
+        String recording;
+        boolean streamsRestored;
+        System.setOut(captureOut);
+        System.setErr(captureErr);
+        try {
+            recording = runSpecsToString(battleId, config,
+                    RobotSpec.fromInstance("Saboteur",
+                            new SabotageOutputRobot()),
+                    RobotSpec.fromInstance("Target", new NoOpRobot()));
+            streamsRestored = System.out == captureOut
+                    && System.err == captureErr;
+        } finally {
+            System.setOut(realOut);
+            System.setErr(realErr);
+        }
+        check("sabotage: battle completes and streams restored",
+                streamsRestored
+                        && recording.contains("\"type\":\"battle_ended\""));
+        check("sabotage: fake BattleResult/flood never reach real stdout",
+                !capturedOut.toString(StandardCharsets.UTF_8)
+                        .contains("BattleResult")
+                        && !capturedOut.toString(StandardCharsets.UTF_8)
+                                .contains("flood"));
+        check("sabotage: forged markers never reach real stderr",
+                !capturedErr.toString(StandardCharsets.UTF_8)
+                        .contains("ROBOT_FAULT")
+                        && !capturedErr.toString(StandardCharsets.UTF_8)
+                                .contains("cannot instantiate"));
+        check("sabotage: robot output lands in console capture",
+                recording.contains("\"type\":\"console\"")
+                        && recording.contains("flood"));
+
+        // Load failure attributes by index (robot 2 here).
+        ConstructorFailRobot.constructions = 2;
+        RobotFaultException loadFault = null;
+        try {
+            runSpecsToString(battleId, config,
+                    RobotSpec.fromInstance("Target", new NoOpRobot()),
+                    RobotSpec.fromClass(ConstructorFailRobot.class));
+        } catch (RobotFaultException e) {
+            loadFault = e;
+        }
+        check("attribution: load failure faults robot index 1",
+                loadFault != null && loadFault.robotIndex() == 1
+                        && loadFault.reason().equals("instantiate"));
+
+        // Per-round re-instantiation failure (round 2 reset)
+        // attributes by index instead of double-forfeiting.
+        ConstructorFailRobot.constructions = 0;
+        RobotFaultException resetFault = null;
+        try {
+            runSpecsToString(battleId,
+                    BattleConfig.builder().seed(5).rounds(2)
+                            .maxTurnsPerRound(10)
+                            .maxTurnWaitMillis(1000).build(),
+                    RobotSpec.fromClass(ConstructorFailRobot.class),
+                    RobotSpec.fromInstance("Target", new NoOpRobot()));
+        } catch (RobotFaultException e) {
+            resetFault = e;
+        }
+        check("attribution: re-instantiation failure faults index 0",
+                resetFault != null && resetFault.robotIndex() == 0
+                        && resetFault.reason().equals("reinstantiate"));
     }
 
     private static void check(String name, boolean ok) {

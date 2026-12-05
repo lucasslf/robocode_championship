@@ -17,6 +17,7 @@ export function matchesStanding(
     row.robot_name,
     row.version_label,
     row.owner_username,
+    row.author_name,
     row.division,
   ]
     .filter(Boolean)

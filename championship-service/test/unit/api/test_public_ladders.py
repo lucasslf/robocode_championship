@@ -126,6 +126,35 @@ class TestMembershipSync:
         assert row['aps'] is None and row['provisional'] is True
         assert row['owner_username'] == 'owner-H'
 
+    def test_unclaimed_legacy_robot_keeps_author_attribution(self, app):
+        # docs/unclaimed-legacy.md: no owner account, but the
+        # original author must stay clear in standings.
+        legacy = _robot('Legacy')
+        legacy['owner_id'] = None
+        legacy['owner_username'] = None
+        legacy['author_name'] = 'Original Author'
+        legacy['unclaimed'] = True
+        public_ladders.sync_memberships([legacy])
+        standings = public_ladders.all_standings()
+        by_ladder = {l['ladder']: l for l in standings['ladders']}
+        row = by_ladder['human']['divisions']['access'][0]
+        assert row['owner_id'] is None
+        assert row['owner_username'] is None
+        assert row['author_name'] == 'Original Author'
+        assert row['unclaimed'] is True
+        # Claiming it upstream syncs the owner without dropping
+        # attribution.
+        legacy['owner_id'] = str(uuid4())
+        legacy['owner_username'] = 'claimer'
+        legacy['unclaimed'] = False
+        public_ladders.sync_memberships([legacy])
+        standings = public_ladders.all_standings()
+        by_ladder = {l['ladder']: l for l in standings['ladders']}
+        row = by_ladder['human']['divisions']['access'][0]
+        assert row['owner_username'] == 'claimer'
+        assert row['author_name'] == 'Original Author'
+        assert row['unclaimed'] is False
+
     def test_new_version_vacates_main_and_resets_record(self, app):
         robot_a, robot_b = _robot('A'), _robot('B')
         public_ladders.sync_memberships([robot_a, robot_b])

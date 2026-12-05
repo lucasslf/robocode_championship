@@ -369,10 +369,15 @@ validation deadline are unchanged.
   output/recording), the
   battle finishes with a forfeit result instead of being voided.
   Attribution is best-effort from supervisor-visible evidence
-  (instantiate failure naming a robot in stderr, trailing
+  (the engine's structured `ROBOT_FAULT`/`ROBOT_CONTEXT` stderr
+  markers, instantiate failure naming a robot, trailing
   `robot_error` recording event, unloadable jar): the attributed
   robot scores 0 and is flagged `forfeit`/`forfeit_reason`, the
-  opponent wins every round (60×rounds). Unattributable failures
+  opponent wins every round (60×rounds). Robot stdout/stderr is
+  routed to the robot's console capture inside the sandbox, so a
+  fake `BattleResult` line, a closed/flooded stream, or a forged
+  fault marker cannot reach the supervisor or force a double
+  forfeit (issue #149). Unattributable failures
   are double forfeits (both 0, both flagged) — voiding would
   reward a losing robot that crashes its way out, and awarding a
   win to either side would be a coin flip. Supervisor/host

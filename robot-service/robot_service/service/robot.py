@@ -4,7 +4,7 @@ import os
 from datetime import datetime, timezone
 from uuid import UUID
 
-from robot_service.domain.account import ROLE_ADMIN
+from robot_service.domain.account import ROLE_ADMIN, User
 from robot_service.domain.repository import Repository
 from robot_service.domain.robot import Robot, RobotVersion
 from robot_service.infra.db import db
@@ -34,6 +34,10 @@ def _quota(name, default):
 
 
 def _check_robot_quota(owner_id):
+    # Unclaimed legacy imports have no owner account to quota; they
+    # are admin-only and bounded by the upload rate limit instead.
+    if owner_id is None:
+        return
     limit = _quota('MAX_ROBOTS_PER_USER', 20)
     if limit <= 0:
         return
@@ -100,10 +104,29 @@ def _validate_name(name):
     return name
 
 
+def validate_author_name(value):
+    """Original-author display name for a legacy import
+    (docs/unclaimed-legacy.md): attribution must be recorded, so a
+    blank author is never accepted."""
+    if not isinstance(value, str) or not value.strip():
+        raise RobotError(
+            'author_name is required for a legacy import: the '
+            'original author must always be clear')
+    author_name = value.strip()
+    if len(author_name) > 128:
+        raise RobotError(
+            'author_name must be at most 128 characters')
+    return author_name
+
+
 def _check_name_available(owner_id, name, exclude_robot_id=None):
     # Names are unique per owner among live robots, not globally.
+    # Unclaimed robots (owner_id null) form one shared namespace, so
+    # two unclaimed robots cannot share a name either.
+    owner_match = (Robot.owner_id.is_(None) if owner_id is None
+                   else Robot.owner_id == owner_id)
     query = db.select(Robot).where(
-        Robot.owner_id == owner_id,
+        owner_match,
         Robot.name == name,
         Robot.deleted_at.is_(None),
     )
@@ -114,26 +137,37 @@ def _check_name_available(owner_id, name, exclude_robot_id=None):
             'you already have a robot with that name', status=409)
 
 
-def add_robot(owner, data, file):
+def add_robot(owner, data, file, author_name=None):
     """Create a robot from an uploaded jar. The jar is required and
     has already passed the malicious-code scan in the API layer.
     Name is inferred from the jar unless explicitly provided;
-    ai_built must be declared explicitly."""
+    ai_built must be declared explicitly. owner is None only for an
+    unclaimed legacy import, which must carry author_name
+    (docs/unclaimed-legacy.md); the API layer enforces who may do
+    that."""
     if 'ai_built' not in data:
         raise RobotError(
             'ai_built declaration is required (true or false)')
     ai_built = parse_bool(data.get('ai_built'), 'ai_built')
+    if author_name is not None:
+        author_name = validate_author_name(author_name)
+    if owner is None and author_name is None:
+        raise RobotError(
+            'author_name is required for an unclaimed robot: the '
+            'original author must always be clear')
+    owner_id = owner.id if owner is not None else None
     metadata = extract_robot_metadata(file)
     name = _validate_name(data.get('name') or metadata['name'])
-    _check_name_available(owner.id, name)
-    _check_robot_quota(owner.id)
-    _check_storage_quota(owner.id, uploaded_file_size(file))
+    _check_name_available(owner_id, name)
+    _check_robot_quota(owner_id)
+    _check_storage_quota(owner_id, uploaded_file_size(file))
 
     file_name = save_robot_file(file)
     robot = Robot(
         name=name,
         file_name=file_name,
-        owner_id=owner.id,
+        owner_id=owner_id,
+        author_name=author_name,
         ai_built=ai_built,
         ladder_participation=(
             parse_bool(data['ladder_participation'],
@@ -239,8 +273,52 @@ def update_robot(user, robot_id, data, auth_method=None):
             data['private_ladder_allowed'], 'private_ladder_allowed')
     if 'ai_built' in data:
         robot.ai_built = parse_bool(data['ai_built'], 'ai_built')
+    if 'author_name' in data:
+        # Attribution is admin-managed: an owner cannot rewrite who
+        # originally authored a legacy robot, and a claimant cannot
+        # erase it (docs/unclaimed-legacy.md).
+        if user.role != ROLE_ADMIN:
+            raise RobotError(
+                'author_name can only be corrected by an admin',
+                status=403)
+        _require_admin_session(auth_method)
+        robot.author_name = validate_author_name(data['author_name'])
+    if 'owner_id' in data:
+        # Manual claim / unclaim, admin only until a self-service
+        # claim flow exists: owner_id null unclaims the robot, a
+        # user id assigns it to that (real, active) account. Never
+        # assign to a placeholder account.
+        if user.role != ROLE_ADMIN:
+            raise RobotError(
+                'only an admin can assign or unclaim a robot',
+                status=403)
+        _require_admin_session(auth_method)
+        new_owner_id = _validated_owner_id(data['owner_id'])
+        if new_owner_id is None and not robot.author_name:
+            raise RobotError(
+                'author_name must be recorded before a robot can '
+                'be unclaimed: the original author must always '
+                'be clear')
+        _check_name_available(new_owner_id, robot.name,
+                              exclude_robot_id=robot.id)
+        robot.owner_id = new_owner_id
     Repository.commit()
     return robot
+
+
+def _validated_owner_id(value):
+    if value is None:
+        return None
+    try:
+        owner_id = UUID(str(value))
+    except (ValueError, AttributeError):
+        raise RobotError('owner_id does not name an active user',
+                         status=400)
+    owner = db.session.get(User, owner_id)
+    if owner is None or not owner.is_active:
+        raise RobotError('owner_id does not name an active user',
+                         status=400)
+    return owner.id
 
 
 def add_version(user, robot_id, file, activate=True, auth_method=None):
