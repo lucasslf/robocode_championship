@@ -1670,6 +1670,7 @@ final class SandboxBattleRunner {
         }
     }
 
+    /**
      * Last {@code maxBytes} of a file, seek-read (#162): poll caps
      * are 16 MiB but prlimit fsize is 256 MiB, so a flood between
      * polls must not land whole in supervisor heap.
