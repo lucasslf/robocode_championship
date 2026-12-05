@@ -13,8 +13,8 @@ export function EmptyState({
   actionLabel?: string;
 }) {
   return (
-    <div className="page-state">
-      <p>
+    <div className="page-state empty-state">
+      <p className="empty-state-title">
         <strong>{title}</strong>
       </p>
       {children ? <p className="muted">{children}</p> : null}

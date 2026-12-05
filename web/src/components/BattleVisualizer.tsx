@@ -15,7 +15,9 @@ import {
   timelineEventTurn,
 } from "@/lib/replay-utils";
 
-const COLORS = ["#1a5276", "#922b21", "#1e8449", "#7d6608", "#6c3483", "#117a65"];
+// Bright on the dark arena; the old navy/maroon/olive set was
+// near-invisible against #17202a.
+const COLORS = ["#4da3ff", "#ff6b5e", "#3ddc84", "#ffc94d", "#c792ea", "#2dd4bf"];
 // Old Robocode runs ~30 turns/sec; speed labels are multiples of that.
 const TURNS_PER_SECOND = 30;
 const SCAN_RANGE = 1200;
@@ -102,7 +104,7 @@ function draw(
   ctx.clearRect(0, 0, canvas.width, canvas.height);
   ctx.fillStyle = "#17202a";
   ctx.fillRect(0, 0, canvas.width, canvas.height);
-  ctx.strokeStyle = "rgba(255,255,255,0.08)";
+  ctx.strokeStyle = "rgba(255,255,255,0.1)";
   ctx.lineWidth = 1;
   for (let x = 0; x <= width; x += 100) {
     ctx.beginPath();
@@ -344,6 +346,9 @@ function draw(
       robot.energy,
     ).toFixed(0)}`;
     ctx.fillStyle = "#fff";
+    ctx.strokeStyle = "rgba(0,0,0,0.75)";
+    ctx.lineWidth = 3;
+    ctx.lineJoin = "round";
     const displayScale = canvas.clientWidth
       ? canvas.clientWidth / canvas.width
       : 1;
@@ -359,6 +364,7 @@ function draw(
       labelPx,
       y - robotSize / 2 - 6 * scale,
     );
+    ctx.strokeText(label, labelX, labelY);
     ctx.fillText(label, labelX, labelY);
   }
 }
@@ -713,7 +719,7 @@ export function BattleVisualizer({
           console, paint, and debug data were not captured.
         </p>
       ) : null}
-      <div className="row">
+      <div className="row viz-controls">
         <button
           type="button"
           className="button secondary"
@@ -740,7 +746,7 @@ export function BattleVisualizer({
         >
           Step →
         </button>
-        <span className="muted">
+        <span className="muted viz-status">
           Round {replay.round}/{replay.rounds}
           {current ? ` · turn ${current.turn}/${lastTurn}` : ""}
           {roundEnded
@@ -830,7 +836,7 @@ export function BattleVisualizer({
         ))}
       </div>
       {paintRobots.length > 0 ? (
-        <div className="row">
+        <div className="row viz-controls">
           <span className="muted">Paint overlay:</span>
           {paintRobots.map((robot) => (
             <label className="checkbox" key={robot}>
@@ -877,7 +883,7 @@ export function BattleVisualizer({
         <>
           <div
             aria-label="Event markers"
-            style={{ position: "relative", height: "1.5rem" }}
+            className="event-markers"
           >
             {markers.map((marker) => (
               <button
@@ -916,12 +922,12 @@ export function BattleVisualizer({
           <thead>
             <tr>
               <th scope="col">Robot</th>
-              <th scope="col">Energy</th>
-              <th scope="col">Gun heat</th>
-              <th scope="col">Battle score (cumulative)</th>
-              <th scope="col">Velocity</th>
-              <th scope="col">Position</th>
-              <th scope="col">Headings (body/gun/radar)</th>
+              <th className="num" scope="col">Energy</th>
+              <th className="num" scope="col">Gun heat</th>
+              <th className="num" scope="col">Battle score (cumulative)</th>
+              <th className="num" scope="col">Velocity</th>
+              <th className="num" scope="col">Position</th>
+              <th className="num" scope="col">Headings (body/gun/radar)</th>
             </tr>
           </thead>
           <tbody>
@@ -955,17 +961,17 @@ export function BattleVisualizer({
                     ? ""
                     : ` (dead${cause ? `: ${cause}` : ""})`}
                 </td>
-                <td>{Math.max(0, robot.energy).toFixed(1)}</td>
-                <td>
+                <td className="num">{Math.max(0, robot.energy).toFixed(1)}</td>
+                <td className="num">
                   {robot.gunHeat.toFixed(2)}
                   {robot.gunHeat > 0 ? " 🔥" : ""}
                 </td>
-                <td>{robot.score.toFixed(0)}</td>
-                <td>{robot.velocity.toFixed(1)}</td>
-                <td>
+                <td className="num">{robot.score.toFixed(0)}</td>
+                <td className="num">{robot.velocity.toFixed(1)}</td>
+                <td className="num">
                   {robot.x.toFixed(0)}, {robot.y.toFixed(0)}
                 </td>
-                <td>
+                <td className="num">
                   {robot.heading.toFixed(0)}° / {robot.gunHeading.toFixed(0)}
                   ° / {robot.radarHeading.toFixed(0)}°
                 </td>
@@ -976,7 +982,7 @@ export function BattleVisualizer({
         </table>
           </ResponsiveTable>
       ) : (
-        <p className="muted">No frames recorded for this round.</p>
+        <p className="muted empty-state">No frames recorded for this round.</p>
       )}
       {replay.battleResults && replay.battleResults.length > 0 ? (
         <p className="muted">
@@ -1018,21 +1024,24 @@ export function BattleVisualizer({
             </p>
           ) : null}
           <div
-            style={{ maxHeight: "12em", overflowY: "auto" }}
+            className="event-list"
             role="region"
             aria-label="Timeline events"
             tabIndex={0}
           >
             {filteredEvents.slice(0, visibleEvents).map((event, index) => (
-              <div key={`${event.type}-${timelineEventTurn(event)}-${index}`}>
+              <div
+                className="event-row"
+                key={`${event.type}-${timelineEventTurn(event)}-${index}`}
+              >
                 <button
                   type="button"
-                  className="button secondary"
+                  className="button secondary turn-button"
                   onClick={() => seekTurn(timelineEventTurn(event))}
                 >
                   Turn {timelineEventTurn(event)}
-                </button>{" "}
-                {eventLabel(replay, event)}
+                </button>
+                <span>{eventLabel(replay, event)}</span>
               </div>
             ))}
           </div>
@@ -1064,7 +1073,7 @@ export function BattleVisualizer({
               {visibleConsole.omitted} earlier lines omitted.
             </p>
           ) : null}
-          <pre style={{ maxHeight: 240, overflow: "auto", whiteSpace: "pre-wrap" }}>
+          <pre className="console-output">
             {visibleConsole.text}
           </pre>
         </div>

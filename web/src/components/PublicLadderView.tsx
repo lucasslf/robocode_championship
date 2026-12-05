@@ -19,7 +19,12 @@ function DivisionTable({
 }) {
   return (
     <>
-      <h3>{title}</h3>
+      <div className="division-heading">
+        <h3>{title}</h3>
+        <span className="badge">
+          {rows.length} robot{rows.length === 1 ? "" : "s"}
+        </span>
+      </div>
       {rows.length === 0 ? (
         <EmptyState
           title="No robots in this division yet."
@@ -33,13 +38,13 @@ function DivisionTable({
           <table>
             <thead>
               <tr>
-                <th scope="col">Rank</th>
+                <th className="rank-cell" scope="col">Rank</th>
                 <th scope="col">Robot</th>
                 <th scope="col">Owner / author</th>
-                <th scope="col">Rank score</th>
-                <th scope="col">APS</th>
-                <th scope="col">Pairings</th>
-                <th scope="col">Battles</th>
+                <th className="num" scope="col">Rank score</th>
+                <th className="num" scope="col">APS</th>
+                <th className="num" scope="col">Pairings</th>
+                <th className="num" scope="col">Battles</th>
               </tr>
             </thead>
             <tbody>
@@ -52,17 +57,22 @@ function DivisionTable({
                   }
                   key={row.robot_id}
                 >
-                  <td>
+                  <td className="rank-cell">
                     {row.rank_score === null ? (
                       <>
                         —<span className="visually-hidden"> unranked, no battles yet</span>
                       </>
+                    ) : row.rank <= 3 ? (
+                      <span className={`rank-pill rank-${row.rank}`}>
+                        {row.rank}
+                      </span>
                     ) : (
                       row.rank
                     )}
                   </td>
                   <td>
                     <Link
+                      className="robot-link"
                       href={`/public-ladders/${ladder}/robots/${row.robot_id}`}
                     >
                       {row.robot_name ?? row.robot_id.slice(0, 8)}
@@ -78,7 +88,7 @@ function DivisionTable({
                       <>
                         {" "}
                         <span
-                          className="badge"
+                          className="badge provisional-badge"
                           title={`Provisional until faced at least half of division opponents (${row.pairings}/${row.pairings_possible})`}
                         >
                           provisional
@@ -89,15 +99,17 @@ function DivisionTable({
                       </>
                     ) : null}
                   </td>
-                  <td>{attributionLabel(row)}</td>
-                  <td>
+                  <td className="owner-cell">{attributionLabel(row)}</td>
+                  <td className="num score-cell">
                     {row.rank_score === null ? "—" : row.rank_score.toFixed(1)}
                   </td>
-                  <td>{row.aps === null ? "—" : row.aps.toFixed(1)}</td>
-                  <td>
+                  <td className="num">
+                    {row.aps === null ? "—" : row.aps.toFixed(1)}
+                  </td>
+                  <td className="num">
                     {row.pairings}/{row.pairings_possible}
                   </td>
-                  <td>{row.battles}</td>
+                  <td className="num">{row.battles}</td>
                 </tr>
               ))}
             </tbody>
