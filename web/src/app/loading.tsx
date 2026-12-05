@@ -5,6 +5,11 @@ export default function Loading() {
         <strong>Loading…</strong>
       </p>
       <p className="muted">Fetching the latest ladder and robot data.</p>
+      <div aria-hidden="true" className="skeleton">
+        <span />
+        <span />
+        <span />
+      </div>
     </section>
   );
 }
