@@ -71,7 +71,13 @@ def _upload_response(payload, key, replayed, status):
 
 @bp.errorhandler(RobotError)
 def handle_robot_error(error):
-    return jsonify(error=error.message, code=error.code), error.status
+    body = {'error': error.message, 'code': error.code}
+    if error.retry_after:
+        body['retry_after'] = error.retry_after
+    response = jsonify(body)
+    if error.retry_after:
+        response.headers['Retry-After'] = str(error.retry_after)
+    return response, error.status
 
 
 @bp.route('/', methods=['GET'])
@@ -128,7 +134,8 @@ def create_robot():
         # generic 500 below instead of masquerading as bad input.
         logger.exception('invalid robot upload')
         raise RobotError(
-            'invalid robot jar or request data', status=400)
+            'invalid robot jar or request data', status=400,
+            code='robot_jar_rejected')
     except Exception:
         logger.exception('robot upload failed')
         raise RobotError('internal server error', status=500)
@@ -201,7 +208,8 @@ def create_version(robot_id):
         # generic 500 below instead of masquerading as bad input.
         logger.exception('invalid robot upload')
         raise RobotError(
-            'invalid robot jar or request data', status=400)
+            'invalid robot jar or request data', status=400,
+            code='robot_jar_rejected')
     except Exception:
         logger.exception('robot upload failed')
         raise RobotError('internal server error', status=500)
@@ -328,10 +336,12 @@ def _scan_robot_jar(file):
             'rejected robot jar upload by user %s (%s): %s',
             getattr(g.current_user, 'id', None), file.filename, e)
         if _is_admin_session():
-            raise RobotError(str(e), status=400)
+            raise RobotError(str(e), status=400,
+                             code='robot_jar_rejected')
         raise RobotError(
             "We couldn't accept this robot jar. "
-            'Please contact support for help.', status=400)
+            'Please contact support for help.', status=400,
+            code='robot_jar_rejected')
 
 
 def _check_upload_rate_limit():
@@ -347,4 +357,6 @@ def _check_upload_rate_limit():
             'robot-upload', str(g.current_user.id), limit, 3600)
     except RateLimitExceeded as error:
         raise RobotError(
-            'too many uploads, try again later', status=429) from error
+            'too many uploads, try again later', status=429,
+            code='rate_limited',
+            retry_after=error.retry_after_seconds) from error

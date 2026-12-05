@@ -341,3 +341,59 @@ def test_robot_init_rejects_invalid_names(capsys, tmp_path):
         '--dir', str(tmp_path / 'y'))
     assert code == 1
     assert json.loads(err)['error']['code'] == 'invalid_package_name'
+
+
+def test_usage_errors_are_json(capsys):
+    with pytest.raises(SystemExit) as excinfo:
+        cli.main(['bogus'])
+    assert excinfo.value.code == 2
+    captured = capsys.readouterr()
+    assert captured.out == ''
+    assert json.loads(captured.err)['error']['code'] == 'usage_error'
+
+
+def test_silently_ignored_flags_are_usage_errors(
+        services, capsys, tmp_path, monkeypatch):
+    monkeypatch.setenv('ROBOCODE_API_KEY', 'good-key')
+    jar = tmp_path / 'Mine.jar'
+    jar.write_bytes(b'PK\x03\x04 fake jar')
+    # Declaration/name with --robot-id would be ignored server-side.
+    code, _, err = run(
+        capsys, 'robot', 'upload', str(jar),
+        '--robot-id', ROBOT_ID, '--ai-built')
+    assert code == 2
+    assert json.loads(err)['error']['code'] == 'usage_error'
+    # --sample with --vs would be ignored.
+    code, _, err = run(
+        capsys, 'battle', 'run', '--robot', ROBOT_ID,
+        '--vs', OPPONENT_ID, '--sample', '3')
+    assert code == 2
+    assert json.loads(err)['error']['code'] == 'usage_error'
+    # Out-of-range values fail locally, not as a server round-trip.
+    code, _, err = run(
+        capsys, 'battle', 'run', '--robot', ROBOT_ID,
+        '--vs-ladder', 'human', '--sample', '99')
+    assert code == 2
+    assert 'between 1 and 10' in json.loads(err)['error']['message']
+
+
+def test_auth_login_reports_missing_scopes(services, capsys):
+    # Fake /auth/me grants battles:* only, so robots:write is missing.
+    code, out, _ = run(capsys, 'auth', 'login', '--api-key', 'good-key',
+                       '--json')
+    assert code == 0
+    body = json.loads(out)
+    assert body['missing_scopes'] == ['robots:write']
+    assert 'missing_scopes' not in body.get('warning', '')
+
+
+def test_robot_init_next_steps_point_at_built_jar(capsys, tmp_path):
+    target = tmp_path / 'MyBot'
+    code, out, err = run(
+        capsys, 'robot', 'init', 'MyBot', '--dir', str(target),
+        '--json')
+    assert code == 0, err
+    steps = json.loads(out)['next_steps']
+    assert steps[0] == f'cd {target} && sh build.sh'
+    assert f'{target}/MyBot_1.0.jar' in steps[1]
+    assert './cli/robocode.py' in steps[1]

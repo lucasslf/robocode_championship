@@ -372,9 +372,16 @@ def test_openapi_spec(env):
     assert resp.status_code == 200
     spec = resp.get_json()
     assert spec['openapi'].startswith('3.')
-    assert {'/battles', '/battles/{battle_id}', '/budget'} <= \
-        set(spec['paths'])
+    # Canonical paths are the /api/v1 aliases the CLI pins.
+    assert {'/api/v1/battles', '/api/v1/battles/{battle_id}',
+            '/api/v1/budget'} <= set(spec['paths'])
     assert 'ApiKeyAuth' in spec['components']['securitySchemes']
+    post = spec['paths']['/api/v1/battles']['post']
+    rounds = post['requestBody']['content']['application/json'][
+        'schema']['properties']['rounds']
+    assert rounds['maximum'] == agent_battles.max_rounds()
+    assert {'400', '401', '403', '404', '409', '429', '503'} <= \
+        set(post['responses'])
 
 
 def test_api_key_probing_rate_limited(env, monkeypatch):
