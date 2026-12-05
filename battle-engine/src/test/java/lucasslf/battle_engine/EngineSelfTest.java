@@ -390,7 +390,7 @@ public final class EngineSelfTest {
                 RobotSpec.fromInstance("NoOpB", new NoOpRobot()));
         check("config: 10 round_started events", countOccurrences(recording, "\"type\":\"round_started\"") == 10);
         check("recording: participant details recorded",
-                recording.contains("\"participantDetails\":[{\"name\":\"DuelA\"")
+                recording.contains("\"participantDetails\":[{\"identity\":\"DuelA\",\"name\":\"DuelA\"")
                         && recording.contains("\"displayName\":\"DuelA\""));
         check("recording: prevRadarHeading recorded",
                 recording.contains("\"prevRadarHeading\":"));
@@ -1737,6 +1737,13 @@ public final class EngineSelfTest {
         check("schema v2: debug properties captured",
                 recording.contains("\"type\":\"debug_properties\"")
                         && recording.contains("probe-value"));
+        check("paint fidelity: alpha and font size captured",
+                recording.contains("#ff000080")
+                        && recording.contains("\"fontSize\":20"));
+        check("paint guard: setFire in onPaint produces no shot",
+                !recording.contains("\"type\":\"shot\""));
+        check("debug: end-handler values in snapshot, null key safe",
+                recording.contains("end-value"));
     }
 
     /**
@@ -1767,8 +1774,9 @@ public final class EngineSelfTest {
                         CaptureFloodRobot.Mode.CLIP_AND_PAINT)),
                 RobotSpec.fromInstance("NoOp", new NoOpRobot()));
         check("capture caps: crossing line clipped to remainder",
-                clipped.contains("y".repeat(448))
-                        && !clipped.contains("y".repeat(449)));
+                clipped.contains("y".repeat(426)
+                        + "...[console truncated]")
+                        && !clipped.contains("y".repeat(427)));
         check("capture caps: no console past budget",
                 countOccurrences(clipped, "\"type\":\"console\"")
                         == 64);

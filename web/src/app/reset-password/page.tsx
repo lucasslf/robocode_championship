@@ -1,6 +1,9 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 
-import { resetPasswordAction } from "../actions";
+import { ResetPasswordForm } from "@/components/AuthForms";
+
+export const metadata: Metadata = { title: "Reset password" };
 
 export default async function ResetPasswordPage({
   searchParams,
@@ -16,25 +19,7 @@ export default async function ResetPasswordPage({
         Enter the one-time reset token an admin gave you. It expires
         one hour after it was created.
       </p>
-      {error ? <p className="alert error">{error}</p> : null}
-      <form action={resetPasswordAction} className="stack">
-        <label>
-          Reset token
-          <input autoComplete="off" name="token" required type="text" />
-        </label>
-        <label>
-          New password (at least 10 characters)
-          <input
-            autoComplete="new-password"
-            name="new_password"
-            required
-            type="password"
-          />
-        </label>
-        <button className="button" type="submit">
-          Reset password
-        </button>
-      </form>
+      <ResetPasswordForm initialError={error} />
       <p>
         Remembered it? <Link href="/login">Log in</Link>
       </p>

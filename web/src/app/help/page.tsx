@@ -86,9 +86,9 @@ export default function HelpPage() {
         <h2>Robot tips</h2>
         <ul>
           <li>
-            A robot needs a jar with its class and properties file. The name
-            and version are inferred from the jar unless you override the
-            name.
+            A robot needs a self-contained jar (max 1 MB) with its class
+            and properties file. The name and version are inferred from
+            the jar unless you override the name.
           </li>
           <li>
             Only the active version fights in the public ladders. Private
@@ -100,9 +100,10 @@ export default function HelpPage() {
             include it in their private ladders.
           </li>
           <li>
-            If a jar is rejected, common users see a friendly support
-            message while the detailed reason is logged for admins. Contact
-            support with the robot name and approximate upload time.
+            If a jar is rejected, common users see a friendly message
+            while the detailed reason is logged for admins. Ask the admin
+            who issued your invite to check the log, with the robot name
+            and approximate upload time.
           </li>
         </ul>
       </section>

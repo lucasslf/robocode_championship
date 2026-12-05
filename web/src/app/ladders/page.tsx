@@ -8,7 +8,7 @@ import { requireUser } from "@/lib/session";
 export const metadata: Metadata = { title: "My private ladders" };
 
 export default async function LaddersPage() {
-  const { token } = await requireUser();
+  const { token } = await requireUser("/ladders");
   let ladders: Championship[] = [];
   let error: string | null = null;
   try {

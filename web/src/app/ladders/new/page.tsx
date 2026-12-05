@@ -12,7 +12,7 @@ export default async function NewLadderPage({
 }: {
   searchParams: Promise<{ error?: string }>;
 }) {
-  const { user } = await requireUser();
+  const { user } = await requireUser("/ladders/new");
   const { error } = await searchParams;
 
   const robots = await listRobots();
