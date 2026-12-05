@@ -12,7 +12,8 @@ this system. Existing Java robot jars keep working unchanged.
 
 ## Current status
 
-A Next.js web shell (`web/`) covers invite-only registration/login,
+A Next.js web shell (`web/`) covers registration/login
+(invite-gated while testing, see below),
 robot management (upload, versions, settings), finite private
 ladders (pick robot versions, battles per pairing, participant-only
 results), and public human/AI/mega ladders with access/main
@@ -148,8 +149,12 @@ credentials the database expects.
 
 ### Accounts and auth
 
-Accounts live in robot-service. Registration is invite-only (invites
-expire after 7 days by default); roles are `admin` and `player`.
+Accounts live in robot-service. Registration is invite-gated while
+testing (`REGISTRATION_INVITE_REQUIRED`, default `true`; invites
+expire after 7 days by default) and opens to the public at launch by
+flipping that flag to `false` — see
+`docs/public-launch-checklist.md` section 3. Roles are `admin` and
+`player`.
 Login returns an Ed25519 JWT (`Authorization: Bearer <token>`, 24h by
 default) signed only by robot-service; other services verify with the
 public key and cannot mint tokens. Changing/resetting a password
@@ -163,7 +168,9 @@ admin endpoints, legacy-import waivers, owner assignment, `ai_built`
 correction, and acting on another user's robot all require a
 session (JWT) login, so a leaked key keeps only ordinary owner
 powers over its owner's own robots.
-Endpoints: `POST /auth/register`, `POST /auth/login`, `GET /auth/me`,
+Endpoints: `POST /auth/register`, `GET /auth/registration-config`
+(public; reports whether an invite code is currently required, so
+the web UI can adapt), `POST /auth/login`, `GET /auth/me`,
 `POST /auth/password`, `POST /auth/password-reset` (admin-issued
 one-time token via `POST /admin/users/<id>/password-reset`),
 `POST /auth/invites` (admin), and `POST|GET|DELETE /auth/api-keys`.
@@ -183,6 +190,11 @@ Configuration via environment (compose passes these through from
   invite codes for everyone else. Remove `ADMIN_PASSWORD` from the
   environment after seeding.
 - `AUTH_TOKEN_TTL_HOURS` — optional token lifetime (default 24).
+- `REGISTRATION_INVITE_REQUIRED` — robot-service only, default
+  `true` (invite-only while testing). Set `false` at public launch
+  to open registration; invalid values fail closed (invite stays
+  required). The web UI follows via `GET /auth/registration-config`,
+  so this is the only knob to flip.
 - `EVENT_SIGNING_KEYS` — per-service Kafka event signing keys
   (issue #83): comma-separated `key-id=secret` pairs, one per
   service (`championship-service`, `battle-service`,

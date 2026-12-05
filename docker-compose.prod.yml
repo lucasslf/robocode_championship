@@ -92,6 +92,11 @@ services:
             # Web forwards the browser IP; this service is internal
             # only, so the header cannot be spoofed by clients.
             - TRUST_PROXY_HEADERS=true
+            # Invite-only while testing (default); flip to false in
+            # the host .env at public launch to open registration
+            # (docs/public-launch-checklist.md section 3). Web UI
+            # follows via GET /auth/registration-config.
+            - REGISTRATION_INVITE_REQUIRED=${REGISTRATION_INVITE_REQUIRED:-true}
             - LOGIN_RATE_LIMIT_PER_MINUTE=${LOGIN_RATE_LIMIT_PER_MINUTE:-20}
             - REGISTER_RATE_LIMIT_PER_HOUR=${REGISTER_RATE_LIMIT_PER_HOUR:-20}
             - API_KEY_RATE_LIMIT_PER_MINUTE=${API_KEY_RATE_LIMIT_PER_MINUTE:-600}

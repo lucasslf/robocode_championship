@@ -5,6 +5,7 @@ import {
   ladderValues,
   loginValues,
   registerValues,
+  resetPasswordValues,
   robotValues,
   settingsValues,
   versionValues,
@@ -86,4 +87,14 @@ test("ladder preserves name, battles, and every selected entry", () => {
     battlesPerPairing: "3",
     entries: ["robot-a:version-1", "robot-b:version-2"],
   });
+});
+
+test("reset preserves the token, never the password", () => {
+  const values = resetPasswordValues(
+    form([
+      ["token", " tok-123 "],
+      ["new_password", "secret-password"],
+    ]),
+  );
+  assert.deepEqual(values, { token: "tok-123" });
 });
