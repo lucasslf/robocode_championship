@@ -5,22 +5,30 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import lucasslf.battle_engine.BattleConfig;
 import lucasslf.battle_service.infra.RecordingStore;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermission;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.EnumSet;
+import java.util.Enumeration;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
+import java.util.jar.JarEntry;
+import java.util.jar.JarFile;
 import java.util.stream.Stream;
 
 /**
@@ -60,6 +68,14 @@ import java.util.stream.Stream;
  * sandbox JVM, so a tampering robot could fabricate a result
  * (design doc hard gate). What this slice removes is robot code's
  * access to battle-service credentials, heap, and lifetime.
+ *
+ * <p>The per-battle seed is secret: it never appears in argv
+ * (robot-readable via {@code /proc/self/cmdline}) or the scrubbed
+ * environment. The command carries only {@code --seed-stdin}; the
+ * seed line is written to the child's stdin pipe and the pipe
+ * closed before the battle runs (DemoBattle reads it, then closes
+ * stdin and replaces {@code System.in} before loading robots),
+ * and the supervisor's byte copy is zeroed after delivery.
  */
 final class SandboxBattleRunner {
 
@@ -298,8 +314,9 @@ final class SandboxBattleRunner {
 
     /**
      * The sandbox environment: built from scratch, never inherited.
-     * No credentials, no platform URLs, no JAVA_TOOL_OPTIONS (the
-     * supervisor's heap settings must not leak into the sandbox).
+     * No credentials, no platform URLs, no battle seed, no
+     * JAVA_TOOL_OPTIONS (the supervisor's heap settings must not
+     * leak into the sandbox).
      */
     static Map<String, String> scrubbedEnvironment(Path tempDir) {
         Map<String, String> env = new LinkedHashMap<>();
@@ -322,7 +339,8 @@ final class SandboxBattleRunner {
                 battleId.toString(),
                 robotJar1.toAbsolutePath().toString(),
                 robotJar2.toAbsolutePath().toString(),
-                "--seed", Long.toString(config.seed()),
+                // Seed via stdin pipe only — never argv (see class doc).
+                "--seed-stdin",
                 "--rounds", Integer.toString(config.rounds()),
                 "--width", Integer.toString(config.battlefieldWidth()),
                 "--height", Integer.toString(config.battlefieldHeight())));
@@ -686,12 +704,81 @@ final class SandboxBattleRunner {
     }
 
     /**
+     * Expected participants for recording validation, derived
+     * supervisor-side from the hash-verified jars'
+     * {@code robot.classname} before any robot code runs, mirroring
+     * the engine RobotLoader's properties lookup (exactly one
+     * {@code .properties} entry declaring a classname, parsed with
+     * {@link Properties} semantics). Binding the recording to these
+     * names stops a fabricated recording from swapping the two
+     * robots' scores.
+     */
+    static List<String> expectedParticipants(Path robotJar1,
+                                             Path robotJar2)
+            throws IOException {
+        String name1 = robotClassName(robotJar1);
+        String name2 = robotClassName(robotJar2);
+        if (name1.equals(name2)) {
+            throw new IOException("both robot jars declare classname "
+                    + name1 + "; same-classname battles cannot be "
+                    + "validated");
+        }
+        return List.of(name1, name2);
+    }
+
+    private static String robotClassName(Path jarPath) throws IOException {
+        String found = null;
+        try (JarFile jar = new JarFile(jarPath.toFile())) {
+            Enumeration<JarEntry> entries = jar.entries();
+            while (entries.hasMoreElements()) {
+                JarEntry entry = entries.nextElement();
+                if (!entry.getName().endsWith(".properties")) {
+                    continue;
+                }
+                byte[] bytes;
+                try (InputStream in = jar.getInputStream(entry)) {
+                    bytes = in.readNBytes(1024 * 1024 + 1);
+                }
+                if (bytes.length > 1024 * 1024) {
+                    throw new IOException("robot properties entry "
+                            + entry.getName() + " in " + jarPath
+                            + " exceeds 1 MiB");
+                }
+                Properties props = new Properties();
+                try {
+                    props.load(new ByteArrayInputStream(bytes));
+                } catch (IllegalArgumentException e) {
+                    throw new IOException("invalid .properties file "
+                            + entry.getName() + " in " + jarPath, e);
+                }
+                String className = props.getProperty("robot.classname");
+                if (className != null && !className.isBlank()) {
+                    if (found != null) {
+                        throw new IOException("multiple .properties "
+                                + "files declare robot.classname in "
+                                + jarPath);
+                    }
+                    found = className.trim();
+                }
+            }
+        }
+        if (found == null) {
+            throw new IOException("no robot.classname found in " + jarPath);
+        }
+        return found;
+    }
+
+    /**
      * Runs one battle in a sandbox JVM. Returns the two results, or
      * throws IOException on timeout/crash/bad output (the caller
      * fails the battle and sends no BattleFinished, as before).
      */
     List<BattleResult> run(UUID battleId, Path robotJar1, Path robotJar2,
                            BattleConfig config) throws IOException {
+        // Bound before the sandbox starts: the recording must name
+        // exactly these robots, in this order.
+        List<String> expectedParticipants =
+                expectedParticipants(robotJar1, robotJar2);
         Duration deadline = effectiveDeadline(
                 baseDeadline, deadlinePerRound, config.rounds());
         IsolationPlan plan = isolationPlan(sandboxUid, netnsMode, deadline);
@@ -717,9 +804,14 @@ final class SandboxBattleRunner {
                             tempDir, battleId, robotJar1, robotJar2, config,
                             recordingFile),
                     plan, deadline);
+            // Secret seed line for the child's stdin pipe (never
+            // argv/env); execute() writes it, closes the pipe, and
+            // zeroes this array.
+            byte[] seedLine = (config.seed() + "\n")
+                    .getBytes(StandardCharsets.UTF_8);
             ProcessOutcome outcome = execute(command, tempDir,
                     scrubbedEnvironment(tempDir), deadline,
-                    stdoutFile, stderrFile, recordingFile);
+                    stdoutFile, stderrFile, recordingFile, seedLine);
             if (outcome.timedOut()) {
                 throw new IOException("sandbox timed out after "
                         + deadline.toSeconds() + "s (" + config.rounds()
@@ -741,7 +833,8 @@ final class SandboxBattleRunner {
             List<BattleResult> results;
             try {
                 results = RecordingValidator.validate(
-                        recordingFile, battleId, config, stdoutResults);
+                        recordingFile, battleId, config,
+                        expectedParticipants, stdoutResults);
             } catch (IOException e) {
                 System.err.println("BATTLE " + battleId
                         + " INVALID RECORDING: " + e.getMessage());
@@ -860,22 +953,33 @@ final class SandboxBattleRunner {
      * to files, a wall-clock deadline, and output size caps checked
      * while it runs (a robot printing forever must not fill the
      * disk before the deadline). Timeout or cap breach destroys
-     * the process forcibly.
+     * the process forcibly. {@code seedLine} (the secret seed line,
+     * or null) is written to the child's stdin pipe, the pipe is
+     * closed, and the array is zeroed — in all paths, including a
+     * failed start.
      */
     static ProcessOutcome execute(List<String> command, Path workDir,
                                   Map<String, String> environment,
                                   Duration deadline,
                                   Path stdoutFile, Path stderrFile,
-                                  Path recordingFile)
+                                  Path recordingFile, byte[] seedLine)
             throws IOException, InterruptedException {
-        ProcessBuilder builder = new ProcessBuilder(command);
-        builder.directory(workDir.toFile());
-        builder.environment().clear();
-        builder.environment().putAll(environment);
-        builder.redirectOutput(stdoutFile.toFile());
-        builder.redirectError(stderrFile.toFile());
-        Process process = builder.start();
-        process.getOutputStream().close();
+        Process process;
+        try {
+            ProcessBuilder builder = new ProcessBuilder(command);
+            builder.directory(workDir.toFile());
+            builder.environment().clear();
+            builder.environment().putAll(environment);
+            builder.redirectOutput(stdoutFile.toFile());
+            builder.redirectError(stderrFile.toFile());
+            process = builder.start();
+        } catch (IOException | RuntimeException e) {
+            if (seedLine != null) {
+                Arrays.fill(seedLine, (byte) 0);
+            }
+            throw e;
+        }
+        writeSeedLine(process, seedLine);
         long deadlineNanos = System.nanoTime() + deadline.toNanos();
         boolean timedOut = false;
         boolean outputTooLarge = false;
@@ -898,6 +1002,27 @@ final class SandboxBattleRunner {
             }
         }
         return new ProcessOutcome(process.exitValue(), timedOut, outputTooLarge);
+    }
+
+    /**
+     * Writes the secret seed line to the child's stdin pipe, closes
+     * the pipe, and zeroes the array. A write failure (child already
+     * exited) is not thrown here: the exit-code path in run()
+     * reports the failed battle with the child's stderr.
+     */
+    private static void writeSeedLine(Process process, byte[] seedLine) {
+        try (OutputStream stdin = process.getOutputStream()) {
+            if (seedLine != null) {
+                stdin.write(seedLine);
+                stdin.flush();
+            }
+        } catch (IOException ignored) {
+            // Broken pipe: handled via the child's exit code.
+        } finally {
+            if (seedLine != null) {
+                Arrays.fill(seedLine, (byte) 0);
+            }
+        }
     }
 
     private static void kill(Process process) throws InterruptedException {

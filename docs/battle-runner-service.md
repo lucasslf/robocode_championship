@@ -466,3 +466,28 @@ enforced at enqueue time, not in the runner.
   newest-500 policy).
 - Whether private ladders/tournaments get the same validation/audit
   rigor as public ladders (cost vs trust).
+
+## Critical fixes from 2026-12-04 adversarial review
+
+- **Seed secrecy**: fresh SecureRandom seed per battle, passed to the
+  sandbox over stdin (never argv/env), absent from recordings.
+  Per-round placement/bullet streams derive via HMAC-SHA256 from the
+  master seed, so observed starts predict nothing.
+- **Scanner**: denylist expanded to file/network/thread/reflection-
+  equivalent families, descriptor references scanned, manifest
+  `Class-Path` rejected at upload and load, `.properties` parsing
+  aligned with `java.util.Properties` (all files incl. `.data/`,
+  exactly one robot declaration). Legacy-import waiver covers
+  data-file classes + `System.gc/getProperty` only.
+- **Validator binding**: participants/results bound to expected
+  robots in order (derived from hash-verified jars), full config
+  bound, physics/energy/gun-heat continuity and shot accounting
+  enforced; fabricated recordings from the review probes reject.
+- **Sandbox network**: iptables owner-match OUTPUT DROP for the
+  sandbox UID, installed by the runner entrypoint with NET_ADMIN
+  only (netns would need CAP_SYS_ADMIN). `BATTLE_SANDBOX_FIREWALL=
+  required` in compose/prod: runner refuses to start without it,
+  so sandbox code cannot reach internal services or IMDS while the
+  root supervisor keeps Kafka/Mongo/S3 access. Smoke asserts the
+  rule. Residual: same-UID cross-battle access and shared-JVM
+  Phase-1 limits remain (see review).

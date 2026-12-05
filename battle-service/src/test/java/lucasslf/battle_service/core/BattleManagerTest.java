@@ -70,6 +70,41 @@ class BattleManagerTest {
     }
 
     /**
+     * Every battle gets a fresh secret seed: configForBattle (used
+     * by both the sandbox and in-process paths) applies the
+     * battle's rounds and then replaces the base config's seed with
+     * a new SecureRandom value, so no two battles share a seed and
+     * the base seed is never used.
+     */
+    @Test
+    void configForBattleDrawsFreshSeedPerBattle() {
+        BattleManager manager = manager();
+        manager.battleConfig = BattleConfig.builder().seed(99).rounds(50).build();
+        Battle tenRounds = new Battle(UUID.randomUUID(), UUID.randomUUID(),
+                UUID.randomUUID(), UUID.randomUUID(),
+                null, null, null, null, 10);
+        Battle defaultRounds = new Battle(UUID.randomUUID(), UUID.randomUUID(),
+                UUID.randomUUID(), UUID.randomUUID());
+
+        BattleConfig first = manager.configForBattle(tenRounds);
+        BattleConfig second = manager.configForBattle(tenRounds);
+        BattleConfig third = manager.configForBattle(defaultRounds);
+
+        assertEquals(10, first.rounds());
+        assertEquals(10, second.rounds());
+        assertEquals(50, third.rounds());
+        assertNotEquals(99, first.seed());
+        assertNotEquals(99, second.seed());
+        assertNotEquals(99, third.seed());
+        assertNotEquals(first.seed(), second.seed());
+        assertNotEquals(first.seed(), third.seed());
+        assertNotEquals(second.seed(), third.seed());
+        // The base config is untouched.
+        assertEquals(99, manager.battleConfig.seed());
+        assertEquals(50, manager.battleConfig.rounds());
+    }
+
+    /**
      * The race that bit CI run #58 on PR #31: a BattleCreated event
      * arrives before the RobotCreated events for its robots have
      * been consumed, so the first lookup misses. The retry finds
@@ -104,7 +139,8 @@ class BattleManagerTest {
             BattleManager manager = manager();
             manager.robotLookupMaxAttempts = 3;
             manager.robotLookupRetryDelayMillis = 10;
-            // Short fixed-seed battle: 2 rounds, deterministic.
+            // Short battle: 2 rounds (seed refreshed per battle
+            // by configForBattle; the pinned seed is never used).
             manager.battleConfig = BattleConfig.builder().seed(99).rounds(2).build();
             manager.runBattle(new Battle(UUID.randomUUID(), UUID.randomUUID(),
                     robot1Id, robot2Id));
@@ -178,7 +214,8 @@ class BattleManagerTest {
 
             BattleManager manager = manager();
             manager.recordingStore = fakeStore;
-            // Short fixed-seed battle: 2 rounds, deterministic.
+            // Short battle: 2 rounds (seed refreshed per battle
+            // by configForBattle; the pinned seed is never used).
             manager.battleConfig = BattleConfig.builder().seed(99).rounds(2).build();
             UUID battleId = UUID.randomUUID();
             manager.runBattle(new Battle(battleId, UUID.randomUUID(), robot1Id, robot2Id));
@@ -192,6 +229,10 @@ class BattleManagerTest {
             // The recording replays to the same battle: same id,
             // same participants, completed, both results present.
             assertFalse(storedEvents.isEmpty());
+            // The secret per-battle seed never reaches the recording.
+            assertTrue(storedEvents.stream()
+                    .noneMatch(event -> event.contains("\"seed\"")),
+                    storedEvents.toString());
             Path recordingFile = Files.createTempFile("battle-recording-", ".jsonl");
             Files.write(recordingFile, storedEvents, StandardCharsets.UTF_8);
             RecordingReader.Replay replay = RecordingReader.replay(recordingFile);

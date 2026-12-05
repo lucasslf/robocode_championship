@@ -1,7 +1,9 @@
 package lucasslf.battle_engine;
 
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.io.StringWriter;
+import java.nio.charset.StandardCharsets;
 import java.util.jar.JarEntry;
 import java.util.jar.JarOutputStream;
 import java.nio.file.Files;
@@ -70,6 +72,7 @@ public final class EngineSelfTest {
     public static void main(String[] args) throws Exception {
         testNoOpBattleDrawsAllRounds();
         testDeterminism();
+        testSeedSecrecyAndFreshness();
         testNonDefaultConfig();
         testShooting();
         testMoverMoves();
@@ -117,6 +120,7 @@ public final class EngineSelfTest {
         testStatusTimeEqualsEventTime();
         testGetAllEventsContents();
         testVersionedRobotNames();
+        testRobotLoaderPropertiesAndManifest();
         testConditionNames();
         testLifecycleEventsAndFireSemantics();
         testWaitForTicksAndScanFlag();
@@ -201,6 +205,162 @@ public final class EngineSelfTest {
         String second = runToString(battleId, config, "MoverA", "MoverB");
         check("determinism: identical recordings for same config+seed", first.equals(second));
         check("determinism: recording is non-trivial", first.length() > 10_000);
+        check("determinism: recording carries no seed field",
+                !first.contains("\"seed\""));
+    }
+
+    /**
+     * Seed secrecy/freshness: default seeds are fresh per builder,
+     * withRounds carries the seed (so per-battle callers must follow
+     * with withSeed), per-round HMAC streams are deterministic but
+     * independent across round/purpose/master seed, and neither the
+     * recording JSON nor a full recording contains the seed. The
+     * DemoBattle CLI accepts the seed only via --seed-stdin:
+     * malformed/missing/overlong lines and the removed --seed argv
+     * option exit 1 without echoing the value, and a valid stdin
+     * seed runs deterministically without reaching the recording.
+     */
+    private static void testSeedSecrecyAndFreshness() throws Exception {
+        check("seed: fresh default seed per builder",
+                BattleConfig.builder().build().seed()
+                        != BattleConfig.builder().build().seed());
+        check("seed: fresh default seed per defaults()",
+                BattleConfig.defaults().seed() != BattleConfig.defaults().seed());
+
+        long pinnedSeed = 424242424242L;
+        BattleConfig pinned = BattleConfig.builder()
+                .seed(pinnedSeed).rounds(3).build();
+        check("seed: withRounds carries the seed",
+                pinned.withRounds(7).seed() == pinnedSeed
+                        && pinned.withRounds(7).rounds() == 7);
+        check("seed: withSeed after withRounds replaces only the seed",
+                pinned.withRounds(7).withSeed(99).seed() == 99
+                        && pinned.withRounds(7).withSeed(99).rounds() == 7
+                        && pinned.seed() == pinnedSeed && pinned.rounds() == 3);
+        check("seed: recording config JSON has no seed field or value",
+                !pinned.toJson().contains("\"seed\"")
+                        && !pinned.toJson().contains(Long.toString(pinnedSeed)));
+
+        check("seed: roundRandom deterministic for same round+purpose",
+                pinned.roundRandom(1, "placement").nextLong()
+                        == pinned.roundRandom(1, "placement").nextLong());
+        check("seed: roundRandom differs across rounds",
+                pinned.roundRandom(1, "placement").nextLong()
+                        != pinned.roundRandom(2, "placement").nextLong());
+        check("seed: roundRandom differs across purposes",
+                pinned.roundRandom(1, "placement").nextLong()
+                        != pinned.roundRandom(1, "bullets").nextLong());
+        check("seed: roundRandom differs across master seeds",
+                pinned.roundRandom(1, "placement").nextLong()
+                        != pinned.withSeed(99).roundRandom(1, "placement").nextLong());
+
+        String recording = runSpecsToString(
+                UUID.fromString("22222222-2222-2222-2222-222222222223"),
+                BattleConfig.builder().seed(pinnedSeed).rounds(1)
+                        .maxTurnsPerRound(10).build(),
+                RobotSpec.fromInstance("MoverA", new MoverRobot()),
+                RobotSpec.fromInstance("NoOpB", new NoOpRobot()));
+        check("seed: full recording has no seed field or value",
+                !recording.contains("\"seed\"")
+                        && !recording.contains(Long.toString(pinnedSeed)));
+
+        // DemoBattle: no --seed argv, bounded --seed-stdin only.
+        DemoResult malformed = runDemoBattle("987654321-not-a-seed\n",
+                "--seed-stdin");
+        check("seed: DemoBattle malformed stdin seed exits 1 without echoing it",
+                malformed.exitCode() == 1
+                        && !malformed.output().contains("987654321"));
+        DemoResult missing = runDemoBattle("", "--seed-stdin");
+        check("seed: DemoBattle missing stdin seed exits 1",
+                missing.exitCode() == 1);
+        DemoResult overlong = runDemoBattle("9".repeat(100) + "\n",
+                "--seed-stdin");
+        check("seed: DemoBattle overlong stdin seed exits 1 without echoing it",
+                overlong.exitCode() == 1
+                        && !overlong.output().contains("9".repeat(50)));
+        DemoResult argvSeed = runDemoBattle("", "--seed", "987654321234");
+        check("seed: DemoBattle --seed argv rejected without echoing the value",
+                argvSeed.exitCode() == 1
+                        && !argvSeed.output().contains("987654321234"));
+
+        // Valid stdin delivery: same seed twice = identical
+        // recording, and the seed value never reaches it.
+        Path jar = buildNoOpJar();
+        Path recordingA = Files.createTempFile("seed-demo-a-", ".jsonl");
+        Path recordingB = Files.createTempFile("seed-demo-b-", ".jsonl");
+        try {
+            DemoResult first = runDemoBattle(pinnedSeed + "\n",
+                    jar.toString(), "--seed-stdin", "--rounds", "1",
+                    "--max-turns", "5", "--recording", recordingA.toString());
+            DemoResult second = runDemoBattle(pinnedSeed + "\n",
+                    jar.toString(), "--seed-stdin", "--rounds", "1",
+                    "--max-turns", "5", "--recording", recordingB.toString());
+            String recorded = Files.readString(recordingA, StandardCharsets.UTF_8);
+            check("seed: DemoBattle --seed-stdin runs the battle",
+                    first.exitCode() == 0 && second.exitCode() == 0
+                            && first.output().contains("BattleResult"));
+            check("seed: DemoBattle stdin seed is deterministic",
+                    recorded.equals(Files.readString(
+                            recordingB, StandardCharsets.UTF_8)));
+            check("seed: DemoBattle recording has no seed field or value",
+                    !recorded.contains("\"seed\"")
+                            && !recorded.contains(Long.toString(pinnedSeed)));
+        } finally {
+            Files.deleteIfExists(jar);
+            Files.deleteIfExists(recordingA);
+            Files.deleteIfExists(recordingB);
+        }
+    }
+
+    private record DemoResult(int exitCode, String output) {
+    }
+
+    /**
+     * Runs DemoBattle in a subprocess with the given stdin. The
+     * first extra arg, when it is a jar path, is the robot jar;
+     * otherwise a nonexistent jar is named (seed/argument errors
+     * exit before any jar is loaded).
+     */
+    private static DemoResult runDemoBattle(String stdin, String... extraArgs)
+            throws Exception {
+        List<String> command = new ArrayList<>(List.of(
+                Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+                "-cp", System.getProperty("java.class.path"),
+                "lucasslf.battle_engine.DemoBattle",
+                "22222222-2222-2222-2222-222222222224"));
+        if (extraArgs.length == 0 || extraArgs[0].startsWith("--")) {
+            command.add("no-such-robot.jar");
+        }
+        command.addAll(List.of(extraArgs));
+        Process process = new ProcessBuilder(command)
+                .redirectErrorStream(true).start();
+        try (OutputStream childStdin = process.getOutputStream()) {
+            childStdin.write(stdin.getBytes(StandardCharsets.UTF_8));
+        }
+        String output = new String(process.getInputStream().readAllBytes(),
+                StandardCharsets.UTF_8);
+        return new DemoResult(process.waitFor(), output);
+    }
+
+    /** A tiny jar around NoOpRobot, as in testVersionedRobotNames. */
+    private static Path buildNoOpJar() throws Exception {
+        Path jar = Files.createTempFile("seed-noop-robot-", ".jar");
+        String classPath = "lucasslf/battle_engine/test/NoOpRobot.class";
+        try (JarOutputStream out = new JarOutputStream(Files.newOutputStream(jar))) {
+            out.putNextEntry(new JarEntry(
+                    "lucasslf/battle_engine/test/NoOpRobot.properties"));
+            out.write(("robot.version=1.0\n"
+                    + "robot.classname=lucasslf.battle_engine.test.NoOpRobot\n")
+                    .getBytes(StandardCharsets.UTF_8));
+            out.closeEntry();
+            out.putNextEntry(new JarEntry(classPath));
+            try (InputStream in = EngineSelfTest.class.getClassLoader()
+                    .getResourceAsStream(classPath)) {
+                in.transferTo(out);
+            }
+            out.closeEntry();
+        }
+        return jar;
     }
 
     /**
@@ -565,7 +725,10 @@ public final class EngineSelfTest {
      */
     private static void testDecelerationProfile() throws Exception {
         UUID battleId = UUID.fromString("66666666-6666-6666-6666-666666666666");
-        BattleConfig config = BattleConfig.builder().seed(11).rounds(1).maxTurnsPerRound(120).build();
+        // Seed 12, re-probed 2026-12-04 after per-round HMAC
+        // sub-seeds changed spawns: seed 11 now wall-hits during
+        // the 100 px move; 12 is clean (no wall/robot hit).
+        BattleConfig config = BattleConfig.builder().seed(12).rounds(1).maxTurnsPerRound(120).build();
         String recording = runSpecsToString(battleId, config,
                 RobotSpec.fromInstance("AccelA", new AccelRobot()),
                 RobotSpec.fromInstance("NoOpB", new NoOpRobot()));
@@ -621,7 +784,10 @@ public final class EngineSelfTest {
      */
     private static void testTurnRateVsVelocity() throws Exception {
         UUID battleId = UUID.fromString("77777777-7777-7777-7777-777777777777");
-        BattleConfig config = BattleConfig.builder().seed(11).rounds(1).maxTurnsPerRound(40).build();
+        // Seed 12, re-probed 2026-12-04 after per-round HMAC
+        // sub-seeds changed spawns: seed 11 now wall-hits during
+        // the move; 12 is clean (no wall/robot hit).
+        BattleConfig config = BattleConfig.builder().seed(12).rounds(1).maxTurnsPerRound(40).build();
         String recording = runSpecsToString(battleId, config,
                 RobotSpec.fromInstance("Turner", new TurnMoveRobot()),
                 RobotSpec.fromInstance("NoOpB", new NoOpRobot()));
@@ -1231,13 +1397,13 @@ public final class EngineSelfTest {
      */
     private static void testBulletBulletMovingCase() throws Exception {
         UUID battleId = UUID.fromString("e0e0e0e0-e0e0-e0e0-e0e0-e0e0e0e0e0e0");
-        // Seed 14: seeds 1-13 produce no bullet-bullet crossing in 3
-        // rounds under the setFire lead fix (the firing pattern
-        // shifted when pending fires moved to after movement);
-        // seed 14 does, which is what this check needs — the rule
-        // itself is pinned by testBulletBulletCollision. (Seed 5 was
-        // the pick before that fix, for the same reason.)
-        BattleConfig config = BattleConfig.builder().seed(14).rounds(3).maxTurnsPerRound(1000).build();
+        // Seed 12, re-probed 2026-12-04 after per-round HMAC
+        // sub-seeds changed spawns: of seeds 1-30 only 12 produces
+        // bullet-bullet crossings in 3 rounds (bbb=5 of 294 shots);
+        // the rest produce none. The rule itself is pinned by
+        // testBulletBulletCollision. (Seed 14 was the pick before
+        // the sub-seed change, seed 5 before the setFire lead fix.)
+        BattleConfig config = BattleConfig.builder().seed(12).rounds(3).maxTurnsPerRound(1000).build();
         String recording = runSpecsToString(battleId, config,
                 RobotSpec.fromInstance("ScanA", new ScanFireRobot()),
                 RobotSpec.fromInstance("ScanB", new ScanFireRobot()));
@@ -1765,6 +1931,105 @@ public final class EngineSelfTest {
         check("names: instance robot own name unversioned (saw " + recorder.ownName + ")",
                 "Recorder".equals(recorder.ownName));
         Files.deleteIfExists(jar);
+    }
+
+    /**
+     * Anti-cheat (adversarial review finding 4): the loader considers
+     * every .properties entry (including under .data/), rejects
+     * multiple robot.classname declarations instead of taking the
+     * first in jar order, and rejects manifest Class-Path, which
+     * URLClassLoader would honour by loading unscanned code. The
+     * upload scanner applies the same rules.
+     */
+    private static void testRobotLoaderPropertiesAndManifest() throws Exception {
+        String declaration =
+                "robot.classname=lucasslf.battle_engine.test.NoOpRobot\n";
+        // Second declaration under .data/ still counts.
+        Path jar = robotJar(
+                "lucasslf/battle_engine/test/NoOpRobot.properties", declaration,
+                "lucasslf/battle_engine/test/NoOpRobot.data/x.properties",
+                "robot.classname=lucasslf.battle_engine.test.NoOpRobot\n");
+        check("loader: multiple robot.classname declarations rejected",
+                loadThrows(jar));
+        Files.deleteIfExists(jar);
+
+        // The one declaration may live under .data/.
+        jar = robotJar(
+                "lucasslf/battle_engine/test/NoOpRobot.data/x.properties",
+                declaration);
+        check("loader: sole .data/ declaration loads",
+                "lucasslf.battle_engine.test.NoOpRobot"
+                        .equals(RobotLoader.load(jar).name()));
+        Files.deleteIfExists(jar);
+
+        // Non-declaring .properties files are ignored.
+        jar = robotJar(
+                "extra.properties", "foo=bar\n",
+                "lucasslf/battle_engine/test/NoOpRobot.properties", declaration);
+        check("loader: extra non-declaring .properties ignored",
+                "lucasslf.battle_engine.test.NoOpRobot"
+                        .equals(RobotLoader.load(jar).name()));
+        Files.deleteIfExists(jar);
+
+        // Manifest Class-Path: main section, per-entry section,
+        // continuation-line value, and case-variant manifest name.
+        String[][] manifests = {
+            {"META-INF/MANIFEST.MF",
+                "Manifest-Version: 1.0\nClass-Path: https://evil.example/x.jar\n"},
+            {"META-INF/MANIFEST.MF",
+                "Manifest-Version: 1.0\n\nName: x\nClass-Path: other.jar\n"},
+            {"META-INF/MANIFEST.MF",
+                "Manifest-Version: 1.0\nClass-Path: https://evil.example/\n x.jar\n"},
+            {"meta-inf/manifest.mf",
+                "Manifest-Version: 1.0\nclass-path: other.jar\n"},
+        };
+        for (String[] manifest : manifests) {
+            jar = robotJar(
+                    manifest[0], manifest[1],
+                    "lucasslf/battle_engine/test/NoOpRobot.properties", declaration);
+            check("loader: manifest Class-Path rejected (" + manifest[0] + ")",
+                    loadThrows(jar));
+            Files.deleteIfExists(jar);
+        }
+
+        // Benign manifest loads.
+        jar = robotJar(
+                "META-INF/MANIFEST.MF", "Manifest-Version: 1.0\nCreated-By: test\n",
+                "lucasslf/battle_engine/test/NoOpRobot.properties", declaration);
+        check("loader: benign manifest loads",
+                "lucasslf.battle_engine.test.NoOpRobot"
+                        .equals(RobotLoader.load(jar).name()));
+        Files.deleteIfExists(jar);
+    }
+
+    /** Jar holding NoOpRobot.class plus the given name/content entries. */
+    private static Path robotJar(String... nameContentPairs) throws Exception {
+        Path jar = Files.createTempFile("loader-robot-", ".jar");
+        String classPath = "lucasslf/battle_engine/test/NoOpRobot.class";
+        try (JarOutputStream out = new JarOutputStream(Files.newOutputStream(jar))) {
+            out.putNextEntry(new JarEntry(classPath));
+            try (InputStream in = EngineSelfTest.class.getClassLoader()
+                    .getResourceAsStream(classPath)) {
+                in.transferTo(out);
+            }
+            out.closeEntry();
+            for (int i = 0; i < nameContentPairs.length; i += 2) {
+                out.putNextEntry(new JarEntry(nameContentPairs[i]));
+                out.write(nameContentPairs[i + 1]
+                        .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                out.closeEntry();
+            }
+        }
+        return jar;
+    }
+
+    private static boolean loadThrows(Path jar) {
+        try {
+            RobotLoader.load(jar);
+            return false;
+        } catch (java.io.IOException e) {
+            return true;
+        }
     }
 
     /**
