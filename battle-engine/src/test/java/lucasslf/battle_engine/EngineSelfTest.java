@@ -382,6 +382,13 @@ public final class EngineSelfTest {
                 RobotSpec.fromInstance("DuelA", new DuelRobot()),
                 RobotSpec.fromInstance("NoOpB", new NoOpRobot()));
         check("config: 10 round_started events", countOccurrences(recording, "\"type\":\"round_started\"") == 10);
+        check("recording: participant details recorded",
+                recording.contains("\"participantDetails\":[{\"name\":\"DuelA\"")
+                        && recording.contains("\"displayName\":\"DuelA\""));
+        check("recording: prevRadarHeading recorded",
+                recording.contains("\"prevRadarHeading\":"));
+        check("recording: explosions array recorded",
+                recording.contains("\"explosions\":["));
         check("config: battle_started records 1000x800",
                 recording.contains("\"battlefieldWidth\":1000")
                         && recording.contains("\"battlefieldHeight\":800"));

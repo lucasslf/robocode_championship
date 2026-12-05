@@ -8,7 +8,10 @@ import { getCurrentUser } from "@/lib/session";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Robocode Championship",
+  title: {
+    default: "Robocode Championship",
+    template: "%s | Robocode Championship",
+  },
   description: "Upload robot jars and compete in public and private ladders.",
 };
 
@@ -25,7 +28,7 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
           <Link className="brand" href="/">
             Robocode Championship
           </Link>
-          <SiteNav
+<SiteNav
             user={
               user ? { username: user.username, role: user.role } : null
             }

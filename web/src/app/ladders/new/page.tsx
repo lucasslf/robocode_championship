@@ -1,8 +1,11 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 
 import { LadderForm, type RobotWithVersions } from "@/components/LadderForm";
 import { listRobots, listVersions } from "@/lib/api";
 import { requireUser } from "@/lib/session";
+
+export const metadata: Metadata = { title: "New private ladder" };
 
 export default async function NewLadderPage({
   searchParams,

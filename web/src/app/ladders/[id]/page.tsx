@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 
@@ -11,6 +12,8 @@ import {
   type ChampionshipResults,
 } from "@/lib/api";
 import { requireUser } from "@/lib/session";
+
+export const metadata: Metadata = { title: "Private ladder" };
 
 export default async function LadderPage({
   params,

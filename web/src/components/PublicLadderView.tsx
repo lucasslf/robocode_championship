@@ -2,22 +2,31 @@ import Link from "next/link";
 
 import type { PublicLadder, PublicLadderStanding } from "@/lib/api";
 
+import { EmptyState } from "./PageState";
 import { ResponsiveTable } from "./ResponsiveTable";
 
 function DivisionTable({
   ladder,
   title,
   rows,
+  currentUserId,
 }: {
   ladder: string;
   title: string;
   rows: PublicLadderStanding[];
+  currentUserId: string | null;
 }) {
   return (
     <>
       <h3>{title}</h3>
       {rows.length === 0 ? (
-        <p className="muted">No robots in this division yet.</p>
+        <EmptyState
+          title="No robots in this division yet."
+          actionHref={currentUserId ? "/robots/new" : "/register"}
+          actionLabel={currentUserId ? "Upload a robot" : "Register to compete"}
+        >
+          Robots appear here after they join the public ladder and qualify.
+        </EmptyState>
       ) : (
         <ResponsiveTable label={`${title} standings`}>
           <table>
@@ -33,7 +42,14 @@ function DivisionTable({
             </thead>
             <tbody>
               {rows.map((row) => (
-                <tr key={row.robot_id}>
+                <tr
+                  className={
+                    currentUserId && row.owner_id === currentUserId
+                      ? "own-robot"
+                      : undefined
+                  }
+                  key={row.robot_id}
+                >
                   <td>{row.rank}</td>
                   <td>
                     <Link
@@ -42,6 +58,12 @@ function DivisionTable({
                       {row.robot_name ?? row.robot_id.slice(0, 8)}
                       {row.version_label ? ` ${row.version_label}` : ""}
                     </Link>
+                    {currentUserId && row.owner_id === currentUserId ? (
+                      <>
+                        {" "}
+                        <span className="badge own-badge">yours</span>
+                      </>
+                    ) : null}
                     {row.provisional ? (
                       <>
                         {" "}
@@ -55,7 +77,7 @@ function DivisionTable({
                     ) : null}
                   </td>
                   <td>{row.owner_username ?? "—"}</td>
-                  <td>{row.aps === null ? "—" : row.aps.toFixed(2)}</td>
+                  <td>{row.aps === null ? "—" : row.aps.toFixed(1)}</td>
                   <td>
                     {row.pairings}/{row.pairings_possible}
                   </td>
@@ -70,7 +92,13 @@ function DivisionTable({
   );
 }
 
-export function PublicLadderView({ ladder }: { ladder: PublicLadder }) {
+export function PublicLadderView({
+  ladder,
+  currentUserId = null,
+}: {
+  ladder: PublicLadder;
+  currentUserId?: string | null;
+}) {
   return (
     <section className="card" aria-label={`${ladder.name} standings`}>
       <h2>{ladder.name}</h2>
@@ -91,11 +119,13 @@ export function PublicLadderView({ ladder }: { ladder: PublicLadder }) {
         </dl>
       </details>
       <DivisionTable
+        currentUserId={currentUserId}
         ladder={ladder.ladder}
         title="Main division"
         rows={ladder.divisions.main}
       />
       <DivisionTable
+        currentUserId={currentUserId}
         ladder={ladder.ladder}
         title="Access division"
         rows={ladder.divisions.access}

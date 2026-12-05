@@ -34,6 +34,7 @@ export function SiteNav({ user }: { user: NavUser }) {
         <>
           {link("/robots", "My robots")}
           {link("/ladders", "My ladders")}
+          {link("/account", "Account")}
           {user.role === "admin" ? link("/admin", "Admin") : null}
           <span className="muted">
             {user.username} ({user.role})
