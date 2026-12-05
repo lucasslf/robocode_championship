@@ -70,6 +70,13 @@ class LadderConfig:
     battles_per_pairing: int = 10
     scheduler_batch_limit: int = 100
     scheduler_max_pending: int = 8
+    # Worst case queue+run: max_pending 8 battles, pool 2, a
+    # 35-round main battle ~6min => the last queued battle starts
+    # after ~18min and finishes ~24min after creation (deadline
+    # cap 875s if it runs to the limit). 30min expiry churned
+    # legit queued battles into 'failed'; 60 leaves real headroom
+    # while still freeing the cap after a lost-battle deploy.
+    scheduler_pending_expiry_minutes: int = 60
     scheduler_interval_seconds: int = 0
 
     @classmethod
@@ -87,6 +94,8 @@ class LadderConfig:
                 'PUBLIC_LADDER_SCHEDULER_BATCH_LIMIT', 100),
             scheduler_max_pending=_env_int(
                 'PUBLIC_LADDER_SCHEDULER_MAX_PENDING', 8),
+            scheduler_pending_expiry_minutes=_env_int(
+                'PUBLIC_LADDER_SCHEDULER_PENDING_EXPIRY_MINUTES', 60),
             scheduler_interval_seconds=_env_int(
                 'PUBLIC_LADDER_SCHEDULER_INTERVAL_SECONDS', 0, minimum=0),
         )
@@ -105,6 +114,8 @@ class LadderConfig:
             'battles_per_pairing': self.battles_per_pairing,
             'scheduler_batch_limit': self.scheduler_batch_limit,
             'scheduler_max_pending': self.scheduler_max_pending,
+            'scheduler_pending_expiry_minutes':
+                self.scheduler_pending_expiry_minutes,
             'scheduler_interval_seconds': self.scheduler_interval_seconds,
         }
 
@@ -261,14 +272,19 @@ def _entries(ladder, active_only=True):
     return query.all()
 
 
-def _counted_battles(ladder, entries_by_robot):
+def _counted_battles(ladder, entries_by_robot, records=None):
     """Finished battles counting for this ladder with current versions.
 
     A battle counts only when both sides' version ids still match the
     memberships, so a new version starts with a clean record.
+    Callers computing several ladders pass one shared records list
+    instead of re-querying/re-scanning every finished battle per
+    ladder (all_standings, promotion).
     """
     battles = []
-    records = BattleResultRecord.query.filter_by(status='finished').all()
+    if records is None:
+        records = BattleResultRecord.query.filter_by(
+            status='finished').all()
     for record in records:
         if ladder not in (record.ladder_contexts or []):
             continue
@@ -283,7 +299,7 @@ def _counted_battles(ladder, entries_by_robot):
     return battles
 
 
-def ladder_standings(ladder):
+def ladder_standings(ladder, records=None):
     """Division standings with APS, pairings/battles, provisional flag.
 
     APS is the mean percent score per opponent (summed scores across
@@ -293,7 +309,7 @@ def ladder_standings(ladder):
     all_entries = _entries(ladder, active_only=False)
     by_robot = {entry.robot_id: entry for entry in all_entries}
     active = [entry for entry in all_entries if entry.active]
-    battles = _counted_battles(ladder, by_robot)
+    battles = _counted_battles(ladder, by_robot, records=records)
 
     stats = {entry.robot_id: {'battles': 0, 'total_score': 0, 'vs': {}}
              for entry in active}
@@ -355,11 +371,14 @@ def ladder_standings(ladder):
 def all_standings(config=None):
     config = config or LadderConfig.from_env()
     state = _state()
+    # One finished-battles scan shared by all three ladders.
+    records = BattleResultRecord.query.filter_by(status='finished').all()
     return {
         'config': config.to_dict(),
         'last_promotion_at': _iso(state.last_promotion_at),
         'last_schedule_at': _iso(state.last_schedule_at),
-        'ladders': [ladder_standings(ladder) for ladder in LADDERS],
+        'ladders': [ladder_standings(ladder, records=records)
+                    for ladder in LADDERS],
     }
 
 
@@ -500,23 +519,28 @@ def robot_details(ladder, robot_id):
 
 # --- scheduler ---------------------------------------------------------
 
-def _pairing_counts(ladder, entries_by_robot):
-    """Pending+finished ladder battles per current-version pairing."""
-    counts = {}
+def _pairing_counts_by_ladder(memberships):
+    """Pending+finished battles per current-version pairing, all
+    ladders from one records scan (was: one full scan per ladder
+    on every scheduler tick)."""
+    counts = {ladder: {} for ladder in LADDERS}
     records = BattleResultRecord.query.filter(
         BattleResultRecord.status.in_(('pending', 'finished'))).all()
     for record in records:
-        if ladder not in (record.ladder_contexts or []):
-            continue
-        entry_1 = entries_by_robot.get(record.robot_1)
-        entry_2 = entries_by_robot.get(record.robot_2)
-        if entry_1 is None or entry_2 is None:
-            continue
-        if record.robot_1_version_id != entry_1.version_id or \
-                record.robot_2_version_id != entry_2.version_id:
-            continue
         pairing = tuple(sorted((record.robot_1, record.robot_2)))
-        counts[pairing] = counts.get(pairing, 0) + 1
+        for ladder in set(record.ladder_contexts or []):
+            entries_by_robot = memberships.get(ladder)
+            if entries_by_robot is None:
+                continue
+            entry_1 = entries_by_robot.get(record.robot_1)
+            entry_2 = entries_by_robot.get(record.robot_2)
+            if entry_1 is None or entry_2 is None:
+                continue
+            if record.robot_1_version_id != entry_1.version_id or \
+                    record.robot_2_version_id != entry_2.version_id:
+                continue
+            ladder_counts = counts[ladder]
+            ladder_counts[pairing] = ladder_counts.get(pairing, 0) + 1
     return counts
 
 
@@ -527,39 +551,65 @@ def plan_battles(config, limit):
     small/new ladder (e.g. AI with two robots) is not starved behind
     every missing pairing of a large ladder. Simulated dual counting
     means a planned human battle also fills the mega pairing, so it
-    is not planned again there."""
+    is not planned again there.
+
+    Division members/pairings/loads are precomputed once and loads
+    updated incrementally as battles are planned; the previous
+    version re-sorted members and re-summed every pairing count for
+    every planned battle (O(limit x pairings) load recomputation
+    plus a full battle-records scan per ladder per tick)."""
     memberships = {}
-    counts = {}
     for ladder in LADDERS:
         entries = _entries(ladder, active_only=False)
-        by_robot = {entry.robot_id: entry for entry in entries}
-        memberships[ladder] = by_robot
-        counts[ladder] = _pairing_counts(ladder, by_robot)
+        memberships[ladder] = {entry.robot_id: entry for entry in entries}
+    counts = _pairing_counts_by_ladder(memberships)
+
+    # Per (ladder, division): sorted members, their pairings, and
+    # the summed pairing counts behind the mean-load tie-break.
+    divisions = []
+    division_by_key = {}
+    for ladder in LADDERS:
+        active = [e for e in memberships[ladder].values() if e.active]
+        for division_index, division in enumerate(DIVISIONS):
+            members = sorted(
+                (e for e in active if e.division == division),
+                key=lambda e: e.robot_id)
+            # Plain ids alongside entries: the scan below runs per
+            # planned battle, and SQLAlchemy attribute access on
+            # every pairing dominated the profile.
+            pairings = [(entry_1.robot_id, entry_2.robot_id,
+                         entry_1, entry_2)
+                        for entry_1, entry_2 in combinations(members, 2)]
+            if not pairings:
+                continue
+            data = {
+                'ladder': ladder,
+                'division': division,
+                'division_index': division_index,
+                'pairings': pairings,
+                'possible': len(pairings),
+                'load_sum': sum(
+                    counts[ladder].get((id_1, id_2), 0)
+                    for id_1, id_2, _, _ in pairings),
+            }
+            divisions.append(data)
+            division_by_key[(ladder, division)] = data
 
     plan = []
     while len(plan) < limit:
         best = None
-        for ladder in LADDERS:
-            active = [e for e in memberships[ladder].values() if e.active]
-            for division_index, division in enumerate(DIVISIONS):
-                members = sorted(
-                    (e for e in active if e.division == division),
-                    key=lambda e: e.robot_id)
-                possible = len(members) * (len(members) - 1) // 2
-                if not possible:
+        for data in divisions:
+            ladder = data['ladder']
+            load = data['load_sum'] / data['possible']
+            for id_1, id_2, entry_1, entry_2 in data['pairings']:
+                pairing = (id_1, id_2)
+                count = counts[ladder].get(pairing, 0)
+                if count >= config.battles_per_pairing:
                     continue
-                load = sum(
-                    counts[ladder].get(
-                        tuple(sorted((a.robot_id, b.robot_id))), 0)
-                    for a, b in combinations(members, 2)) / possible
-                for entry_1, entry_2 in combinations(members, 2):
-                    pairing = (entry_1.robot_id, entry_2.robot_id)
-                    count = counts[ladder].get(pairing, 0)
-                    if count >= config.battles_per_pairing:
-                        continue
-                    key = (count, load, division_index, pairing)
-                    if best is None or key < best[0]:
-                        best = (key, ladder, division, entry_1, entry_2)
+                key = (count, load, data['division_index'], pairing)
+                if best is None or key < best[0]:
+                    best = (key, ladder, data['division'],
+                            entry_1, entry_2)
         if best is None:
             break
         _, ladder, division, entry_1, entry_2 = best
@@ -568,6 +618,19 @@ def plan_battles(config, limit):
         pairing = tuple(sorted((entry_1.robot_id, entry_2.robot_id)))
         for context in contexts:
             counts[context][pairing] = counts[context].get(pairing, 0) + 1
+            # Keep that ladder's division load in sync when both
+            # robots share a division there (divisions can differ
+            # per ladder; a cross-division pairing is in no
+            # division's load sum).
+            context_1 = memberships[context].get(pairing[0])
+            context_2 = memberships[context].get(pairing[1])
+            if context_1 is not None and context_2 is not None and \
+                    context_1.active and context_2.active and \
+                    context_1.division == context_2.division:
+                data = division_by_key.get(
+                    (context, context_1.division))
+                if data is not None:
+                    data['load_sum'] += 1
         plan.append({
             'ladder': ladder,
             'division': division,
@@ -589,9 +652,11 @@ def schedule_battles(producer, config=None, limit=None, sync=True):
     # Expire stale pending battles: a battle-service restart (e.g.
     # auto-deploy) can lose in-flight battles, leaving records
     # pending forever; with the max-pending cap a few deploys could
-    # stall scheduling completely. 30 minutes is far beyond any
-    # real battle duration.
-    stale_before = _utcnow() - timedelta(minutes=30)
+    # stall scheduling completely. The expiry must exceed worst
+    # case queue+run (see scheduler_pending_expiry_minutes), or
+    # legit queued 35-round battles expire before they finish.
+    stale_before = _utcnow() - timedelta(
+        minutes=config.scheduler_pending_expiry_minutes)
     expired = BattleResultRecord.query.filter(
         BattleResultRecord.status == 'pending',
         BattleResultRecord.created_at.isnot(None),
@@ -706,8 +771,9 @@ def run_promotion(config=None, force=False, now=None, sync=True):
                     'changes': []}
 
     changes = []
+    records = BattleResultRecord.query.filter_by(status='finished').all()
     for ladder in LADDERS:
-        standings = ladder_standings(ladder)['divisions']
+        standings = ladder_standings(ladder, records=records)['divisions']
         main_rows = standings[DIVISION_MAIN]
         access_rows = [row for row in standings[DIVISION_ACCESS]
                        if row['aps'] is not None]
@@ -761,12 +827,20 @@ def init_scheduler_loop(app, producer):
 
     def loop():
         while True:
+            started = time.monotonic()
             try:
                 with app.app_context():
                     run_promotion(config=config)
                     schedule_battles(producer, config=config)
             except Exception:
                 logger.exception('Public ladder scheduler tick failed')
+            elapsed = time.monotonic() - started
+            if elapsed > 5:
+                # A tick should be well under a second even at
+                # 60 robots / ~800 battles (profiled locally); if
+                # prod ever shows this, the tick is the CPU spin.
+                logger.info(
+                    'Public ladder scheduler tick took %.1fs', elapsed)
             time.sleep(interval)
 
     thread = threading.Thread(
