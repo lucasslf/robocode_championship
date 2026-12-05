@@ -1,0 +1,95 @@
+"""Single APS (average percentage score) implementation (#91).
+
+Shared by public-ladder standings, robot detail, promotion (via
+standings order) and private-ladder standings, so they can never
+disagree. Rules:
+
+- Per opponent, percent = 100 * own / (own + opponent) on summed
+  scores across their battles.
+- A 0-0 pairing carries no information: its percent is None and it
+  is excluded from APS (previously standings counted it as 50.0
+  while robot detail excluded it).
+- APS is the mean of the defined per-opponent percents, or None
+  when no pairing is defined.
+- Ranking uses a coverage-adjusted score: APS shrunk toward 50 by
+  pairing coverage (opponents faced / opponents possible), so a
+  1-battle robot cannot outrank a proven one. Raw APS is still
+  reported unchanged.
+- Provisional means coverage below half the division: the adjusted
+  score is still dominated by the shrinkage prior.
+"""
+
+PROVISIONAL_COVERAGE = 0.5
+
+
+def pairing_percent(own, opponent):
+    """Percent score vs one opponent, None for a 0-0 pairing."""
+    total = (own or 0) + (opponent or 0)
+    if total <= 0:
+        return None
+    return 100.0 * (own or 0) / total
+
+
+def pairing_percents(vs):
+    """Defined percents from {opponent_id: [own, opponent]}."""
+    percents = []
+    for own, opponent in vs.values():
+        percent = pairing_percent(own, opponent)
+        if percent is not None:
+            percents.append(percent)
+    return percents
+
+
+def compute_aps(vs):
+    """APS from {opponent_id: [own, opponent]}, rounded, or None."""
+    percents = pairing_percents(vs)
+    if not percents:
+        return None
+    return round(sum(percents) / len(percents), 2)
+
+
+def coverage(pairings, possible):
+    """Fraction of possible opponents faced, capped at 1."""
+    if possible <= 0:
+        return 1.0
+    return min(1.0, pairings / possible)
+
+
+def rank_score(aps, pairings, possible):
+    """Coverage-adjusted APS used for ranking, or None."""
+    if aps is None:
+        return None
+    adjusted = 50.0 + (aps - 50.0) * coverage(pairings, possible)
+    return round(adjusted, 2)
+
+
+def is_provisional(aps, pairings, possible):
+    return aps is None or \
+        coverage(pairings, possible) < PROVISIONAL_COVERAGE
+
+
+def standing_fields(vs, battles, total_score, possible):
+    """APS/coverage fields shared by every standings row."""
+    aps = compute_aps(vs)
+    pairings = len(vs)
+    return {
+        'aps': aps,
+        'rank_score': rank_score(aps, pairings, possible),
+        'coverage': round(coverage(pairings, possible), 4),
+        'pairings': pairings,
+        'pairings_possible': possible,
+        'battles': battles,
+        'total_score': total_score,
+        'provisional': is_provisional(aps, pairings, possible),
+    }
+
+
+def sort_key(row):
+    """Rank by adjusted score, then raw APS, then total score."""
+    return (
+        row['rank_score'] is None,
+        -(row['rank_score'] or 0),
+        -(row['aps'] or 0),
+        -row['total_score'],
+        row['robot_id'],
+    )
