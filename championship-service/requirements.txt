@@ -10,7 +10,7 @@ PyMySQL==1.1.1
 
 pytest==9.2.0
 
-kafka-python-ng==2.2.2
+kafka-python-ng==2.2.3
 
 lazy-object-proxy==1.13.0
 
