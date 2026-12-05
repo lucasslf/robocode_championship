@@ -6,11 +6,12 @@ from flask import Blueprint, g, jsonify, request, Response, current_app
 from werkzeug.exceptions import HTTPException
 
 from championship_service.data.events import ChampionshipEvent
-from championship_service.domain import public_ladders, results
+from championship_service.domain import agent_battles, public_ladders, results
 from championship_service.domain.championship import Championship, ChampionshipEventRepository
 from championship_service.infra import robot_client
 from championship_service.infra.auth import (
-    optional_claims, require_admin, require_auth)
+    optional_claims, optional_scoped_claims, require_admin,
+    require_auth)
 from championship_service.infra.db import db
 from championship_service.infra.errors import (
     ApiError, ForbiddenError, ValidationError)
@@ -484,6 +485,18 @@ def battle_result(battle_id):
     record = results.get_battle_result(battle_id)
     if record is None:
         return jsonify(error='battle not found'), 404
+    # Agent-requested battles are owner-only (agentic CLI slice):
+    # they belong to no championship, so without this check the
+    # legacy public-battle readability below would leak them to
+    # anyone who learns a battle id.
+    agent_battle = agent_battles.get_agent_battle(battle_id)
+    if agent_battle is not None:
+        claims = optional_scoped_claims('battles:read')
+        if not claims or (claims.get('role') != 'admin'
+                          and agent_battle.owner_id
+                          != str(claims.get('sub'))):
+            return jsonify(error='battle not found'), 404
+        return jsonify(record)
     championship = results.get_championship(record['championship_id'])
     claims = optional_claims()
     # Private-ladder battles are participant-only. Public-ladder

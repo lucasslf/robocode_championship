@@ -17,6 +17,7 @@ longer listed or reachable through the API.
 
 import logging
 from datetime import timezone
+from uuid import NAMESPACE_URL, uuid5
 
 from sqlalchemy.exc import IntegrityError
 
@@ -33,6 +34,14 @@ VISIBILITY_PRIVATE = 'private'
 
 # Internal aggregate kind for private ladders (legacy column value).
 KIND_CHAMPIONSHIP = 'championship'
+
+# Agent-requested battles (docs/agentic-cli.md) belong to no
+# championship and count for no ladder. They carry this sentinel
+# championship_id on BattleCreated; the projection must not invent
+# a championship row for it (that row would aggregate every agent
+# battle into one fake, guest-readable championship).
+AGENT_BATTLE_CHAMPIONSHIP_ID = str(
+    uuid5(NAMESPACE_URL, 'agent-battles'))
 
 
 
@@ -257,7 +266,8 @@ def _record_battle_event_once(event: BattleEvent):
     contexts = getattr(event, 'ladder_contexts', None) or \
         (record.ladder_contexts if record else None)
     championship = None
-    if not contexts:
+    if not contexts and \
+            str(event.championship_id) != AGENT_BATTLE_CHAMPIONSHIP_ID:
         # Make sure the championship exists in the projection even if
         # its creation event predates this store.
         championship = _get_or_create_championship(event.championship_id)

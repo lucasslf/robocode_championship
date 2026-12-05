@@ -1,0 +1,259 @@
+"""CLI tests against fake HTTP services (no live stack needed)."""
+import importlib.util
+import json
+import os
+import stat
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from uuid import uuid4
+
+import pytest
+
+_CLI_PATH = Path(__file__).resolve().parents[1] / 'robocode.py'
+_spec = importlib.util.spec_from_file_location('robocode_cli', _CLI_PATH)
+cli = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(cli)
+
+ROBOT_ID = str(uuid4())
+OPPONENT_ID = str(uuid4())
+BATTLE_ID = str(uuid4())
+USER_ID = str(uuid4())
+
+
+class FakeServices:
+    """One HTTP server standing in for all three backend services."""
+
+    def __init__(self):
+        self.requests = []
+        self.battle_status = 'finished'
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def _reply(self, status, payload):
+                body = json.dumps(payload).encode()
+                self.send_response(status)
+                self.send_header('Content-Type', 'application/json')
+                self.end_headers()
+                self.wfile.write(body)
+
+            def _handle(self, method):
+                length = int(self.headers.get('Content-Length') or 0)
+                raw = self.rfile.read(length) if length else b''
+                outer.requests.append({
+                    'method': method,
+                    'path': self.path,
+                    'headers': dict(self.headers),
+                    'body': raw,
+                })
+                path = self.path.split('?')[0]
+                if path == '/auth/me':
+                    if self.headers.get('X-Api-Key') != 'good-key':
+                        return self._reply(401, {
+                            'error': 'authentication required',
+                            'code': 'unauthorized'})
+                    return self._reply(200, {
+                        'user': {'id': USER_ID, 'username': 'agent',
+                                 'role': 'player'},
+                        'auth_method': 'api_key',
+                        'api_key_scopes': ['battles:read',
+                                           'battles:write']})
+                if path == '/robots/' and method == 'GET':
+                    return self._reply(200, [
+                        {'id': ROBOT_ID, 'name': 'Mine'},
+                        {'id': OPPONENT_ID, 'name': 'Opponent'}])
+                if path == '/robots/' and method == 'POST':
+                    return self._reply(201, {'id': ROBOT_ID,
+                                             'name': 'Mine'})
+                if path == f'/robots/{ROBOT_ID}/versions':
+                    return self._reply(201, {'id': str(uuid4())})
+                if path == '/api/v1/battles' and method == 'POST':
+                    return self._reply(201, {
+                        'battles': [{'battle_id': BATTLE_ID,
+                                     'status': 'pending'}],
+                        'budget': {'rounds': {'used': 10}},
+                        'idempotent_replay': False})
+                if path == f'/api/v1/battles/{BATTLE_ID}':
+                    return self._reply(200, {
+                        'battle_id': BATTLE_ID,
+                        'status': outer.battle_status,
+                        'score': 600, 'opponent_score': 400})
+                if path == '/api/v1/budget':
+                    return self._reply(200, {
+                        'battles': {'limit': 50, 'used': 1,
+                                    'remaining': 49}})
+                if path == '/public-ladders/human/standings':
+                    return self._reply(200, {
+                        'ladder': 'human', 'name': 'Human ladder',
+                        'divisions': {
+                            'main': [{'robot_id': ROBOT_ID}],
+                            'access': []}})
+                if path == f'/battles/{BATTLE_ID}/recording':
+                    return self._reply(200, {
+                        'battle_id': BATTLE_ID, 'frames': []})
+                if path == '/api/v1/battles' and method == 'GET':
+                    return self._reply(405, {'error': 'nope'})
+                return self._reply(404, {
+                    'error': {'code': 'not_found',
+                              'message': 'missing'}})
+
+            def do_GET(self):
+                self._handle('GET')
+
+            def do_POST(self):
+                self._handle('POST')
+
+        self.server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        self.thread = threading.Thread(
+            target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.url = f'http://127.0.0.1:{self.server.server_port}'
+
+    def stop(self):
+        self.server.shutdown()
+
+
+@pytest.fixture()
+def services(monkeypatch, tmp_path):
+    fake = FakeServices()
+    monkeypatch.setenv('ROBOCODE_CONFIG', str(tmp_path / 'config.json'))
+    monkeypatch.setenv('ROBOCODE_ROBOT_URL', fake.url)
+    monkeypatch.setenv('ROBOCODE_CHAMPIONSHIP_URL', fake.url)
+    monkeypatch.setenv('ROBOCODE_BATTLE_URL', fake.url)
+    monkeypatch.delenv('ROBOCODE_API_KEY', raising=False)
+    yield fake
+    fake.stop()
+
+
+def run(capsys, *argv):
+    code = cli.main(list(argv))
+    captured = capsys.readouterr()
+    return code, captured.out, captured.err
+
+
+def test_auth_login_writes_0600_config(services, capsys, tmp_path):
+    code, out, _ = run(capsys, 'auth', 'login', '--api-key', 'good-key',
+                       '--json')
+    assert code == 0
+    body = json.loads(out)
+    assert body['user']['username'] == 'agent'
+    assert 'good-key' not in out
+    config = tmp_path / 'config.json'
+    assert stat.S_IMODE(os.stat(config).st_mode) == 0o600
+    assert json.loads(config.read_text())['api_key'] == 'good-key'
+
+    # Stored key is picked up by later commands.
+    code, out, _ = run(capsys, 'budget', '--json')
+    assert code == 0
+    assert json.loads(out)['battles']['remaining'] == 49
+
+
+def test_budget_without_key_is_json_error(services, capsys):
+    code, out, err = run(capsys, 'budget')
+    assert code == 1
+    assert out == ''
+    assert json.loads(err)['error']['code'] == 'api_key_required'
+
+
+def test_battle_run_by_name_waits_and_sends_idempotency(
+        services, capsys, monkeypatch):
+    monkeypatch.setenv('ROBOCODE_API_KEY', 'good-key')
+    code, out, err = run(
+        capsys, 'battle', 'run', '--robot', ROBOT_ID,
+        '--vs', 'Opponent', '--rounds', '10',
+        '--poll-interval', '0', '--json')
+    assert code == 0, err
+    body = json.loads(out)
+    assert body['battles'][0]['status'] == 'finished'
+    assert body['battles'][0]['score'] == 600
+    post = [r for r in services.requests
+            if r['path'] == '/api/v1/battles'][0]
+    assert post['headers'].get('Idempotency-Key')
+    assert post['headers'].get('X-Api-Key') == 'good-key'
+    sent = json.loads(post['body'])
+    assert sent == {'robot_id': ROBOT_ID,
+                    'opponent_id': OPPONENT_ID, 'rounds': 10}
+
+
+def test_battle_run_async_and_ladder_sample(services, capsys,
+                                           monkeypatch):
+    monkeypatch.setenv('ROBOCODE_API_KEY', 'good-key')
+    code, out, err = run(
+        capsys, 'battle', 'run', '--robot', ROBOT_ID,
+        '--vs-ladder', 'ai', '--sample', '3', '--async', '--json')
+    assert code == 0, err
+    assert json.loads(out)['battles'][0]['status'] == 'pending'
+    post = [r for r in services.requests
+            if r['path'] == '/api/v1/battles'][0]
+    assert json.loads(post['body'])['ladder'] == 'ai'
+
+
+def test_battle_run_timeout(services, capsys, monkeypatch):
+    monkeypatch.setenv('ROBOCODE_API_KEY', 'good-key')
+    services.battle_status = 'pending'
+    code, out, err = run(
+        capsys, 'battle', 'run', '--robot', ROBOT_ID,
+        '--vs', OPPONENT_ID, '--timeout', '0',
+        '--poll-interval', '0')
+    assert code == 1
+    error = json.loads(err)['error']
+    assert error['code'] == 'battle_timeout'
+    assert error['battles'][0]['battle_id'] == BATTLE_ID
+
+
+def test_robot_upload_requires_declaration(services, capsys, tmp_path,
+                                           monkeypatch):
+    monkeypatch.setenv('ROBOCODE_API_KEY', 'good-key')
+    jar = tmp_path / 'Mine.jar'
+    jar.write_bytes(b'PK\x03\x04 fake jar')
+    code, _, err = run(capsys, 'robot', 'upload', str(jar))
+    assert code == 2
+    assert json.loads(err)['error']['code'] == \
+        'ai_built_declaration_required'
+
+    code, out, err = run(
+        capsys, 'robot', 'upload', str(jar), '--ai-built', '--json')
+    assert code == 0, err
+    assert json.loads(out)['id'] == ROBOT_ID
+    post = [r for r in services.requests
+            if r['path'] == '/robots/' and r['method'] == 'POST'][0]
+    assert b'name="ai_built"' in post['body']
+    assert b'true' in post['body']
+    assert b'fake jar' in post['body']
+
+    code, out, err = run(
+        capsys, 'robot', 'upload', str(jar),
+        '--robot-id', ROBOT_ID, '--json')
+    assert code == 0, err
+
+
+def test_ladder_standings_division_filter(services, capsys):
+    code, out, err = run(
+        capsys, 'ladder', 'standings', 'human',
+        '--division', 'main', '--json')
+    assert code == 0, err
+    body = json.loads(out)
+    assert body['division'] == 'main'
+    assert body['standings'] == [{'robot_id': ROBOT_ID}]
+
+
+def test_recording_output_file(services, capsys, tmp_path):
+    output = tmp_path / 'replay.json'
+    code, out, err = run(
+        capsys, 'battle', 'recording', BATTLE_ID,
+        '--output', str(output), '--json')
+    assert code == 0, err
+    assert json.loads(out)['path'] == str(output)
+    assert json.loads(output.read_text())['battle_id'] == BATTLE_ID
+
+
+def test_api_error_shape_normalized(services, capsys, monkeypatch):
+    monkeypatch.setenv('ROBOCODE_API_KEY', 'bad-key')
+    code, out, err = run(capsys, 'auth', 'whoami', '--json')
+    assert code == 1
+    error = json.loads(err)['error']
+    assert error['code'] == 'unauthorized'
+    assert error['message'] == 'authentication required'

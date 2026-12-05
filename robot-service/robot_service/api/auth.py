@@ -69,8 +69,14 @@ def reset_password():
 @bp.route('/me', methods=['GET'])
 @auth_service.require_auth()
 def me():
-    return jsonify(user=g.current_user.serialize(),
-                   auth_method=g.auth_method)
+    body = {'user': g.current_user.serialize(),
+            'auth_method': g.auth_method}
+    if g.auth_method == 'api_key':
+        # championship-service validates API keys by forwarding them
+        # here (hashes live in this DB) and enforces scopes from
+        # this field; the key holder already knows its own scopes.
+        body['api_key_scopes'] = list(g.api_key_scopes or [])
+    return jsonify(body)
 
 
 @bp.route('/invites', methods=['POST'])

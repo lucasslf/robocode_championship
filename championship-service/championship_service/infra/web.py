@@ -12,10 +12,16 @@ def init_web(app):
             'MAX_REQUEST_BYTES', 256 * 1024))
     except ValueError:
         app.config['MAX_CONTENT_LENGTH'] = 256 * 1024
-    from championship_service.api import championship_api, public_ladders_api
+    from championship_service.api import (
+        agent_api, championship_api, public_ladders_api)
     app.register_blueprint(championship_api.bp)
     app.register_blueprint(championship_api.battle_bp)
     app.register_blueprint(public_ladders_api.bp)
+    # Agent battle API (docs/agentic-cli.md); /api/v1 alias so
+    # agents/CLI can pin a version.
+    app.register_blueprint(agent_api.bp)
+    app.register_blueprint(
+        agent_api.bp, url_prefix='/api/v1', name='agent_api_v1')
 
     @app.route('/health', methods=['GET'])
     def health():

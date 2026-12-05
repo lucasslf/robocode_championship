@@ -46,7 +46,7 @@ jobs:
         # import order and style; the pyflakes subset (unused imports,
         # undefined names, ...) is clean and is the gate. Widen the rule
         # set only after a dedicated formatting pass.
-        run: ruff check --select F robot-service championship-service
+        run: ruff check --select F robot-service championship-service cli
 
       - name: Test deploy backup/restore drill (issue #151)
         # Stubbed-docker drill: backup all state, mutate it, roll
@@ -67,6 +67,9 @@ jobs:
           python -m pytest test -q \
             --cov=championship_service --cov-report=term-missing \
             --cov-report=xml:coverage-championship.xml --cov-fail-under=60
+
+      - name: Test agent CLI
+        run: python -m pytest cli/test -q
 
       - name: Upload coverage reports
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

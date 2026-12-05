@@ -154,7 +154,9 @@ Login returns an Ed25519 JWT (`Authorization: Bearer <token>`, 24h by
 default) signed only by robot-service; other services verify with the
 public key and cannot mint tokens. Changing/resetting a password
 revokes all existing JWTs. Programmatic access uses scoped
-(`robots:read`/`robots:write`), expirable per-user API keys
+(`robots:read`/`robots:write`, plus opt-in
+`battles:read`/`battles:write` for the agent battle API —
+see `docs/agents.md`), expirable per-user API keys
 (hash-only storage, shown once at creation). API keys never carry
 admin powers, even on an admin account: credential management, the
 admin endpoints, legacy-import waivers, owner assignment, `ai_built`
@@ -321,6 +323,7 @@ Run the suites locally:
 # Python (from the repo root; each service has its own requirements.txt)
 python -m pytest robot-service/test -q
 python -m pytest championship-service/test -q
+python -m pytest cli/test -q
 
 # Battle engine (no dependencies, plain javac/java)
 sh battle-engine/build.sh
