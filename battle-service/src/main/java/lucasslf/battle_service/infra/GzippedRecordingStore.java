@@ -85,7 +85,7 @@ abstract class GzippedRecordingStore implements RecordingStore {
         Path gzipped = null;
         try {
             gzipped = Files.createTempFile("recording-", ".jsonl.gz");
-            try (InputStream in = Files.newInputStream(recordingFile);
+            try (InputStream in = RecordingStore.openNoFollow(recordingFile);
                  OutputStream out = new GZIPOutputStream(
                          Files.newOutputStream(gzipped))) {
                 in.transferTo(out);

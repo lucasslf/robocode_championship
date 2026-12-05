@@ -177,6 +177,27 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
     private boolean cpuPhaseActive;
     private long cpuPhaseStartCpuNanos = -1;
     long cpuPhaseStartTurn = -1;
+    /**
+     * CPU burned by this robot's static initializers/constructor on
+     * the engine thread (load + per-round re-instantiation), to be
+     * charged against its first CPU phase of the round (issue
+     * #156). Without this, constructor precomputation was free
+     * every round. Guarded by the engine lock / battle setup.
+     */
+    private long pendingCpuDebtNanos;
+
+    /** Current thread CPU time, or -1 when unavailable. */
+    static long currentThreadCpuNanos() {
+        return THREAD_MX.isThreadCpuTimeSupported()
+                ? THREAD_MX.getCurrentThreadCpuTime() : -1;
+    }
+
+    /** Adds engine-thread robot-code CPU to the pending debt. */
+    void addCpuDebt(long nanos) {
+        if (nanos > 0) {
+            pendingCpuDebtNanos += nanos;
+        }
+    }
 
     /**
      * Condition currently being waited on in {@link #waitFor}, if
@@ -237,6 +258,15 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
      * at call time, lead included (probe-proven 2026-12-02).
      */
     private Double scanFireHeading;
+
+    // Per-robot collection caps (issue #156): unbounded custom
+    // events/debug properties/priorities let one robot grow the
+    // shared sandbox heap (and the engine-thread debug sort)
+    // without limit. Caps match the recording bounds.
+    static final int MAX_CUSTOM_EVENTS = 64;
+    static final int MAX_DEBUG_PROPERTIES = 32;
+    static final int MAX_EVENT_PRIORITIES = 32;
+    static final int MAX_DEBUG_TEXT_CHARS = 128;
 
     private final List<Condition> customEvents = new ArrayList<>();
     private final Map<String, Integer> eventPriorities = new HashMap<>();
@@ -430,14 +460,6 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
         if (!ops.isEmpty()) {
             engine.recordPaint(this, ops, paintBuffer.exhausted());
         }
-    }
-
-    private long currentThreadCpuNanos() {
-        if (!THREAD_MX.isThreadCpuTimeSupported()) {
-            return -1;
-        }
-        return THREAD_MX.getThreadCpuTime(
-                Thread.currentThread().getId());
     }
 
     /** Last robot that damaged this one, and how (bullet/ram/wall/self). */
@@ -794,9 +816,31 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
         if (!cpuPhaseActive) {
             cpuPhaseActive = true;
             cpuPhaseStartTurn = engine.turn;
-            cpuPhaseStartCpuNanos = threadCpuNanos();
+            long now = threadCpuNanos();
+            // Charge pending constructor/static-init debt by
+            // back-dating the phase start (issue #156).
+            cpuPhaseStartCpuNanos = now < 0 ? now
+                    : now - pendingCpuDebtNanos;
+            pendingCpuDebtNanos = 0;
             paintCpuNanosInPhase = 0;
         }
+    }
+
+    /**
+     * Ends a parked-over-budget phase, retaining CPU consumed
+     * beyond {@code budgetNanos} as debt against the next phase
+     * so a multi-budget constructor/spawned-thread overrun skips
+     * proportionally many turns instead of one.
+     */
+    void settleCpuPhase(long budgetNanos) {
+        if (cpuPhaseActive) {
+            long now = threadCpuNanos();
+            if (now >= 0) {
+                pendingCpuDebtNanos += Math.max(0,
+                        now - cpuPhaseStartCpuNanos - budgetNanos);
+            }
+        }
+        clearCpuPhase();
     }
 
     /** End the CPU phase: the host parked (caller holds the lock). */
@@ -813,7 +857,9 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
      * the engine then governs.
      */
     boolean cpuBudgetExceeded(long budgetNanos) {
-        if (!cpuPhaseActive || cpuPhaseStartCpuNanos < 0) {
+        // cpuPhaseStartCpuNanos may be negative: pending debt
+        // back-dates it below the thread group's CPU total.
+        if (!cpuPhaseActive) {
             return false;
         }
         long now = threadCpuNanos();
@@ -1271,11 +1317,25 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
     // Peer: blocking commands
     // ------------------------------------------------------------------
 
+    /**
+     * Peer-input sanitisation (issue #156): NaN commands become 0
+     * (a no-op remainder) instead of poisoning position/heading
+     * state into a recording the validator must reject, and
+     * infinities clamp to a large finite remainder instead of a
+     * command that can never complete.
+     */
+    static double sanitizeCommand(double value) {
+        if (Double.isNaN(value)) {
+            return 0;
+        }
+        return Math.max(-1_000_000.0, Math.min(1_000_000.0, value));
+    }
+
     @Override
     public void move(double distance) {
         if (inPaint) return; // paint-phase guard (F7)
         synchronized (engine.lock) {
-            state.moveRemaining = distance;
+            state.moveRemaining = sanitizeCommand(distance);
             state.overDrive = false;
         }
         awaitCondition(() -> state.moveRemaining == 0);
@@ -1285,7 +1345,7 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
     public void turnBody(double radians) {
         if (inPaint) return; // paint-phase guard (F7)
         synchronized (engine.lock) {
-            state.bodyTurnRemaining = radians;
+            state.bodyTurnRemaining = sanitizeCommand(radians);
         }
         awaitCondition(() -> state.bodyTurnRemaining == 0);
     }
@@ -1308,10 +1368,10 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
     public void turnGun(double radians) {
         if (inPaint) return; // paint-phase guard (F7)
         synchronized (engine.lock) {
-            state.gunTurnRemaining = radians;
+            state.gunTurnRemaining = sanitizeCommand(radians);
         }
         awaitCondition(() -> state.gunTurnRemaining == 0);
-        if (radians != 0) {
+        if (sanitizeCommand(radians) != 0) {
             execute();
         }
     }
@@ -1320,7 +1380,7 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
     public void turnRadar(double radians) {
         if (inPaint) return; // paint-phase guard (F7)
         synchronized (engine.lock) {
-            state.radarTurnRemaining = radians;
+            state.radarTurnRemaining = sanitizeCommand(radians);
         }
         awaitCondition(() -> state.radarTurnRemaining == 0);
     }
@@ -1329,8 +1389,8 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
     public void turnAndMove(double turnRadians, double distance) {
         if (inPaint) return; // paint-phase guard (F7)
         synchronized (engine.lock) {
-            state.bodyTurnRemaining = turnRadians;
-            state.moveRemaining = distance;
+            state.bodyTurnRemaining = sanitizeCommand(turnRadians);
+            state.moveRemaining = sanitizeCommand(distance);
             state.overDrive = false;
         }
         awaitCondition(() -> state.bodyTurnRemaining == 0 && state.moveRemaining == 0);
@@ -1564,17 +1624,25 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
 
     @Override
     public void setMaxTurnRate(double degreesPerTurn) {
+        if (Double.isNaN(degreesPerTurn)) {
+            return;
+        }
         if (inPaint) return; // paint-phase guard (F7)
         synchronized (engine.lock) {
-            state.maxTurnRateRadians = Math.toRadians(degreesPerTurn);
+            state.maxTurnRateRadians =
+                    Math.toRadians(sanitizeCommand(degreesPerTurn));
         }
     }
 
     @Override
     public void setMaxVelocity(double velocity) {
+        if (Double.isNaN(velocity)) {
+            return;
+        }
         if (inPaint) return; // paint-phase guard (F7)
         synchronized (engine.lock) {
-            state.maxVelocity = Math.min(velocity, robocode.Rules.MAX_VELOCITY);
+            state.maxVelocity = Math.max(0, Math.min(velocity,
+                    robocode.Rules.MAX_VELOCITY));
         }
     }
 
@@ -1606,7 +1674,7 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
     public void setMove(double distance) {
         if (inPaint) return; // paint-phase guard (F7)
         synchronized (engine.lock) {
-            state.moveRemaining = distance;
+            state.moveRemaining = sanitizeCommand(distance);
             state.overDrive = false;
         }
     }
@@ -1625,7 +1693,7 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
     public void setTurnBody(double radians) {
         if (inPaint) return; // paint-phase guard (F7)
         synchronized (engine.lock) {
-            state.bodyTurnRemaining = radians;
+            state.bodyTurnRemaining = sanitizeCommand(radians);
         }
     }
 
@@ -1633,7 +1701,7 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
     public void setTurnGun(double radians) {
         if (inPaint) return; // paint-phase guard (F7)
         synchronized (engine.lock) {
-            state.gunTurnRemaining = radians;
+            state.gunTurnRemaining = sanitizeCommand(radians);
         }
     }
 
@@ -1641,7 +1709,7 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
     public void setTurnRadar(double radians) {
         if (inPaint) return; // paint-phase guard (F7)
         synchronized (engine.lock) {
-            state.radarTurnRemaining = radians;
+            state.radarTurnRemaining = sanitizeCommand(radians);
         }
     }
 
@@ -1713,16 +1781,26 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
 
     @Override
     public void setDebugProperty(String key, String value) {
+        // Null key NPE'd the engine at round end; null value is a
+        // removal. Keys/values clip to the recording bound at set
+        // time and the map is capped (issue #156).
         if (key == null) {
-            return; // a null key must not crash the round (F9)
+            return;
         }
+        String clippedKey = clipDebugText(key);
         synchronized (engine.lock) {
             if (value == null) {
-                debugProperties.remove(key);
-            } else {
-                debugProperties.put(key, value);
+                debugProperties.remove(clippedKey);
+            } else if (debugProperties.containsKey(clippedKey)
+                    || debugProperties.size() < MAX_DEBUG_PROPERTIES) {
+                debugProperties.put(clippedKey, clipDebugText(value));
             }
         }
+    }
+
+    private static String clipDebugText(String text) {
+        return text.length() > MAX_DEBUG_TEXT_CHARS
+                ? text.substring(0, MAX_DEBUG_TEXT_CHARS) : text;
     }
 
     // ------------------------------------------------------------------
@@ -1808,13 +1886,23 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
 
     @Override
     public void setEventPriority(String eventClass, int priority) {
+        if (eventClass == null) {
+            return;
+        }
+        String clipped = clipDebugText(eventClass);
         synchronized (engine.lock) {
-            eventPriorities.put(eventClass, priority);
+            if (eventPriorities.containsKey(clipped)
+                    || eventPriorities.size() < MAX_EVENT_PRIORITIES) {
+                eventPriorities.put(clipped, priority);
+            }
         }
     }
 
     @Override
     public int getEventPriority(String eventClass) {
+        if (eventClass == null) {
+            return 0;
+        }
         Integer custom = eventPriorities.get(eventClass);
         if (custom != null) {
             return custom;
@@ -1824,6 +1912,9 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
 
     /** Robocode's default priorities, read off the 1.9.3.9 event classes. */
     static int defaultEventPriority(String eventClass) {
+        if (eventClass == null) {
+            return 0;
+        }
         return switch (eventClass) {
             case "ScannedRobotEvent" -> 10;
             case "HitByBulletEvent" -> 20;
@@ -1849,8 +1940,13 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
 
     @Override
     public void addCustomEvent(Condition condition) {
+        if (condition == null) {
+            return;
+        }
         synchronized (engine.lock) {
-            customEvents.add(condition);
+            if (customEvents.size() < MAX_CUSTOM_EVENTS) {
+                customEvents.add(condition);
+            }
         }
     }
 

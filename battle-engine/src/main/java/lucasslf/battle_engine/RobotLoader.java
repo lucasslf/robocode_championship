@@ -24,6 +24,10 @@ import robocode._RobotBase;
  */
 public final class RobotLoader implements AutoCloseable {
 
+    /** Length caps (issue #156), mirrored in the upload scanner. */
+    static final int MAX_CLASSNAME_CHARS = 128;
+    static final int MAX_VERSION_CHARS = 64;
+
     private final AllowlistClassLoader loader;
 
     private RobotLoader(AllowlistClassLoader loader) {
@@ -51,11 +55,21 @@ public final class RobotLoader implements AutoCloseable {
             throw new IOException("no robot.classname found in " + jarPath);
         }
         className = className.trim();
+        if (className.length() > MAX_CLASSNAME_CHARS) {
+            throw new IOException("robot.classname over "
+                    + MAX_CLASSNAME_CHARS + " chars in " + jarPath);
+        }
         String version = props.getProperty("robot.version");
         if (version != null) {
             version = version.trim();
             if (version.isEmpty()) {
                 version = null;
+            } else if (version.length() > MAX_VERSION_CHARS) {
+                // An unbounded version flows into displayName, scan
+                // events and battle_started; a ~1 MiB version made
+                // every recording line exceed the validator cap.
+                throw new IOException("robot.version over "
+                        + MAX_VERSION_CHARS + " chars in " + jarPath);
             }
         }
         AllowlistClassLoader loader = new AllowlistClassLoader(
