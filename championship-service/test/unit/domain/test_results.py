@@ -210,6 +210,91 @@ class TestResultsApi:
             assert battle.status_code == 200
             assert battle.get_json()['score_2'] == 400
 
+    def test_capture_access_private_ladder_owners_only(
+            self, app, client):
+        # Issue #153: capture is each robot owner's (admins both);
+        # the opponent and a non-owning ladder creator get none.
+        creator, owner_a, owner_b = uuid4(), uuid4(), uuid4()
+        entry_1, entry_2 = uuid4(), uuid4()
+        championship_id = uuid4()
+        results.record_championship_event(
+            ChampionshipEvent.championship_created(
+                championship_id, 'Cup', [entry_1, entry_2]),
+            owner_id=str(creator), visibility='private',
+            entries=[
+                {'entry_id': str(entry_1), 'robot_id': str(uuid4()),
+                 'owner_id': str(owner_a)},
+                {'entry_id': str(entry_2), 'robot_id': str(uuid4()),
+                 'owner_id': str(owner_b)},
+            ])
+        event = _finished(championship_id, entry_1, entry_2, 600, 400)
+        results.record_event(event)
+        path = f'/championship/battles/{event.battle_id}'
+
+        def access(user_id, role='player'):
+            response = client.get(path, headers={
+                'Authorization': f'Bearer {_token(role, user_id)}'})
+            assert response.status_code == 200
+            return response.get_json()['capture_access']
+
+        assert access(owner_a) == {'robot_1': True, 'robot_2': False}
+        assert access(owner_b) == {'robot_1': False, 'robot_2': True}
+        assert access(creator) == {'robot_1': False, 'robot_2': False}
+        assert access(uuid4(), role='admin') == {
+            'robot_1': True, 'robot_2': True}
+        assert client.get(path).status_code == 404
+
+    def test_capture_access_public_battle_guest_and_owner(
+            self, app, client):
+        from championship_service.domain import public_ladders
+        from championship_service.infra.db import db
+
+        owner_a, owner_b = uuid4(), uuid4()
+        robot_1, robot_2 = uuid4(), uuid4()
+        for robot_id, owner in ((robot_1, owner_a),
+                                (robot_2, owner_b)):
+            db.session.add(public_ladders.PublicLadderEntry(
+                ladder='human', robot_id=str(robot_id),
+                owner_id=str(owner)))
+        db.session.commit()
+        event = _finished(uuid4(), robot_1, robot_2, 600, 400)
+        results.record_event(event)
+        path = f'/championship/battles/{event.battle_id}'
+
+        guest = client.get(path)
+        assert guest.status_code == 200
+        assert guest.get_json()['capture_access'] == {
+            'robot_1': False, 'robot_2': False}
+        mine = client.get(path, headers={
+            'Authorization': f'Bearer {_token(user_id=owner_a)}'})
+        assert mine.get_json()['capture_access'] == {
+            'robot_1': True, 'robot_2': False}
+        stranger = client.get(path, headers={
+            'Authorization': f'Bearer {_token(user_id=uuid4())}'})
+        assert stranger.get_json()['capture_access'] == {
+            'robot_1': False, 'robot_2': False}
+
+    def test_capture_access_legacy_falls_back_to_live_ownership(
+            self, app, client, monkeypatch):
+        from championship_service.api import championship_api
+
+        owner_a = uuid4()
+        robot_1, robot_2 = uuid4(), uuid4()
+        monkeypatch.setattr(
+            championship_api.robot_client, 'get_robots',
+            lambda robot_ids: [
+                {'id': str(robot_1), 'owner_id': str(owner_a)},
+                {'id': str(robot_2), 'owner_id': str(uuid4())},
+            ])
+        event = _finished(uuid4(), robot_1, robot_2, 600, 400)
+        results.record_event(event)
+        response = client.get(
+            f'/championship/battles/{event.battle_id}',
+            headers={
+                'Authorization': f'Bearer {_token(user_id=owner_a)}'})
+        assert response.get_json()['capture_access'] == {
+            'robot_1': True, 'robot_2': False}
+
     def test_missing_championship_and_battle_404(self, app, client):
         assert client.get(f'/championship/{uuid4()}/results').status_code == 404
         assert client.get(f'/championship/{uuid4()}/standings').status_code == 404

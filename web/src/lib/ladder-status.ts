@@ -7,6 +7,7 @@ export type RobotLadderStatus = {
   rank: number;
   divisionSize: number;
   aps: number | null;
+  rankScore: number | null;
   battles: number;
   opponentsFaced: number;
   opponentsTotal: number;
@@ -31,6 +32,7 @@ export function robotLadderStatuses(
           rank: row.rank,
           divisionSize: rows.length,
           aps: row.aps,
+          rankScore: row.rank_score,
           battles: row.battles,
           opponentsFaced: row.pairings,
           opponentsTotal: Math.max(rows.length - 1, 0),
@@ -44,6 +46,14 @@ export function robotLadderStatuses(
 
 export function describeStatus(status: RobotLadderStatus): string {
   const aps = status.aps === null ? "APS —" : `APS ${status.aps.toFixed(2)}`;
+  const rankScore =
+    status.rankScore === null
+      ? "rank score —"
+      : `rank score ${status.rankScore.toFixed(2)} (coverage-adjusted)`;
+  const rank =
+    status.rankScore === null
+      ? "unranked"
+      : `#${status.rank} of ${status.divisionSize}`;
   const progress =
     status.battles === 0
       ? "no battles yet — battles are scheduled automatically"
@@ -52,6 +62,6 @@ export function describeStatus(status: RobotLadderStatus): string {
   const provisional = status.provisional ? " · provisional" : "";
   return (
     `${status.ladderName}: ${status.division} division, ` +
-    `#${status.rank} of ${status.divisionSize} · ${aps} · ${progress}${provisional}`
+    `${rank} · ${rankScore} · ${aps} · ${progress}${provisional}`
   );
 }
