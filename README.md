@@ -195,6 +195,10 @@ Configuration via environment (compose passes these through from
   to open registration; invalid values fail closed (invite stays
   required). The web UI follows via `GET /auth/registration-config`,
   so this is the only knob to flip.
+- `DONATIONS_URL` — web only, optional. Https URL of a voluntary
+  donations page linked from the ladder page; unset (default) or
+  invalid hides the card. Donations cover hosting and maintenance
+  only and buy no competitive advantage.
 - `EVENT_SIGNING_KEYS` — per-service Kafka event signing keys
   (issue #83): comma-separated `key-id=secret` pairs, one per
   service (`championship-service`, `battle-service`,

@@ -171,6 +171,10 @@ services:
             - ROBOT_SERVICE_URL=http://robot-service:8080
             - CHAMPIONSHIP_SERVICE_URL=http://championship-service:8081
             - BATTLE_SERVICE_URL=http://battle-service:8082
+            # Voluntary donations link on the ladder page; empty
+            # (default) hides the card. Set to the donation
+            # provider's https page to turn it on.
+            - DONATIONS_URL=${DONATIONS_URL:-}
         ports:
             - "3000:3000"
         depends_on:

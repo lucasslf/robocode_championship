@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 
+import { DonationsCard } from "@/components/DonationsCard";
 import { ErrorState } from "@/components/PageState";
 import { StandingsExplorer } from "@/components/StandingsExplorer";
 import {
@@ -9,6 +10,7 @@ import {
   registrationInviteRequired,
   type PublicLadders,
 } from "@/lib/api";
+import { donationsUrlFromEnv } from "@/lib/donations";
 import { registerLinkLabel } from "@/lib/registration";
 import { getCurrentUser } from "@/lib/session";
 
@@ -112,6 +114,9 @@ export default async function HomePage({
           </>
         ) : null}
       </section>
+
+      {/* Hidden until DONATIONS_URL is set (lib/donations.ts). */}
+      <DonationsCard url={donationsUrlFromEnv(process.env.DONATIONS_URL)} />
     </div>
   );
 }

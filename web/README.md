@@ -27,6 +27,10 @@ fails closed (invite field shown) if robot-service is unreachable.
   `http://robot-service:8080`).
 - `SESSION_COOKIE_SECURE` — optional `true`/`false` override for the
   session cookie's `Secure` flag (default: on in production).
+- `DONATIONS_URL` — optional https URL of the voluntary-donations
+  page linked from the ladder page. Unset (default) or invalid
+  hides the donations card entirely; donations cover hosting and
+  maintenance only and buy no competitive advantage.
 
 The JWT from robot-service login is stored in an httpOnly cookie and
 sent as `Authorization: Bearer` on server-side API calls. It is never
