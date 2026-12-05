@@ -318,3 +318,72 @@ class TestFiniteBattles:
         assert results.get_championship(championship_id)['status'] != 'finished'
         results.record_event(finished())
         assert results.get_championship(championship_id)['status'] == 'finished'
+
+
+class TestPrivateLadderQuotas:
+    """Security review #4/#6: total-battle cap, per-user active
+    ladder quota, creation rate limit, standings cache."""
+
+    def _two_robots(self, robots, creator):
+        mine, other_robot = uuid4(), uuid4()
+        robots[str(mine)] = _robot(mine, creator, 'Mine')
+        robots[str(other_robot)] = _robot(other_robot, creator, 'Other')
+        return [{'robot_id': str(mine)},
+                {'robot_id': str(other_robot)}]
+
+    def test_total_battles_cap(self, app, client, fake_stack,
+                               monkeypatch):
+        monkeypatch.setenv('PRIVATE_LADDER_MAX_BATTLES', '1')
+        robots, _ = fake_stack
+        creator = uuid4()
+        entries = self._two_robots(robots, creator)
+        # 2 entries x 2 battles/pairing = 2 battles > cap of 1.
+        response = _create_private(client, creator, entries, battles=2)
+        assert response.status_code == 400
+        assert b'battle limit' in response.data
+
+    def test_active_ladders_per_user_quota(
+            self, app, client, fake_stack, monkeypatch):
+        monkeypatch.setenv('MAX_ACTIVE_PRIVATE_LADDERS_PER_USER', '1')
+        robots, _ = fake_stack
+        creator = uuid4()
+        entries = self._two_robots(robots, creator)
+        assert _create_private(
+            client, creator, entries).status_code == 200
+        response = _create_private(client, creator, entries)
+        assert response.status_code == 400
+        assert b'quota' in response.data
+
+    def test_creation_rate_limit(self, app, client, fake_stack,
+                                 monkeypatch):
+        monkeypatch.setenv(
+            'PRIVATE_LADDER_CREATE_RATE_LIMIT_PER_HOUR', '1')
+        robots, _ = fake_stack
+        creator = uuid4()
+        entries = self._two_robots(robots, creator)
+        assert _create_private(
+            client, creator, entries).status_code == 200
+        response = _create_private(client, creator, entries)
+        assert response.status_code == 429
+        assert response.headers.get('Retry-After')
+
+    def test_standings_cached_with_cache_control(
+            self, app, client, monkeypatch):
+        from championship_service.api import public_ladders_api
+        calls = {'count': 0}
+
+        def fake_all_standings():
+            calls['count'] += 1
+            return {'ladders': []}
+
+        monkeypatch.setattr(
+            public_ladders_api.public_ladders, 'try_sync_memberships',
+            lambda: None)
+        monkeypatch.setattr(
+            public_ladders_api.public_ladders, 'all_standings',
+            fake_all_standings)
+        first = client.get('/public-ladders/')
+        second = client.get('/public-ladders/')
+        assert first.status_code == second.status_code == 200
+        assert calls['count'] == 1
+        assert 'max-age=' in first.headers.get('Cache-Control', '')

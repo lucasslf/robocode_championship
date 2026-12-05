@@ -6,8 +6,11 @@ same domain functions without HTTP.
 """
 
 import logging
+import os
+import threading
+import time
 
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, jsonify, make_response, request
 
 from championship_service.domain import public_ladders
 from championship_service.infra import robot_client
@@ -18,32 +21,87 @@ bp = Blueprint('public_ladders', __name__, url_prefix='/public-ladders')
 
 logger = logging.getLogger(__name__)
 
+# Guest-DoS bound (security review #6): standings scan every
+# finished battle and sync memberships from robot-service, so
+# cache the built payload briefly in-process. Battles finish on
+# a minutes timescale; a 15s TTL is invisible to readers and
+# collapses request floods into one computation per window.
+# STANDINGS_CACHE_TTL_SECONDS=0 disables.
+_cache = {}
+_cache_lock = threading.Lock()
+
+
+def _cache_ttl_seconds():
+    try:
+        return max(0, int(os.environ.get(
+            'STANDINGS_CACHE_TTL_SECONDS', 15)))
+    except ValueError:
+        return 15
+
+
+def clear_standings_cache():
+    """Forget cached standings. For tests."""
+    with _cache_lock:
+        _cache.clear()
+
+
+def _cached_json(key, build):
+    ttl = _cache_ttl_seconds()
+    now = time.monotonic()
+    if ttl > 0:
+        with _cache_lock:
+            hit = _cache.get(key)
+            if hit is not None and hit[0] > now:
+                payload = hit[1]
+            else:
+                payload = None
+        if payload is not None:
+            response = make_response(jsonify(payload))
+            response.headers['Cache-Control'] = (
+                f'public, max-age={ttl}')
+            return response
+    payload = build()
+    if payload is None:
+        return None
+    if ttl > 0:
+        with _cache_lock:
+            _cache[key] = (now + ttl, payload)
+    response = make_response(jsonify(payload))
+    response.headers['Cache-Control'] = f'public, max-age={ttl}'
+    return response
+
 
 @bp.route('/', methods=['GET'])
 @bp.route('', methods=['GET'])
 def standings():
     """Human/AI/mega division standings (guest-readable)."""
-    public_ladders.try_sync_memberships()
-    return jsonify(public_ladders.all_standings())
+    def build():
+        public_ladders.try_sync_memberships()
+        return public_ladders.all_standings()
+    return _cached_json('all', build)
 
 
 @bp.route('/<ladder>/standings', methods=['GET'])
 def ladder_standings(ladder):
     if ladder not in public_ladders.LADDERS:
         return jsonify(error='ladder not found'), 404
-    public_ladders.try_sync_memberships()
-    return jsonify(public_ladders.ladder_standings(ladder))
+    def build():
+        public_ladders.try_sync_memberships()
+        return public_ladders.ladder_standings(ladder)
+    return _cached_json(f'ladder:{ladder}', build)
 
 
 @bp.route('/<ladder>/robots/<robot_id>', methods=['GET'])
 def robot_details(ladder, robot_id):
     if ladder not in public_ladders.LADDERS:
         return jsonify(error='ladder not found'), 404
-    public_ladders.try_sync_memberships()
-    details = public_ladders.robot_details(ladder, robot_id)
-    if details is None:
+    def build():
+        public_ladders.try_sync_memberships()
+        return public_ladders.robot_details(ladder, robot_id)
+    response = _cached_json(f'robot:{ladder}:{robot_id}', build)
+    if response is None:
         return jsonify(error='robot not found in ladder'), 404
-    return jsonify(details)
+    return response
 
 
 @bp.route('/sync', methods=['POST'])
