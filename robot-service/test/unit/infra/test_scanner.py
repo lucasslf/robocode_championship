@@ -142,6 +142,52 @@ class TestBenignJarsPass:
         assert scan_jar_bytes(_jar_bytes(jar)) == []
 
 
+class TestResiduals156:
+    """Issue #156: shared-JVM surface and identity length caps."""
+
+    @pytest.mark.parametrize('owner,name,descriptor', [
+        ('java/lang/Class', 'getResourceAsStream',
+         '(Ljava/lang/String;)Ljava/io/InputStream;'),
+        ('java/lang/Class', 'getResource',
+         '(Ljava/lang/String;)Ljava/net/URL;'),
+        ('java/util/Locale', 'setDefault', '(Ljava/util/Locale;)V'),
+        ('java/util/TimeZone', 'setDefault',
+         '(Ljava/util/TimeZone;)V'),
+    ])
+    def test_shared_jvm_member_denied(self, owner, name, descriptor):
+        findings = _scan_refs(members=[(owner, name, descriptor)])
+        assert any(f'{owner}.{name}' in f for f in findings), findings
+
+    def test_stack_walker_denied(self):
+        findings = _scan_refs(class_refs=['java/lang/StackWalker'])
+        assert any('java/lang/StackWalker' in f for f in findings), findings
+
+    def test_overlong_version_rejected(self):
+        cls, props = _benign_class_and_props()
+        props = props.replace(b'robot.version=1.0',
+                              b'robot.version=' + b'9' * 65)
+        data = _build_jar([
+            ('fixtures/BenignUtilRobot.class', cls),
+            ('fixtures/BenignUtilRobot.properties', props),
+        ])
+        findings = scan_jar_bytes(data)
+        assert any('robot.version over 64' in f
+                   for f in findings), findings
+
+    def test_overlong_classname_rejected(self):
+        cls, props = _benign_class_and_props()
+        props = props.replace(
+            b'robot.classname=fixtures.BenignUtilRobot',
+            b'robot.classname=' + b'a' * 129)
+        data = _build_jar([
+            ('fixtures/BenignUtilRobot.class', cls),
+            ('fixtures/BenignUtilRobot.properties', props),
+        ])
+        findings = scan_jar_bytes(data)
+        assert any('robot.classname over 128' in f
+                   for f in findings), findings
+
+
 class TestMaliciousJarsRejected:
 
     @pytest.mark.parametrize('jar,expected', [
