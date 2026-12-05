@@ -5,6 +5,22 @@ from typing import Optional
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 
+def private_ladder_battle_id(championship_id, entry_id_1, entry_id_2,
+                             index):
+    """Deterministic battle id for one private-ladder pairing
+    (issue #150): retrying or redelivering ChampionshipStarted
+    re-emits the same ids, which the recorder and battle-service
+    dedupe. Entry ids are sorted so entry order cannot mint a
+    second battle for the same pairing. The start endpoint also
+    pre-creates pending records under these ids as its budget
+    reservation, so both sides must derive them identically."""
+    entry_ids = sorted([str(entry_id_1), str(entry_id_2)])
+    return uuid5(
+        NAMESPACE_URL,
+        'private-ladder-battle:{}:{}:{}:{}'.format(
+            championship_id, entry_ids[0], entry_ids[1], index))
+
+
 @dataclass
 class BattleEvent:
     id: UUID
@@ -37,6 +53,18 @@ class BattleEvent:
     # older events / legacy robots without a recorded hash.
     robot_1_jar_sha256: Optional[str] = field(default=None)
     robot_2_jar_sha256: Optional[str] = field(default=None)
+    # Additive (private-ladder battle retry): 1-based attempt
+    # number on BattleCreated. A bounded retry of a battle that
+    # failed before it started re-emits the SAME battle_id with
+    # attempt+1; battle-service fences on it so a duplicate or
+    # superseded attempt can never rerun (no reroll after start).
+    # On BattleFailed (battle-service -> here, infra failure
+    # before start only) it names the attempt that failed.
+    # Absent on older events: attempt 1.
+    attempt: Optional[int] = field(default=None)
+    # BattleFailed only: short machine-readable infra reason
+    # (queue_full, jar_unavailable, infra_before_start, ...).
+    failure_reason: Optional[str] = field(default=None)
 
     @classmethod
     def battle_created(cls, championship_id: UUID, robot_1: UUID, robot_2: UUID,
@@ -45,7 +73,7 @@ class BattleEvent:
                        rounds=None, ladder_contexts=None,
                        robot_1_version_id=None, robot_2_version_id=None,
                        robot_1_jar_sha256=None, robot_2_jar_sha256=None,
-                       battle_id=None):
+                       battle_id=None, attempt=1):
         # Issue #150: private-ladder battles pass a deterministic
         # battle_id (derived from championship + pairing + index)
         # so a retried/redelivered ChampionshipStarted re-emits the
@@ -76,6 +104,7 @@ class BattleEvent:
             robot_2_version_id=robot_2_version_id,
             robot_1_jar_sha256=robot_1_jar_sha256,
             robot_2_jar_sha256=robot_2_jar_sha256,
+            attempt=attempt,
         )
 
     @classmethod
@@ -102,6 +131,8 @@ class BattleEvent:
             robot_2_version_id=message.get('robot_2_version_id'),
             robot_1_jar_sha256=message.get('robot_1_jar_sha256'),
             robot_2_jar_sha256=message.get('robot_2_jar_sha256'),
+            attempt=message.get('attempt'),
+            failure_reason=message.get('failure_reason'),
         )
 
 

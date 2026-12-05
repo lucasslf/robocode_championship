@@ -11,17 +11,11 @@ import {
   type PublicLadders,
 } from "@/lib/api";
 import { donationsUrlFromEnv } from "@/lib/donations";
+import { formatUtc } from "@/lib/format-time";
 import { registerLinkLabel } from "@/lib/registration";
 import { getCurrentUser } from "@/lib/session";
 
 export const metadata: Metadata = { title: "Standings" };
-
-function formatUtc(value: string | null): string | null {
-  if (!value) return null;
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return null;
-  return `${date.toISOString().slice(0, 16).replace("T", " ")} UTC`;
-}
 
 export default async function HomePage({
   searchParams,
@@ -62,15 +56,23 @@ export default async function HomePage({
             </Link>
           ) : (
             <>
-              <Link className="button" href="/login">
-                Log in
-              </Link>
-              <Link className="button secondary" href="/register">
+              <Link className="button" href="/register">
                 {registerLinkLabel(inviteRequired)}
+              </Link>
+              <Link className="button secondary" href="/login">
+                Log in
               </Link>
             </>
           )}
         </p>
+        {!user && (
+          <p className="tip">
+            {inviteRequired
+              ? "You will need an invite code to register, and a "
+              : "You will need a "}
+            self-contained robot jar (max 1 MB) to upload.
+          </p>
+        )}
       </section>
 
       <section aria-labelledby="standings-heading" className="stack">

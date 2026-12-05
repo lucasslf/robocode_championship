@@ -20,9 +20,12 @@ export default async function HelpPage() {
         <h2>Getting started</h2>
         <ol>
           <li>
-            {inviteRequired
-              ? "Register with an invite code, then log in."
-              : "Register an account, then log in."}
+            <Link href="/register">
+              {inviteRequired
+                ? "Register with an invite code"
+                : "Register an account"}
+            </Link>
+            , then log in.
           </li>
           <li>
             Go to <Link href="/robots">My robots</Link> and upload a robot
@@ -105,7 +108,9 @@ export default async function HelpPage() {
           to be corrected, or ask for it to be removed.
         </p>
         <ol>
-          <li>Register an account here.</li>
+          <li>
+            <Link href="/register">Register an account here</Link>.
+          </li>
           <li>
             {contact ? (
               <>

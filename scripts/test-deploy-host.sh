@@ -263,6 +263,10 @@ rm -f "$STATE/up.log"
 check "backup abort exits 1" "1" "$?"
 check "backup abort attempts compose up" "yes" \
   "$([ -s "$STATE/up.log" ] && echo yes || echo no)"
+# The monitor (scripts/monitor-host.py) alerts on this file.
+check "backup abort records last-deploy status" "yes" \
+  "$(grep -q '"status":"backup_aborted"' \
+     "$DEPLOY_ROOT/.last-deploy.json" && echo yes || echo no)"
 rm -f "$STATE/fail-mysqldump"
 
 # --- drill 8: IMDS firewall rules (#155) ----------------------------

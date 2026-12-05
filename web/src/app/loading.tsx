@@ -4,7 +4,7 @@ export default function Loading() {
       <p>
         <strong>Loading…</strong>
       </p>
-      <p className="muted">Fetching the latest ladder and robot data.</p>
+      <p className="muted">Fetching the latest data.</p>
       <div aria-hidden="true" className="skeleton">
         <span />
         <span />

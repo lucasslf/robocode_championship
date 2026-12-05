@@ -305,14 +305,52 @@ def cmd_auth_whoami(client, args):
     return 0
 
 
+# Robot-service catalog pagination bound (one page max).
+_CATALOG_PAGE_LIMIT = 200
+_CATALOG_MAX_PAGES = 500
+
+
+def _list_all_robots(client, owner_id=None):
+    """Every robot in the bounded catalog, paging through.
+
+    `robot list` and opponent name resolution must not silently
+    stop at the first page once the catalog outgrows it."""
+    robots = []
+    seen = set()
+    offset = 0
+    for _page in range(_CATALOG_MAX_PAGES):
+        params = {'limit': _CATALOG_PAGE_LIMIT, 'offset': offset}
+        if owner_id:
+            params['owner_id'] = owner_id
+        path = '/robots/?' + urllib.parse.urlencode(params)
+        batch = client.request(client.robot_url, 'GET', path)
+        if not isinstance(batch, list):
+            raise CliError(
+                'invalid_response',
+                'robot catalog returned a non-list response')
+        for robot in batch:
+            robot_id = robot.get('id') if isinstance(robot, dict) \
+                else None
+            if robot_id is not None:
+                if robot_id in seen:
+                    continue
+                seen.add(robot_id)
+            robots.append(robot)
+        offset += len(batch)
+        if len(batch) < _CATALOG_PAGE_LIMIT:
+            return robots
+    raise CliError(
+        'invalid_response',
+        'robot catalog exceeds the pagination bound')
+
+
 def cmd_robot_list(client, args):
-    path = '/robots/'
+    owner_id = None
     if args.mine:
         me = client.request(client.robot_url, 'GET', '/auth/me',
                             require_key=True)
         owner_id = (me.get('user') or {}).get('id')
-        path += '?' + urllib.parse.urlencode({'owner_id': owner_id})
-    emit(client.request(client.robot_url, 'GET', path))
+    emit(_list_all_robots(client, owner_id=owner_id))
     return 0
 
 
@@ -361,7 +399,7 @@ def _resolve_opponent(client, vs):
         return vs
     except ValueError:
         pass
-    robots = client.request(client.robot_url, 'GET', '/robots/')
+    robots = _list_all_robots(client)
     matches = [r for r in robots if r.get('name') == vs]
     if not matches:
         raise CliError('robot_not_found',
