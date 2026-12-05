@@ -219,6 +219,12 @@ services:
             dockerfile: battle-service/Dockerfile
         environment:
             - BATTLE_ROLE=runner
+            # Phase 2 (out-of-process robots) kill-switch, default
+            # false: while off, no Phase 2 protocol path is
+            # reachable in the runner (docs/phase2-design.md).
+            # Enabling it today only unblocks the slice-1 codec;
+            # it does not wire Phase 2 into battles.
+            - PHASE2_ROBOTS_ENABLED=${PHASE2_ROBOTS_ENABLED:-false}
             - EVENT_SIGNING_KEYS=${EVENT_SIGNING_KEYS:-championship-service=dev-championship-secret-change-me,battle-service=dev-battle-secret-change-me-0000,robot-service=dev-robot-secret-change-me-00000}
             - EVENT_SIGNING_KEY_ID=battle-service
             # Slice 5 + #85 sandbox OS hardening: per-battle

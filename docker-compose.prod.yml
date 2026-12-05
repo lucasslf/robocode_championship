@@ -224,6 +224,11 @@ services:
             # docker-compose.yml).
             - BATTLE_SANDBOX_FIREWALL=required
             - BATTLE_ALLOW_IN_PROCESS_BATTLES=false
+            # Phase 2 kill-switch (docs/phase2-design.md): default
+            # false, and prod stays false until Phase 2 is
+            # deliberately enabled in the host .env. While off, no
+            # Phase 2 protocol path is reachable in the runner.
+            - PHASE2_ROBOTS_ENABLED=${PHASE2_ROBOTS_ENABLED:-false}
             - BATTLE_QUEUE_CAPACITY=${BATTLE_QUEUE_CAPACITY:-512}
             - ROBOT_JAR_CACHE_MAX_BYTES=${ROBOT_JAR_CACHE_MAX_BYTES:-402653184}
             - EVENT_SIGNING_KEYS=${EVENT_SIGNING_KEYS:?set EVENT_SIGNING_KEYS in .env}

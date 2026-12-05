@@ -28,4 +28,9 @@ if [ "$1" = "demo" ]; then
 fi
 
 echo "== running EngineSelfTest =="
-exec java -cp "$MAIN_OUT:$TEST_OUT" lucasslf.battle_engine.EngineSelfTest
+# PHASE2_ROBOTS_ENABLED=true for this test process only: the Phase 2
+# protocol conformance checks need the kill-switch on (default off
+# everywhere else; the gate checks spawn child JVMs with it
+# unset/false/invalid to prove the off state blocks). Phase 1
+# checks do not read the flag.
+PHASE2_ROBOTS_ENABLED=true exec java -cp "$MAIN_OUT:$TEST_OUT" lucasslf.battle_engine.EngineSelfTest
