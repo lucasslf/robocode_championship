@@ -1,6 +1,7 @@
 import base64
 import hashlib
 import json
+import threading
 import time
 from datetime import timezone, timedelta
 from uuid import uuid4
@@ -29,8 +30,12 @@ PUBLIC_KEY = base64.urlsafe_b64encode(
 
 
 @pytest.fixture()
-def app(monkeypatch):
-    monkeypatch.setenv('CHAMPIONSHIP_DATABASE_URL', 'sqlite://')
+def app(monkeypatch, tmp_path):
+    # File-backed like prod: in-memory SQLite is per-connection,
+    # so threaded requests would each see a different database.
+    monkeypatch.setenv(
+        'CHAMPIONSHIP_DATABASE_URL',
+        'sqlite:///' + str(tmp_path / 't.db'))
     monkeypatch.setenv('AUTH_VERIFY_PUBLIC_KEY', PUBLIC_KEY)
     flask_app = Flask(__name__)
     init_db(flask_app)
@@ -327,6 +332,35 @@ class TestScheduler:
         third = public_ladders.schedule_battles(
             producer, config=config, sync=False)
         assert third['scheduled'] == 1  # one slot freed
+
+    def test_concurrent_schedulers_respect_max_pending(self, app):
+        robots = [_robot(f'H{i}') for i in range(4)]
+        public_ladders.sync_memberships(robots)
+        producer = FakeProducer()
+        config = LadderConfig(battles_per_pairing=10,
+                              scheduler_max_pending=3)
+        barrier = threading.Barrier(2)
+        summaries = [None, None]
+        errors = []
+
+        def run(index):
+            try:
+                with app.app_context():
+                    barrier.wait(timeout=10)
+                    summaries[index] = public_ladders.schedule_battles(
+                        producer, config=config, sync=False)
+            except Exception as error:
+                errors.append(error)
+
+        threads = [threading.Thread(target=run, args=(i,))
+                   for i in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=30)
+        assert not errors, errors
+        assert sum(s['scheduled'] for s in summaries) == 3
+        assert len(producer.events) == 3
 
     def test_stale_pending_expires_and_frees_cap(self, app):
         from datetime import datetime, timedelta, timezone

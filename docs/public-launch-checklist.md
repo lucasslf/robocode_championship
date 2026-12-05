@@ -191,7 +191,10 @@ limit beyond the recording endpoint's concurrency cap.
   accounts, so this section depends on the section 3 decision.
 - [ ] Alerting on 429/quota-hit rates and scheduler pending
   depth, so abuse or a runaway client is visible before the
-  bill is.
+  bill is. (Pending-depth/stall side is covered by the host
+  monitor's battle-stall check, `docs/monitoring-alerting.md`;
+  429/quota rates still need a counters/metrics surface — rate
+  limits are in-process with nothing to scrape.)
 
 Done when: production limits are set deliberately (not inherited
 defaults), the battle-budget gap is closed or explicitly waived
@@ -285,10 +288,19 @@ rotate at 10 MB × 3.
   bundles have no lifecycle expiry). Decide the acceptable
   data-loss window, verify the S3 copy actually lands, and
   add a scheduled backup if deploys can gap for weeks.
+  (Backup *age* now alerts via the host monitor — warn 72h /
+  crit 168h — but that creates no backups; see
+  `docs/monitoring-alerting.md`.)
 - [ ] **Gate:** production monitoring/alerting beyond deploy
   health: scheduler stall (standings stop updating), disk
   fill, container restart loops, and deploy failure must
-  reach the owner without someone loading the site.
+  reach the owner without someone loading the site. Repo-side
+  plumbing exists (`docs/monitoring-alerting.md`: host monitor
+  + systemd timer templates, external uptime workflow,
+  deploy-failure status/webhook); this gate closes only when
+  the timer is installed on the live host, an alert channel
+  (webhook and/or GitHub notifications) is configured, and a
+  test alert + recovery have been seen end to end.
 - [ ] Growth check: MySQL (accounts/robots), SQLite read model
   (results), Kafka topics, and jar volume at public scale;
   name the first thing that fills and its alarm.

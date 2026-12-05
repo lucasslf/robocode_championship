@@ -7,6 +7,9 @@ __pycache__/
 *.pyc
 .DS_Store
 .env
+# Host monitoring state (scripts/monitor-host.py, deploy-host.sh).
+/.monitor-state.json
+/.last-deploy.json
 target/
 .idea/
 

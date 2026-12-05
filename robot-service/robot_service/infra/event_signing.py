@@ -33,6 +33,7 @@ SIGNATURE_HEADER = 'x-event-signature'
 EVENT_PRODUCERS = {
     'BattleCreated': 'championship-service',
     'BattleFinished': 'battle-service',
+    'BattleFailed': 'battle-service',
     'RobotCreated': 'robot-service',
     'ChampionshipCreated': 'championship-service',
     'ChampionshipStarted': 'championship-service',
