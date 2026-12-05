@@ -44,6 +44,12 @@ public class FileSystemRecordingStore extends GzippedRecordingStore {
             throws IOException {
         Path target = pathFor(key);
         Files.createDirectories(target.getParent());
+        // Issue #103: runner (root) writes, API (battleapi) reads
+        // and retention-prunes; the shared fs volume needs a
+        // writable directory for both. Prod uses S3 instead.
+        Files.setPosixFilePermissions(target.getParent(),
+                java.nio.file.attribute.PosixFilePermissions
+                        .fromString("rwxrwxrwx"));
         // Write-then-rename in the same directory: a concurrent
         // replay never sees a half-written recording.
         Path temp = Files.createTempFile(
