@@ -70,6 +70,7 @@ final class SandboxBattleRunner {
     static final String XMX_ENV = "BATTLE_SANDBOX_XMX";
     static final String UID_ENV = "BATTLE_SANDBOX_UID";
     static final String NETNS_ENV = "BATTLE_SANDBOX_NETNS";
+    static final String JVM_FLAGS_ENV = "BATTLE_SANDBOX_JVM_FLAGS";
 
     static final String DEFAULT_ENGINE_JAR = "/battle-engine.jar";
     static final long DEFAULT_DEADLINE_SECONDS = 180;
@@ -79,6 +80,19 @@ final class SandboxBattleRunner {
     // rounds: generous headroom over observed pace, still bounded.
     static final long DEFAULT_DEADLINE_PER_ROUND_SECONDS = 25;
     static final String DEFAULT_XMX = "512m";
+    /**
+     * C1-only compilation: the sandbox JVM is short-lived and
+     * CPU-capped, so C2 compiler threads compete with the robots
+     * for the same cores and the optimized code arrives too late
+     * to pay for itself. Benchmarked 2026-12-04 (5-round elite
+     * battle, 1.5 shared CPUs): default tiered ~39s, C1-only
+     * ~31s consistently. Trade-off: robot code runs less
+     * optimized, so within the per-turn CPU budget robots do
+     * somewhat less work than in a long-lived JVM — the budget,
+     * not the JIT, is the throughput lever (design doc).
+     */
+    static final List<String> DEFAULT_JVM_FLAGS =
+            List.of("-XX:TieredStopAtLevel=1");
     /** Matches the sandbox user created in battle-service/Dockerfile. */
     static final int DEFAULT_SANDBOX_UID = 10001;
 
@@ -145,6 +159,7 @@ final class SandboxBattleRunner {
     private final RecordingStore recordingStore;
     private final Integer sandboxUid;
     private final NetnsMode netnsMode;
+    private final List<String> jvmFlags;
 
     SandboxBattleRunner(Path engineJar, Duration baseDeadline,
                         Duration deadlinePerRound, String xmx,
@@ -157,6 +172,16 @@ final class SandboxBattleRunner {
                         Duration deadlinePerRound, String xmx,
                         RecordingStore recordingStore,
                         Integer sandboxUid, NetnsMode netnsMode) {
+        this(engineJar, baseDeadline, deadlinePerRound, xmx,
+                recordingStore, sandboxUid, netnsMode,
+                DEFAULT_JVM_FLAGS);
+    }
+
+    SandboxBattleRunner(Path engineJar, Duration baseDeadline,
+                        Duration deadlinePerRound, String xmx,
+                        RecordingStore recordingStore,
+                        Integer sandboxUid, NetnsMode netnsMode,
+                        List<String> jvmFlags) {
         this.engineJar = engineJar;
         this.baseDeadline = baseDeadline;
         this.deadlinePerRound = deadlinePerRound;
@@ -164,6 +189,7 @@ final class SandboxBattleRunner {
         this.recordingStore = recordingStore;
         this.sandboxUid = sandboxUid;
         this.netnsMode = netnsMode;
+        this.jvmFlags = jvmFlags;
     }
 
     static Path engineJarFromEnv(Map<String, String> env) {
@@ -244,6 +270,41 @@ final class SandboxBattleRunner {
     }
 
     /**
+     * Extra sandbox JVM flags: unset means {@link #DEFAULT_JVM_FLAGS},
+     * {@code off} means none, otherwise a whitespace-separated list.
+     * Only tuning flags are accepted ({@code -XX:...}, {@code -Xss},
+     * {@code -Xms}); anything that could change what code runs
+     * ({@code -jar}, {@code -cp}, agents, {@code -D} properties)
+     * invalidates the whole value and falls back to the default.
+     * Note {@code -Xverify:none} is deliberately not accepted:
+     * bytecode verification is part of the sandbox's defense
+     * against malformed robot jars, and it measured no faster.
+     */
+    static List<String> jvmFlagsFromEnv(Map<String, String> env) {
+        String value = env.get(JVM_FLAGS_ENV);
+        if (value == null || value.isBlank()) {
+            return DEFAULT_JVM_FLAGS;
+        }
+        String trimmed = value.trim();
+        if (trimmed.equalsIgnoreCase("off")
+                || trimmed.equalsIgnoreCase("none")) {
+            return List.of();
+        }
+        List<String> flags = List.of(trimmed.split("\\s+"));
+        for (String flag : flags) {
+            if (!flag.matches("-XX:[+-]?[A-Za-z][A-Za-z0-9]*"
+                    + "(=[A-Za-z0-9_.,%+-]+)?")
+                    && !flag.matches("-X(ss|ms)[0-9]+[kKmMgG]")) {
+                System.err.println("WARNING: ignoring invalid "
+                        + JVM_FLAGS_ENV + "=" + value
+                        + ", using " + DEFAULT_JVM_FLAGS);
+                return DEFAULT_JVM_FLAGS;
+            }
+        }
+        return flags;
+    }
+
+    /**
      * Sandbox UID from the environment: unset means the default
      * unprivileged UID, {@code off} disables the drop (sandbox
      * runs as the supervisor's UID — loud warning at startup),
@@ -310,13 +371,16 @@ final class SandboxBattleRunner {
         return env;
     }
 
-    static List<String> buildCommand(Path javaBinary, String xmx, Path engineJar,
+    static List<String> buildCommand(Path javaBinary, String xmx,
+                                     List<String> jvmFlags, Path engineJar,
                                      Path tempDir, UUID battleId,
                                      Path robotJar1, Path robotJar2,
                                      BattleConfig config, Path recordingFile) {
         List<String> command = new ArrayList<>(List.of(
                 javaBinary.toString(),
-                "-Xmx" + xmx,
+                "-Xmx" + xmx));
+        command.addAll(jvmFlags);
+        command.addAll(List.of(
                 "-Djava.io.tmpdir=" + tempDir,
                 "-jar", engineJar.toAbsolutePath().toString(),
                 battleId.toString(),
@@ -713,7 +777,7 @@ final class SandboxBattleRunner {
             Path recordingFile = tempDir.resolve("recording.jsonl");
             Path javaBinary = Path.of(System.getProperty("java.home"), "bin", "java");
             List<String> command = wrapCommand(
-                    buildCommand(javaBinary, xmx, engineJar,
+                    buildCommand(javaBinary, xmx, jvmFlags, engineJar,
                             tempDir, battleId, robotJar1, robotJar2, config,
                             recordingFile),
                     plan, deadline);

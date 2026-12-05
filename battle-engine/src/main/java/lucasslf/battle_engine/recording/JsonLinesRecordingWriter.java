@@ -22,14 +22,17 @@ public final class JsonLinesRecordingWriter implements RecordingWriter {
     }
 
     public JsonLinesRecordingWriter(Writer out) {
-        this.out = new BufferedWriter(out);
+        // Large buffer, no per-event flush: a battle records tens
+        // of thousands of events and flushing each one was a
+        // syscall per line. close() flushes; a crashed battle's
+        // recording is invalid either way (no battle_ended).
+        this.out = new BufferedWriter(out, 64 * 1024);
     }
 
     @Override
     public synchronized void writeEvent(String json) throws IOException {
         out.write(json);
         out.write('\n');
-        out.flush();
     }
 
     @Override

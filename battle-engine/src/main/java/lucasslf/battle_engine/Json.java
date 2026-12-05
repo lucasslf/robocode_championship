@@ -44,26 +44,46 @@ final class Json {
         return sb.toString();
     }
 
-    /** Fixed formatting: 4 decimals max, no trailing zeros, no "-0". */
+    /**
+     * Fixed formatting: 4 decimals max, no trailing zeros, no "-0".
+     *
+     * <p>Hand-rolled instead of {@code String.format("%.4f")}:
+     * recording a battle formats tens of thousands of numbers and
+     * Formatter was the top engine-side hotspot for lightweight
+     * robots (JFR, 2026-12-04). Rounding is half-up on the scaled
+     * value, matching %.4f except possibly in the last digit for
+     * values whose binary representation sits exactly on a
+     * 4-decimal boundary — recordings are parsed back as doubles
+     * and the validator is truncation-aware, so that is inert.
+     */
     static String number(double v) {
-        if (Double.isNaN(v) || Double.isInfinite(v)) {
+        if (Double.isNaN(v) || Double.isInfinite(v) || v == 0.0) {
             return "0";
         }
-        if (v == 0.0) {
+        long scaled = Math.round(v * 10_000.0);
+        if (scaled == 0) {
             return "0";
         }
-        String s = String.format(Locale.ROOT, "%.4f", v);
-        int dot = s.indexOf('.');
-        if (dot >= 0) {
-            int end = s.length();
-            while (end > dot + 1 && s.charAt(end - 1) == '0') {
+        StringBuilder sb = new StringBuilder(16);
+        if (scaled < 0) {
+            sb.append('-');
+            scaled = -scaled;
+        }
+        sb.append(scaled / 10_000);
+        long frac = scaled % 10_000;
+        if (frac != 0) {
+            // 4 fraction digits, trailing zeros trimmed.
+            char[] digits = {
+                    (char) ('0' + frac / 1000),
+                    (char) ('0' + frac / 100 % 10),
+                    (char) ('0' + frac / 10 % 10),
+                    (char) ('0' + frac % 10)};
+            int end = 4;
+            while (digits[end - 1] == '0') {
                 end--;
             }
-            if (end == dot + 1) {
-                end--; // drop the dot too
-            }
-            s = s.substring(0, end);
+            sb.append('.').append(digits, 0, end);
         }
-        return s.equals("-0") ? "0" : s;
+        return sb.toString();
     }
 }
