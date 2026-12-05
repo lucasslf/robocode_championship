@@ -36,6 +36,11 @@ jobs:
           pip install -r championship-service/requirements.txt
           pip install pytest-cov ruff
 
+      - name: Check battle-runner seccomp profile
+        # Guards the custom profile's denied/required syscall sets;
+        # the smoke job then proves it live in the runner container.
+        run: python3 scripts/check-seccomp-profile.py
+
       - name: Lint Python (pyflakes rules only)
         # Full ruff has 89 findings on this 2021-era codebase, mostly
         # import order and style; the pyflakes subset (unused imports,

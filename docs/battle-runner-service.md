@@ -512,8 +512,8 @@ validation deadline are unchanged.
      prod needs a deliberate platform change: cap_add
      SYS_ADMIN on battle-runner (netns-then-drop) or relaxed
      seccomp/AppArmor (drop-then-userns); neither taken yet.
-     Residuals after #85 (below): no custom seccomp allowlist
-     beyond the inherited container profile, no hidepid
+     Residuals after #85 (below): custom seccomp profile since
+     landed (see residuals bullet at the end), no hidepid
      (sandbox can see supervisor process metadata in /proc,
      though not other battles' files), no cgroup pids/memory
      limits beyond heap + prlimit + container CPU cap, and
@@ -604,15 +604,59 @@ validation deadline are unchanged.
   per-battle temp-dir quota (320 MiB: recording/stdout/stderr
   caps + scratch) and compose mounts /tmp as size-capped tmpfs
   (1 GiB, noexec/nosuid/nodev) with a read-only rootfs and a
-  supervisor-only jar-cache tmpfs. The inherited container
-  seccomp filter is verified from /proc/self/status at startup
-  (Docker's default profile; no custom allowlist yet).
+  supervisor-only jar-cache tmpfs.
   `BATTLE_SANDBOX_ISOLATION=required` in compose/prod fails
   startup and battles closed if the UID pool, process group,
-  prlimit, tmpfs cap, or seccomp filter is missing; the startup
-  `SANDBOX ISOLATION:` line reports each control and
-  `required-controls=ok|MISSING[...]`. Smoke and deploy health
-  assert the line. Residuals: hidepid unavailable without
-  CAP_SYS_ADMIN (process metadata visible, files are not),
-  seccomp is the broad container profile, and shared-JVM
-  Phase-1 limits remain (see review).
+  prlimit, tmpfs cap, or custom seccomp profile (below) is
+  missing; the startup `SANDBOX ISOLATION:` line reports each
+  control and `required-controls=ok|MISSING[...]`. Smoke and
+  deploy health assert the line. Residuals: hidepid unavailable
+  without CAP_SYS_ADMIN (process metadata visible, files are
+  not) and shared-JVM Phase-1 limits remain (see review).
+- **Custom seccomp profile**: compose applies
+  `battle-service/seccomp/battle-runner.json` to the
+  battle-runner container via `security_opt`
+  (`seccomp=./battle-service/seccomp/battle-runner.json`, path
+  relative to the compose file; repeated in the prod override
+  because `security_opt` replaces rather than merges). Docker
+  profiles are per-container, not per-process, so the profile
+  covers the supervisor JVM, entrypoint iptables, and the
+  sandbox JVMs that inherit it — it cannot deny syscalls the
+  supervisor itself needs (`execve` to spawn battles,
+  `socket`/`connect` for Kafka/Mongo/S3), which a sandbox escape
+  therefore retains (bounded by the leased UID, empty caps,
+  no_new_privs, and the UID firewall). Within that constraint it
+  is Docker's default allowlist trimmed of: ptrace and
+  process_vm_readv/writev (default-allowed on kernel >= 4.8),
+  memfd_create/memfd_secret + execveat (fileless exec bypassing
+  the noexec tmpfs), SysV and POSIX IPC (cross-battle
+  persistence/covert channels), kernel AIO, mknod, pidfd,
+  pkey_*, fanotify, mount-info and time-adjust calls, exotic
+  socket families (only AF_UNIX/AF_INET/AF_INET6/AF_NETLINK
+  remain), and every cap-gated allow except namespace creation
+  (`clone`/`clone3`/`setns`/`unshare` under CAP_SYS_ADMIN for
+  the netns chain, NUMA policy under CAP_SYS_NICE) — cap gates
+  resolve from the container cap set at creation, so trimming
+  them protects the sandbox even if a cap is added later.
+  Verification is fail-closed and probe-based, not declarative:
+  `/proc/self/status` only proves *a* filter exists, so the
+  image carries `/usr/local/bin/seccomp-probe`
+  (`battle-service/seccomp/seccomp-probe.c`), which exits 0 only
+  if ptrace, process_vm_readv, memfd_create, and execveat all
+  fail with EPERM (denied here, allowed by Docker's default).
+  The supervisor runs it at startup; filters are inherited
+  across fork/exec and UID drops and cannot be removed, so a
+  pass proves the sandbox denials. The isolation line reports
+  `seccomp=custom-profile` only on a probe pass, and
+  `BATTLE_SANDBOX_ISOLATION=required` fails startup/battles
+  closed otherwise (e.g. if `security_opt` is dropped and the
+  default profile silently takes over).
+  `scripts/check-seccomp-profile.py` guards the profile's
+  denied/required syscall sets in CI, and smoke re-runs the
+  probe inside the runner container. The API role keeps Docker's
+  default profile (no sandbox, no spawn). Residual: a tighter
+  sandbox-only filter (denying execve/socket to robot code)
+  needs a per-process launcher that installs seccomp before
+  exec'ing the sandbox JVM — and even then execve must stay
+  allowed for that final exec — or JNI in-process JVM startup;
+  not taken yet.

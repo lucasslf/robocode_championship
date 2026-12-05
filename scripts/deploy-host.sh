@@ -115,6 +115,8 @@ health_once() {
     || { echo "health: sandbox isolation line missing"; return 1; }
   grep -q 'required-controls=ok' <<<"$runner_logs" \
     || { echo "health: sandbox required controls not ok"; return 1; }
+  grep -q 'seccomp=custom-profile' <<<"$runner_logs" \
+    || { echo "health: custom seccomp profile not verified"; return 1; }
   grep -q 'SANDBOX FIREWALL: uid=10001-10064 OUTPUT DROP installed' <<<"$runner_logs" \
     || { echo "health: sandbox firewall line missing"; return 1; }
   return 0
