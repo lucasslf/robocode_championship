@@ -1,9 +1,9 @@
 # Battle runner service — design
 
 Status: proposal, 2026-12-04, adversarially reviewed same day.
-Slice 1 (sandbox process per battle, below) implemented 2026-12-04;
-slice 2 (recording validator in the supervisor, below) implemented
-2026-12-04; the rest is still proposal.
+Slices 1-4 implemented 2026-12-04 (sandbox process, recording
+validator, jar hash verification, runner/API role split — below);
+the rest is still proposal.
 
 **Hard gate**: strictly anti-cheating results are only achievable
 when the engine runs on the trusted side and each robot is its own
@@ -305,7 +305,7 @@ enforced at enqueue time, not in the runner.
      at `BATTLE_ENGINE_JAR` (default `/battle-engine.jar`, copied
      into the runtime image); missing jar falls back to in-process
      with a loud log (dev/tests only). Still missing from the
-     design: separate runner service/queue, network namespace,
+     design: network namespace,
      distinct UID/seccomp, recording to object storage, forfeit
      semantics (timeout/crash currently
      just fails the battle, no BattleFinished).
@@ -346,6 +346,33 @@ enforced at enqueue time, not in the runner.
      hash (legacy event/robot whose jar could not be re-hashed)
      warns and proceeds for now. Jars are still fetched by URL,
      not yet by content hash from object storage.
+   - Slice 4 (done 2026-12-04): runner/API role split. The same
+     battle-service image runs as `BATTLE_ROLE=runner` (consumes
+     BattleCreated/RobotCreated, runs sandbox battles, publishes
+     BattleFinished, writes recordings, no web server) or
+     `BATTLE_ROLE=api` (recording HTTP API + retention job, never
+     consumes battles); unset = all-in-one for dev/tests. Compose
+     runs one of each (`battle-service` = api, `battle-runner` =
+     runner, CPU/heap budget on the runner); scale with
+     `docker compose up -d --scale battle-runner=N`. Replicas
+     share the `battle-service` Kafka consumer group. BattleCreated
+     moved to a dedicated `robot-championship.battles` topic with
+     8 partitions (created by the `kafka-init` one-shot before any
+     producer can auto-create it with 1; `BATTLE_TOPIC_PARTITIONS`
+     overrides), so up to 8 replicas get parallel work — beyond
+     that, raise partitions first. The shared championships topic
+     deliberately stays single-partition: event ordering and
+     championship-service's partition-0 event-store replay depend
+     on it, so partitioning it would break both. Caveat:
+     `kafka-init` uses `--if-not-exists` and does not raise
+     partitions on an existing topic; if the battles topic ever
+     exists with fewer, increase in place (partitions can only
+     grow): `kafka-topics.sh --bootstrap-server <broker> --alter
+     --topic robot-championship.battles --partitions 8`. The
+     runner still listens on the championships topic for
+     BattleCreated queued before the switch. Jar cache is
+     container-local per replica (re-download + hash verify on
+     demand); Mongo is shared by both roles.
 3. Signing: platform signs requests, supervisor signs results
    (keys in SSM/KMS; sandbox never sees them).
 4. Re-run audit job: sample + suspicious results.

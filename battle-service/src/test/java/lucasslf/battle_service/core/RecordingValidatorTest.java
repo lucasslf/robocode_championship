@@ -104,6 +104,19 @@ class RecordingValidatorTest {
     }
 
     @Test
+    void energyCappedShotPowerZeroPasses(@TempDir Path dir) throws Exception {
+        // Engine caps shot power at remaining energy; a nearly-dead
+        // robot's final shot records power 0.0 and must not fail.
+        List<String> lines = validRecording();
+        lines.add(2, "{\"type\":\"shot\",\"battleId\":\"" + BATTLE_ID
+                + "\",\"round\":1,\"turn\":0,\"robot\":\"test.B\","
+                + "\"power\":0,\"x\":200,\"y\":200,\"heading\":0}");
+        assertEquals(2, RecordingValidator.validate(
+                writeRecording(dir, lines),
+                BATTLE_ID, CONFIG, stdoutResults()).size());
+    }
+
+    @Test
     void validSyntheticRecordingPasses(@TempDir Path dir) throws Exception {
         List<BattleResult> results = RecordingValidator.validate(
                 writeRecording(dir, validRecording()),

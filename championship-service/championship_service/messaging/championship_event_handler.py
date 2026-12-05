@@ -56,6 +56,12 @@ class ChampionshipKafkaListener(threading.Thread):
                         robot_1_jar_sha256=pair[0].get('jar_sha256'),
                         robot_2_jar_sha256=pair[1].get('jar_sha256'),
                     )
+                    # BattleCreated now travels on the battles
+                    # topic, which this listener does not consume,
+                    # so record the pending battle directly (the
+                    # public-ladder path already does the same).
+                    if self._recorder is not None:
+                        self._recorder(battle_created)
                     self._producer.send(battle_created)
         if 'BattleFinished' == event.event:
             logger.info('-----------------battle result --------------')

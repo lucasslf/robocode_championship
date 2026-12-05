@@ -31,6 +31,7 @@ import java.util.UUID;
  * a battle or lose its BattleFinished event.
  */
 @Component
+@lucasslf.battle_service.RunnerRole
 public class MongoRecordingStore implements RecordingStore {
 
     static final String COLLECTION = "battle_recordings";

@@ -152,3 +152,34 @@ class TestDecodeMessage:
 
     def test_malformed_message_returns_none(self):
         assert decode_message({}) is None
+
+
+class TestBattleTopicRouting:
+    """Slice 4: BattleCreated travels on the partitioned battles
+    topic; the handler records the pending battle itself since its
+    listener no longer sees BattleCreated come back."""
+
+    def test_started_records_each_battle_created(self):
+        recorder = MagicMock()
+        listener = ChampionshipKafkaListener(
+            MagicMock(), MagicMock(), MagicMock(), recorder=recorder)
+        listener._handle_event(ChampionshipEvent.championship_started(
+            uuid4(), [uuid4(), uuid4()]))
+        recorded = [call[0][0].event
+                    for call in recorder.call_args_list]
+        assert recorded == ['ChampionshipStarted', 'BattleCreated']
+
+    def test_producer_routes_battle_created_to_battles_topic(self):
+        from unittest.mock import patch
+        from championship_service.infra.kafka import (
+            ChampionshipKafkaProducer)
+        producer = ChampionshipKafkaProducer.__new__(
+            ChampionshipKafkaProducer)
+        battle = BattleEvent.battle_created(uuid4(), uuid4(), uuid4())
+        other = ChampionshipEvent.championship_started(uuid4(), [])
+        with patch('championship_service.infra.kafka.KafkaProducer.send') as send:
+            producer.send(battle)
+            producer.send(other)
+        topics = [call[0][0] for call in send.call_args_list]
+        assert topics == ['robot-championship.battles',
+                          'robot-championship.championships']

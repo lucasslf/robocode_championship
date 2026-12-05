@@ -12,6 +12,7 @@ import java.net.MalformedURLException;
 import java.net.URL;
 
 @Component
+@lucasslf.battle_service.RunnerRole
 public class RobotService {
 
     @Autowired

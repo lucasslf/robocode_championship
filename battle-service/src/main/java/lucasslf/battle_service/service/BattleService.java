@@ -7,6 +7,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 @Component
+@lucasslf.battle_service.RunnerRole
 public class BattleService {
 
     @Autowired

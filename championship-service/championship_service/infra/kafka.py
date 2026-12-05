@@ -19,7 +19,16 @@ class ChampionshipKafkaProducer(KafkaProducer):
         )
 
     def send(self, value):
-        return super().send('robot-championship.championships', value)
+        # BattleCreated goes to its own partitioned topic (battle
+        # runner slice 4) so runner replicas can split battles
+        # across partitions. The shared championships topic stays
+        # single-partition: event ordering and the partition-0
+        # replay below depend on it. Everything else (including
+        # BattleFinished coming back) stays on championships.
+        topic = ('robot-championship.battles'
+                 if getattr(value, 'event', None) == 'BattleCreated'
+                 else 'robot-championship.championships')
+        return super().send(topic, value)
 
 
 class ChampionshipKafkaConsumer(KafkaConsumer):

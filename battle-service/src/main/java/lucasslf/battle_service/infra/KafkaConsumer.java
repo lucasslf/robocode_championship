@@ -2,6 +2,7 @@ package lucasslf.battle_service.infra;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import lucasslf.battle_service.RunnerRole;
 import lucasslf.battle_service.event.BattleCreatedEvent;
 import lucasslf.battle_service.event.RobotCreatedEvent;
 import lucasslf.battle_service.service.BattleService;
@@ -16,6 +17,7 @@ import java.util.UUID;
 
 
 @Component
+@RunnerRole
 public class KafkaConsumer {
 
     static String BATTLE_CREATED_EVENT = "BattleCreated";
@@ -29,8 +31,24 @@ public class KafkaConsumer {
 
 
 
+    // BattleCreated moved to its own topic (slice 4) so it can be
+    // partitioned for runner replicas; the shared championships
+    // topic must stay single-partition (ordering + the partition-0
+    // event-store replay in championship-service). The legacy
+    // championships listener stays so battles queued before the
+    // switch still run; producers send BattleCreated to exactly
+    // one of the two topics, never both.
+    @KafkaListener(topics = "robot-championship.battles", groupId = "battle-service")
+    public void listenToBattleEvents(@Payload String event) throws Exception {
+        handleChampionshipEvent(event);
+    }
+
     @KafkaListener(topics = "robot-championship.championships", groupId = "battle-service")
     public void listenToChampionshipEvents(@Payload String event) throws Exception {
+        handleChampionshipEvent(event);
+    }
+
+    private void handleChampionshipEvent(String event) throws Exception {
         ObjectMapper mapper = new ObjectMapper();
         Map<String, Object> map = mapper.readValue(event, new TypeReference<Map<String, Object>>() {
         });

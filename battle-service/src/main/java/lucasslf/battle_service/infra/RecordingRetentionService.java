@@ -37,6 +37,7 @@ import java.util.List;
  * ObjectId of their earliest event document.
  */
 @Component
+@lucasslf.battle_service.ApiRole
 public class RecordingRetentionService {
 
     private static final Logger log =
