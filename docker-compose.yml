@@ -81,6 +81,10 @@ services:
             # Accounts/auth (app slice 1). Set AUTH_SECRET_KEY (32+ chars)
             # in .env for real use; ADMIN_* seed the first admin once.
             - AUTH_SECRET_KEY=${AUTH_SECRET_KEY:-}
+            # Kafka event signing (issue #83): dev-only default
+            # keys; production requires real ones via .env.
+            - EVENT_SIGNING_KEYS=${EVENT_SIGNING_KEYS:-championship-service=dev-championship-secret-change-me,battle-service=dev-battle-secret-change-me-0000,robot-service=dev-robot-secret-change-me-00000}
+            - EVENT_SIGNING_KEY_ID=robot-service
             - ADMIN_USERNAME=${ADMIN_USERNAME:-}
             - ADMIN_PASSWORD=${ADMIN_PASSWORD:-}
         volumes:
@@ -104,6 +108,8 @@ services:
             # Same shared secret as robot-service: validates JWTs on
             # championship write endpoints (app slice 4).
             - AUTH_SECRET_KEY=${AUTH_SECRET_KEY:-}
+            - EVENT_SIGNING_KEYS=${EVENT_SIGNING_KEYS:-championship-service=dev-championship-secret-change-me,battle-service=dev-battle-secret-change-me-0000,robot-service=dev-robot-secret-change-me-00000}
+            - EVENT_SIGNING_KEY_ID=championship-service
             # Private-ladder permission checks ask robot-service
             # directly (app slice 5).
             - ROBOT_SERVICE_URL=http://robot-service:8080
@@ -184,6 +190,8 @@ services:
             dockerfile: battle-service/Dockerfile
         environment:
             - BATTLE_ROLE=runner
+            - EVENT_SIGNING_KEYS=${EVENT_SIGNING_KEYS:-championship-service=dev-championship-secret-change-me,battle-service=dev-battle-secret-change-me-0000,robot-service=dev-robot-secret-change-me-00000}
+            - EVENT_SIGNING_KEY_ID=battle-service
             # Slice 5 + #85 sandbox OS hardening: per-battle
             # leased UID pool (10001-10064), network namespace if
             # the platform allows it (auto: probed at startup,
