@@ -142,7 +142,22 @@ done
 [ "$BATTLES" -ge 2 ] || { echo "public ladder battle never reached standings"; exit 1; }
 echo "public ladder standings passed (access battles counted: $BATTLES)"
 echo "== visualizer: battle replay page =="
-BATTLE_ID=$($CURL "$CHAMP_URL/public-ladders/human/robots/$ROBOT_A_ID" | json_field "['summary']['latest_battle_id']")
+# The scheduler picks the pairing, so SmokeBotA may not be in the
+# finished public-ladder battle (its latest_battle_id stays null).
+# Try every smoke robot and require a non-null battle id, retrying
+# briefly in case the summary lags the standings.
+BATTLE_ID=""
+for _ in $(seq 1 30); do
+  for ROBOT_ID in "$ROBOT_A_ID" "$ROBOT_B_ID" "$ROBOT_C_ID"; do
+    BATTLE_ID=$($CURL "$CHAMP_URL/public-ladders/human/robots/$ROBOT_ID" \
+      | python3 -c "import sys,json; print(json.load(sys.stdin)['summary'].get('latest_battle_id') or '')" \
+      2>/dev/null || true)
+    [ -n "$BATTLE_ID" ] && [ "$BATTLE_ID" != "None" ] && break 2
+    BATTLE_ID=""
+  done
+  sleep 2
+done
+[ -n "$BATTLE_ID" ] || { echo "no finished public-ladder battle found for visualizer"; exit 1; }
 $CURL "http://localhost:3000/battles/$BATTLE_ID" | grep -q "battle-canvas" || { echo "visualizer page did not render replay"; exit 1; }
 echo "visualizer passed (battle $BATTLE_ID)"
 
