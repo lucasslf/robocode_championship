@@ -61,8 +61,12 @@ MAX_PASSWORD_LENGTH = 256
 DEFAULT_INVITE_EXPIRY_DAYS = 7
 DEFAULT_API_KEY_EXPIRY_DAYS = 365
 MAX_API_KEYS_PER_USER = 20
-API_KEY_SCOPES = ('robots:read', 'robots:write')
-DEFAULT_API_KEY_SCOPES = list(API_KEY_SCOPES)
+# battles:* scopes gate the agent battle API on championship-service
+# (docs/agentic-cli.md); they are never in the default set, so a key
+# only spends battle budget when its creator asked for that scope.
+API_KEY_SCOPES = (
+    'robots:read', 'robots:write', 'battles:read', 'battles:write')
+DEFAULT_API_KEY_SCOPES = ['robots:read', 'robots:write']
 PASSWORD_RESET_TTL_HOURS = 1
 DEFAULT_TOKEN_TTL_HOURS = 24
 MIN_SECRET_LENGTH = 32
