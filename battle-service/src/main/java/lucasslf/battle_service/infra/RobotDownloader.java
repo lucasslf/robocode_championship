@@ -92,6 +92,16 @@ public class RobotDownloader {
                         + maxBytes + " byte download cap");
             }
             temp = Files.createTempFile(baseDir, ".download-", ".tmp");
+            // Temp files are 0600; the sandbox runs as uid 10001
+            // and must read the jar, so widen to 0644 before the
+            // rename (the old FileOutputStream path was 0644).
+            try {
+                Files.setPosixFilePermissions(temp,
+                        java.nio.file.attribute.PosixFilePermissions
+                                .fromString("rw-r--r--"));
+            } catch (UnsupportedOperationException ignored) {
+                // Non-POSIX filesystem: default permissions apply.
+            }
             long total = 0;
             try (InputStream in = connection.getInputStream();
                  OutputStream out = Files.newOutputStream(temp)) {
@@ -181,7 +191,12 @@ public class RobotDownloader {
     }
 
     private static String envOrDefault(String name, String fallback) {
-        String value = System.getenv(name);
+        // System property wins so tests can point the allowlist
+        // at a local server; production uses the environment.
+        String value = System.getProperty(name);
+        if (value == null || value.isBlank()) {
+            value = System.getenv(name);
+        }
         return value == null || value.isBlank() ? fallback : value.trim();
     }
 
