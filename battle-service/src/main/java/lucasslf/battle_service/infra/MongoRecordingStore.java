@@ -1,46 +1,59 @@
 package lucasslf.battle_service.infra;
 
 import org.bson.Document;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.data.mongodb.core.MongoTemplate;
-import jakarta.annotation.PostConstruct;
 import org.springframework.data.domain.Sort;
+import org.springframework.data.mongodb.core.MongoTemplate;
+import org.springframework.data.mongodb.core.aggregation.Aggregation;
+import org.springframework.data.mongodb.core.aggregation.AggregationOperation;
+import org.springframework.data.mongodb.core.aggregation.AggregationResults;
 import org.springframework.data.mongodb.core.index.Index;
 import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
-import org.springframework.stereotype.Component;
 
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
 import java.util.UUID;
+import java.util.stream.Stream;
 
 /**
- * Stores battle recordings in MongoDB (collection
- * {@code battle_recordings}), one document per event:
- * {@code {battleId, seq, type, round, createdAt, event}}. One document per event, rather
- * than one document per battle, because a full 50-round recording
- * is tens of thousands of lines and would not fit MongoDB's 16 MB
- * document limit. Readers replay a battle by querying
- * {@code battleId} ordered by {@code seq} (see the engine's
- * {@code RecordingReader}).
+ * Legacy recording store: MongoDB collection
+ * {@code battle_recordings}, one document per event:
+ * {@code {battleId, seq, type, round, createdAt, event}}. One
+ * document per event, rather than one document per battle, because
+ * a full 50-round recording is tens of thousands of lines and
+ * would not fit MongoDB's 16 MB document limit.
  *
- * <p>Writes are batched (1000 events per insert) and best-effort:
- * any failure is logged and swallowed — a recording must never fail
- * a battle or lose its BattleFinished event.
+ * <p>Slice 6 moved new recordings to object storage (gzipped
+ * JSONL); this store remains as the read fallback for recordings
+ * written before the switch, and as the whole store when
+ * {@code RECORDING_STORE=mongo}. Writes are batched (1000 events
+ * per insert) and best-effort: any failure is logged and
+ * swallowed — a recording must never fail a battle or lose its
+ * BattleFinished event.
  */
-@Component
-@lucasslf.battle_service.RunnerRole
 public class MongoRecordingStore implements RecordingStore {
 
     static final String COLLECTION = "battle_recordings";
     private static final int BATCH_SIZE = 1000;
+    private static final String QUARANTINE_PREFIX = "quarantine:";
 
-    @Autowired
-    MongoTemplate mongoTemplate;
+    private final MongoTemplate mongoTemplate;
 
-    @PostConstruct
+    public MongoRecordingStore(MongoTemplate mongoTemplate) {
+        this.mongoTemplate = mongoTemplate;
+    }
+
+    @Override
+    public String name() {
+        return "mongo";
+    }
+
     void ensureIndexes() {
         try {
             mongoTemplate.indexOps(COLLECTION).ensureIndex(
@@ -54,7 +67,7 @@ public class MongoRecordingStore implements RecordingStore {
     }
 
     /** Event type from the engine's fixed-order JSON prefix. */
-    static String eventType(String event) {
+    public static String eventType(String event) {
         String prefix = "{\"type\":\"";
         if (!event.startsWith(prefix)) return null;
         int end = event.indexOf('"', prefix.length());
@@ -62,7 +75,7 @@ public class MongoRecordingStore implements RecordingStore {
     }
 
     /** Round from the event JSON, or null when it has none. */
-    static Integer eventRound(String event) {
+    public static Integer eventRound(String event) {
         int at = event.indexOf("\"round\":");
         if (at < 0) return null;
         int start = at + "\"round\":".length();
@@ -78,23 +91,40 @@ public class MongoRecordingStore implements RecordingStore {
     }
 
     @Override
-    public void store(UUID battleId, List<String> events) {
+    public void write(UUID battleId, List<String> events) {
+        writeDocs(battleId.toString(), events.stream());
+    }
+
+    @Override
+    public void quarantine(UUID battleId, Path recordingFile) {
+        // No object storage in mongo mode: quarantined events live
+        // under a quarantine:-prefixed battleId, invisible to
+        // replay and retention listing.
+        try (Stream<String> lines = Files.lines(
+                recordingFile, StandardCharsets.UTF_8)) {
+            writeDocs(QUARANTINE_PREFIX + battleId, lines);
+        } catch (IOException e) {
+            System.err.println("Failed to quarantine recording for "
+                    + "battle " + battleId + ": " + e);
+        }
+    }
+
+    private void writeDocs(String battleId, Stream<String> events) {
         try {
             // Idempotent: a re-executed battle replaces its previous
             // recording instead of interleaving two timelines under
             // overlapping seq numbers.
             mongoTemplate.remove(
-                    new Query(Criteria.where("battleId")
-                            .is(battleId.toString())),
+                    new Query(Criteria.where("battleId").is(battleId)),
                     COLLECTION);
             List<Document> batch = new ArrayList<>(BATCH_SIZE);
-            // One timestamp per recording: retention pruning keys off
-            // it (see RecordingRetentionService).
+            // One timestamp per recording: retention pruning keys
+            // off it.
             Date createdAt = Date.from(Instant.now());
-            int seq = 0;
-            for (String event : events) {
-                Document doc = new Document("battleId", battleId.toString())
-                        .append("seq", seq++)
+            int[] seq = {0};
+            events.forEach(event -> {
+                Document doc = new Document("battleId", battleId)
+                        .append("seq", seq[0]++)
                         .append("createdAt", createdAt)
                         .append("event", event);
                 String type = eventType(event);
@@ -106,7 +136,7 @@ public class MongoRecordingStore implements RecordingStore {
                     mongoTemplate.insert(batch, COLLECTION);
                     batch.clear();
                 }
-            }
+            });
             if (!batch.isEmpty()) {
                 mongoTemplate.insert(batch, COLLECTION);
             }
@@ -114,8 +144,66 @@ public class MongoRecordingStore implements RecordingStore {
             // Best-effort by design: the battle result was already
             // computed by the time the recording is stored, and the
             // BattleFinished event goes out regardless.
-            System.err.println("Failed to store recording for battle " + battleId + ": " + e);
+            System.err.println("Failed to store recording for battle "
+                    + battleId + ": " + e);
             e.printStackTrace(System.err);
         }
+    }
+
+    @Override
+    public Stream<String> readLines(UUID battleId) {
+        Query query = new Query(Criteria.where("battleId")
+                .is(battleId.toString()))
+                .with(Sort.by(Sort.Direction.ASC, "seq"));
+        query.fields().include("event").exclude("_id");
+        return mongoTemplate.stream(query, Document.class, COLLECTION)
+                .map(doc -> doc.getString("event"));
+    }
+
+    @Override
+    public boolean exists(UUID battleId) {
+        return mongoTemplate.exists(
+                new Query(Criteria.where("battleId")
+                        .is(battleId.toString())),
+                COLLECTION);
+    }
+
+    @Override
+    public void delete(UUID battleId) {
+        mongoTemplate.remove(
+                new Query(Criteria.where("battleId")
+                        .is(battleId.toString())),
+                COLLECTION);
+    }
+
+    @Override
+    public List<RecordingInfo> list() {
+        // Earliest event time per battle; legacy documents without
+        // createdAt fall back to their ObjectId timestamp ($toDate).
+        // Raw pipeline stages: the typed aggregation DSL has no
+        // clean spelling for $ifNull with a $toDate fallback.
+        AggregationOperation group = context -> new Document("$group",
+                new Document("_id", "$battleId")
+                        .append("createdAt", new Document("$min",
+                                new Document("$ifNull", List.of(
+                                        "$createdAt",
+                                        new Document("$toDate", "$_id"))))));
+        AggregationOperation sort = context -> new Document("$sort",
+                new Document("createdAt", 1));
+        Aggregation aggregation = Aggregation.newAggregation(group, sort);
+        AggregationResults<Document> results = mongoTemplate.aggregate(
+                aggregation, COLLECTION, Document.class);
+        List<RecordingInfo> recordings = new ArrayList<>();
+        for (Document doc : results.getMappedResults()) {
+            String battleId = String.valueOf(doc.get("_id"));
+            if (battleId.startsWith(QUARANTINE_PREFIX)) {
+                continue;
+            }
+            Object createdAt = doc.get("createdAt");
+            Instant instant = createdAt instanceof Date date
+                    ? date.toInstant() : Instant.EPOCH;
+            recordings.add(new RecordingInfo(battleId, instant));
+        }
+        return recordings;
     }
 }

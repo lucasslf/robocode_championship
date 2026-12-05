@@ -114,6 +114,12 @@ for _ in $(seq 1 300); do
         exit 1
         ;;
     esac
+    # Slice 6: the validated recording lands as gzipped JSONL on
+    # the volume shared between runner and API roles.
+    echo "== recording object storage =="
+    RECORDINGS=$(docker compose exec -T battle-service sh -c 'ls /recordings/recordings/*.jsonl.gz 2>/dev/null' || true)
+    echo "$RECORDINGS"
+    [ -n "$RECORDINGS" ] || { echo "no gzipped recording on shared volume"; exit 1; }
     echo "SMOKE TEST PASSED"
     exit 0
   fi

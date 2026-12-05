@@ -23,3 +23,70 @@ Deploys are serialized (`concurrency: deploy-production`).
 4. GitHub repo variable `ROBOCODE_INSTANCE_ID` = `i-092fb5e97f0dcd2c9`.
 5. GitHub environment `production` (no required reviewers, or
    deploys wait for approval — that defeats auto-deploy).
+
+## Recording object storage (battle-runner slice 6)
+
+Prod compose selects `RECORDING_STORE=s3` for battle-service
+(API) and battle-runner, with the bucket name from
+`RECORDING_S3_BUCKET` in the host `.env` (`/opt/robocode/.env`).
+Until that variable is set, the app logs a loud warning and falls
+back to the Mongo recording store, so deploys are safe before
+this setup exists. One-time setup, in this order (bucket + IAM
+first, env var last — setting the bucket before IAM works would
+make new recording writes fail, best-effort and logged, while
+battles continue):
+
+1. Create a private S3 bucket in ca-central-1 (e.g.
+   `robocode-recordings-<account-id>-ca-central-1`): block all
+   public access, default encryption on. Versioning optional.
+2. Attach this policy to the EC2 instance role (the role in the
+   host's instance profile), scoped to the two prefixes the app
+   uses:
+
+   ```json
+   {
+     "Version": "2012-10-17",
+     "Statement": [
+       {
+         "Sid": "RecordingObjects",
+         "Effect": "Allow",
+         "Action": [
+           "s3:PutObject",
+           "s3:GetObject",
+           "s3:DeleteObject"
+         ],
+         "Resource": [
+           "arn:aws:s3:::<bucket>/recordings/*",
+           "arn:aws:s3:::<bucket>/quarantine/*"
+         ]
+       },
+       {
+         "Sid": "ListRecordingsForRetention",
+         "Effect": "Allow",
+         "Action": "s3:ListBucket",
+         "Resource": "arn:aws:s3:::<bucket>",
+         "Condition": {
+           "StringLike": {
+             "s3:prefix": ["recordings/*", "quarantine/*"]
+           }
+         }
+       }
+     ]
+   }
+   ```
+
+3. Raise the instance metadata hop limit to 2
+   (`aws ec2 modify-instance-metadata-options --instance-id
+   i-092fb5e97f0dcd2c9 --http-put-response-hop-limit 2
+   --http-endpoint enabled`), or containers on the Docker bridge
+   cannot reach IMDS and the SDK credential chain finds no
+   instance-role credentials.
+4. Add `RECORDING_S3_BUCKET=<bucket>` to `/opt/robocode/.env`
+   (region defaults to ca-central-1;
+   `RECORDING_S3_REGION` overrides) and redeploy. Startup logs
+   show `RECORDING STORE: s3+mongo-legacy`. Old Mongo recordings
+   stay replayable via the legacy fallback and age out under
+   retention; new battles write only S3 objects
+   (`recordings/<battleId>.jsonl.gz`, rejected recordings under
+   `quarantine/`).
+5. Rollback: set `RECORDING_STORE=mongo` in `.env` and redeploy.

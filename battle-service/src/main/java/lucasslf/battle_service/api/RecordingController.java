@@ -5,12 +5,9 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
-import org.bson.Document;
+import lucasslf.battle_service.infra.MongoRecordingStore;
+import lucasslf.battle_service.infra.RecordingStore;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.data.domain.Sort;
-import org.springframework.data.mongodb.core.MongoTemplate;
-import org.springframework.data.mongodb.core.query.Criteria;
-import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -23,26 +20,31 @@ import org.springframework.web.server.ResponseStatusException;
 import java.util.List;
 import java.util.TreeMap;
 import java.util.UUID;
+import java.util.stream.Stream;
 
 /**
  * Replay data for the web visualizer (app slice 10).
  *
- * <p>Recordings are stored one event per Mongo document and a full
- * battle is tens of MB, so this endpoint returns one round at a
- * time, downsampled by {@code stride} turns. The web server calls it
- * only after championship-service has authorized the battle result
- * for the viewer (private ladders stay private); battle-service
- * itself is not published outside the compose network.
+ * <p>Recordings are gzipped JSONL in object storage (slice 6;
+ * legacy ones still in Mongo), and a full battle is tens of MB
+ * uncompressed, so this endpoint streams the recording line by
+ * line and returns one round at a time, downsampled by
+ * {@code stride} turns. Only battle_started / round_started /
+ * requested-round turn lines are JSON-parsed; the rest are
+ * skipped by their fixed-order type prefix. The web server calls
+ * it only after championship-service has authorized the battle
+ * result for the viewer (private ladders stay private);
+ * battle-service itself is not published outside the compose
+ * network.
  */
 @RestController
 @lucasslf.battle_service.ApiRole
 public class RecordingController {
 
-    static final String COLLECTION = "battle_recordings";
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
     @Autowired
-    MongoTemplate mongoTemplate;
+    RecordingStore recordingStore;
 
     @GetMapping(value = "/battles/{battleId}/recording",
             produces = MediaType.APPLICATION_JSON_VALUE)
@@ -58,27 +60,10 @@ public class RecordingController {
             throw new ResponseStatusException(
                     HttpStatus.BAD_REQUEST, "stride must be between 1 and 10");
         }
-        String id = battleId.toString();
-        // Indexed type/round fields (see MongoRecordingStore) select
-        // exactly the events the visualizer needs; regexing the event
-        // JSON over a whole recording is far too slow.
-        Criteria wanted = new Criteria().andOperator(
-                Criteria.where("battleId").is(id),
-                new Criteria().orOperator(
-                        Criteria.where("type").is("battle_started"),
-                        Criteria.where("type").is("round_started"),
-                        new Criteria().andOperator(
-                                Criteria.where("type").is("turn"),
-                                Criteria.where("round").is(round))));
-        Query query = new Query(wanted)
-                .with(Sort.by(Sort.Direction.ASC, "seq"));
-        query.fields().include("event").exclude("_id");
-        List<Document> docs = mongoTemplate.find(
-                query, Document.class, COLLECTION);
-        List<String> events = docs.stream()
-                .map(doc -> doc.getString("event"))
-                .toList();
-        JsonNode replay = buildReplay(id, events, round, stride);
+        JsonNode replay;
+        try (Stream<String> events = recordingStore.readLines(battleId)) {
+            replay = buildReplay(battleId.toString(), events, round, stride);
+        }
         if (replay == null) {
             throw new ResponseStatusException(
                     HttpStatus.NOT_FOUND, "recording not found");
@@ -89,46 +74,58 @@ public class RecordingController {
         return ResponseEntity.ok(replay.toString());
     }
 
-    /**
-     * Build the visualizer payload from recording event JSON lines:
-     * battle metadata plus the requested round's turn frames, keeping
-     * every {@code stride}-th turn (and always the round's last).
-     * Returns null when there is no battle_started event.
-     */
     static JsonNode buildReplay(
             String battleId, List<String> events, int round, int stride) {
-        ObjectNode started = null;
-        int rounds = 0;
+        return buildReplay(battleId, events.stream(), round, stride);
+    }
+
+    /**
+     * Build the visualizer payload from a stream of recording event
+     * JSON lines: battle metadata plus the requested round's turn
+     * frames, keeping every {@code stride}-th turn (and always the
+     * round's last). Returns null when there is no battle_started
+     * event. Consumes the stream; the caller closes it.
+     */
+    static JsonNode buildReplay(
+            String battleId, Stream<String> events, int round, int stride) {
+        ObjectNode[] started = {null};
+        int[] rounds = {0};
         // One frame per turn, in turn order. A battle executed twice
-        // (duplicate BattleCreated delivery) stores two recordings
-        // under the same battleId with overlapping seq numbers;
-        // interleaving them made the replay flicker between two
-        // timelines. First frame per turn wins.
+        // (duplicate BattleCreated delivery) once stored two
+        // recordings under the same battleId with overlapping seq
+        // numbers; interleaving them made the replay flicker between
+        // two timelines. First frame per turn wins.
         TreeMap<Integer, JsonNode> byTurn = new TreeMap<>();
-        for (String event : events) {
+        events.forEach(event -> {
+            // Prefix filter before JSON parsing: most lines are
+            // shots/hits/other rounds' turns the visualizer drops.
+            String type = MongoRecordingStore.eventType(event);
+            boolean wanted = "battle_started".equals(type)
+                    || "round_started".equals(type)
+                    || ("turn".equals(type)
+                            && MongoRecordingStore.eventRound(event) != null
+                            && MongoRecordingStore.eventRound(event) == round);
+            if (!wanted) {
+                return;
+            }
             JsonNode node;
             try {
                 node = MAPPER.readTree(event);
             } catch (JsonProcessingException e) {
-                continue; // corrupt line: skip, never fail the replay
+                return; // corrupt line: skip, never fail the replay
             }
-            String type = node.path("type").asText("");
             switch (type) {
-                case "battle_started" -> started = (ObjectNode) node;
-                case "round_started" -> rounds = Math.max(
-                        rounds, node.path("round").asInt(0));
-                case "turn" -> {
-                    if (node.path("round").asInt(0) != round) {
-                        break;
-                    }
-                    byTurn.putIfAbsent(node.path("turn").asInt(0), node);
-                }
+                case "battle_started" -> started[0] = (ObjectNode) node;
+                case "round_started" -> rounds[0] = Math.max(
+                        rounds[0], node.path("round").asInt(0));
+                case "turn" -> byTurn.putIfAbsent(
+                        node.path("turn").asInt(0), node);
                 default -> {
-                    // shots/hits/errors are not visualizer frames
+                    // filtered above
                 }
             }
-        }
-        if (started == null) {
+        });
+        if (started[0] == null) {
             return null;
         }
         ArrayNode frames = MAPPER.createArrayNode();
@@ -148,10 +145,10 @@ public class RecordingController {
         }
         ObjectNode replay = MAPPER.createObjectNode();
         replay.put("battle_id", battleId);
-        replay.set("config", started.path("config"));
-        replay.set("participants", started.path("participants"));
+        replay.set("config", started[0].path("config"));
+        replay.set("participants", started[0].path("participants"));
         replay.put("round", round);
-        replay.put("rounds", Math.max(rounds, round));
+        replay.put("rounds", Math.max(rounds[0], round));
         replay.put("stride", stride);
         replay.set("frames", frames);
         return replay;

@@ -141,7 +141,33 @@ class BattleManagerTest {
                             "http://localhost:8080/_uploads/robots/test.TestBotB_1.0.jar")));
 
             List<String> storedEvents = new ArrayList<>();
-            RecordingStore fakeStore = (battleId, events) -> storedEvents.addAll(events);
+            RecordingStore fakeStore = new RecordingStore() {
+                @Override
+                public void write(UUID battleId, List<String> events) {
+                    storedEvents.addAll(events);
+                }
+
+                @Override
+                public java.util.stream.Stream<String> readLines(
+                        UUID battleId) {
+                    return storedEvents.stream();
+                }
+
+                @Override
+                public boolean exists(UUID battleId) {
+                    return !storedEvents.isEmpty();
+                }
+
+                @Override
+                public void delete(UUID battleId) {
+                    storedEvents.clear();
+                }
+
+                @Override
+                public List<RecordingInfo> list() {
+                    return List.of();
+                }
+            };
             CountDownLatch sent = new CountDownLatch(1);
             AtomicReference<BattleFinishedEvent> captured = new AtomicReference<>();
             doAnswer(invocation -> {

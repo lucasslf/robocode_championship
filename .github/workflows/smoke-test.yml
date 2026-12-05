@@ -221,6 +221,8 @@ jobs:
           env = {n: env_of(svc) for n, svc in services.items()}
           assert env['battle-service']['BATTLE_ROLE'] == 'api', env['battle-service']
           assert env['battle-runner']['BATTLE_ROLE'] == 'runner', env['battle-runner']
+          assert env['battle-service']['RECORDING_STORE'] == 's3', env['battle-service']
+          assert env['battle-runner']['RECORDING_STORE'] == 's3', env['battle-runner']
           print('prod compose ok:', published)
           PYEOF
 

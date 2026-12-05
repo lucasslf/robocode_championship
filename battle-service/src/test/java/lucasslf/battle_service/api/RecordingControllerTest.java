@@ -56,6 +56,29 @@ class RecordingControllerTest {
     }
 
     @Test
+    void buildsReplayFromStreamSkippingIrrelevantEvents() {
+        // Slice 6: replay streams the gzipped JSONL and only the
+        // requested round's turns become frames; shots/hits/other
+        // rounds are skipped without JSON parsing.
+        java.util.stream.Stream<String> events =
+                java.util.stream.Stream.of(
+                        "{\"type\":\"battle_started\",\"battleId\":\"b1\","
+                                + "\"config\":{},\"participants\":[\"A\",\"B\"]}",
+                        "{\"type\":\"round_started\",\"round\":1}",
+                        turn(1, 0),
+                        "{\"type\":\"shot\",\"round\":1,\"turn\":0}",
+                        turn(1, 1), turn(1, 2),
+                        "{\"type\":\"round_started\",\"round\":2}",
+                        turn(2, 0));
+        JsonNode replay = RecordingController.buildReplay(
+                "b1", events, 1, 2);
+        assertEquals(2, replay.path("rounds").asInt());
+        assertEquals(2, replay.path("frames").size());
+        assertEquals(0, replay.path("frames").get(0).path("turn").asInt());
+        assertEquals(2, replay.path("frames").get(1).path("turn").asInt());
+    }
+
+    @Test
     void missingRecordingIsNull() {
         assertNull(RecordingController.buildReplay(
                 "b1", List.of(turn(1, 0)), 1, 2));
