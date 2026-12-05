@@ -136,22 +136,44 @@ public class BattleManager {
     String sandboxXmx = SandboxBattleRunner.xmxFromEnv(System.getenv());
     List<String> sandboxJvmFlags =
             SandboxBattleRunner.jvmFlagsFromEnv(System.getenv());
-    // Slice 5 OS hardening: sandbox UID drop + network namespace
-    // (BATTLE_SANDBOX_UID / BATTLE_SANDBOX_NETNS).
+    // Slice 5 + #85 OS hardening: per-battle leased UID pool,
+    // network namespace, process-group descendant kill, disk
+    // quota, seccomp verification (BATTLE_SANDBOX_UID /
+    // BATTLE_SANDBOX_UID_COUNT / BATTLE_SANDBOX_NETNS /
+    // BATTLE_SANDBOX_ISOLATION).
     Integer sandboxUid = SandboxBattleRunner.sandboxUidFromEnv(System.getenv());
+    int sandboxUidCount =
+            SandboxBattleRunner.sandboxUidCountFromEnv(System.getenv());
     SandboxBattleRunner.NetnsMode sandboxNetnsMode =
             SandboxBattleRunner.netnsModeFromEnv(System.getenv());
+    SandboxBattleRunner.IsolationMode sandboxIsolationMode =
+            SandboxBattleRunner.isolationModeFromEnv(System.getenv());
 
     /**
      * Startup self-test: probe the sandbox isolation chain once
-     * and log what is actually in effect (UID drop, netns,
-     * prlimit), including loud warnings for anything unavailable
-     * on this platform. Battles reuse the verified plan.
+     * and log what is actually in effect (UID lease pool, netns,
+     * process group, prlimit, disk cap, seccomp), including loud
+     * warnings for anything unavailable on this platform.
+     * Battles reuse the verified plan. With
+     * BATTLE_SANDBOX_ISOLATION=required, missing required
+     * controls fail startup closed instead of degrading.
      */
     @jakarta.annotation.PostConstruct
     void logSandboxIsolation() {
-        SandboxBattleRunner.isolationPlan(
-                sandboxUid, sandboxNetnsMode, battleDeadline);
+        SandboxBattleRunner.IsolationPlan plan =
+                SandboxBattleRunner.isolationPlan(sandboxUid,
+                        sandboxUidCount, sandboxNetnsMode, battleDeadline);
+        if (sandboxIsolationMode
+                        == SandboxBattleRunner.IsolationMode.REQUIRED
+                && !plan.missingRequiredControls().isEmpty()) {
+            throw new IllegalStateException(
+                    SandboxBattleRunner.ISOLATION_ENV
+                            + "=required but missing required controls "
+                            + plan.missingRequiredControls() + " ("
+                            + plan.summary()
+                            + "); refusing to start runner with "
+                            + "degraded sandbox isolation");
+        }
     }
 
     public void runBattle(Battle battle){
@@ -279,8 +301,8 @@ public class BattleManager {
         BattleConfig config = configForBattle(battle);
         SandboxBattleRunner runner = new SandboxBattleRunner(
                 engineJar, battleDeadline, battleDeadlinePerRound,
-                sandboxXmx, recordingStore, sandboxUid, sandboxNetnsMode,
-                sandboxJvmFlags);
+                sandboxXmx, recordingStore, sandboxUid, sandboxUidCount,
+                sandboxNetnsMode, sandboxIsolationMode, sandboxJvmFlags);
         List<BattleResult> results;
         try {
             results = runner.run(battle.getId(),

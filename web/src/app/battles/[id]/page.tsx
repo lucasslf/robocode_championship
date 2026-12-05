@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 
@@ -10,6 +11,8 @@ import {
   type BattleResult,
 } from "@/lib/api";
 import { sessionToken } from "@/lib/session";
+
+export const metadata: Metadata = { title: "Battle replay" };
 
 export default async function BattlePage({
   params,

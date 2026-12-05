@@ -11,7 +11,7 @@
 services:
     kafka:
         container_name: robot-championship-kafka
-        image: apache/kafka:4.0.0
+        image: apache/kafka:4.0.0@sha256:3f7b939115cd4872e9cee9369d80bd69712fde55f9902f46d793f64848dedc75
         ports:
             - "9092:9092"
         environment:
@@ -35,7 +35,7 @@ services:
     # NOT raise partitions on an existing topic (see
     # docs/battle-runner-service.md for the alter command).
     kafka-init:
-        image: apache/kafka:4.0.0
+        image: apache/kafka:4.0.0@sha256:3f7b939115cd4872e9cee9369d80bd69712fde55f9902f46d793f64848dedc75
         depends_on:
             - kafka
         entrypoint: ["/bin/sh", "-c"]
@@ -46,7 +46,7 @@ services:
 
 
     database:
-        image: mysql:8.4
+        image: mysql:8.4@sha256:dda33f32f0a2dce4cdbf3ffc3ea4db2a99d8f3fa4f22ad41986995f5b9fa46e5
         container_name: robot-service-db
         restart: always
         ports:
@@ -63,7 +63,7 @@ services:
 
     battle-service-mongo:
         container_name: battle-service-mongo
-        image: mongo:8
+        image: mongo:8@sha256:a387ca714af4a646dc05ae2006998315875726f93be45fe83be5f7076b636afa
         ports:
             - "27017:27017"
         volumes:
@@ -71,16 +71,18 @@ services:
 
 
     robot-service:
-        image: lucasslf/robot-service:latest
+        image: lucasslf/robot-service:${IMAGE_TAG:-local}
         restart: on-failure
         build:
             context: ./robot-service/
             dockerfile: Dockerfile
         container_name: robot-service
         environment:
-            # Accounts/auth (app slice 1). Set AUTH_SECRET_KEY (32+ chars)
-            # in .env for real use; ADMIN_* seed the first admin once.
+            # Accounts/auth. robot-service is the only JWT signer
+            # (#94): AUTH_SIGNING_PRIVATE_KEY, or derived from
+            # AUTH_SECRET_KEY (32+ chars); ADMIN_* seed first admin.
             - AUTH_SECRET_KEY=${AUTH_SECRET_KEY:-}
+            - AUTH_SIGNING_PRIVATE_KEY=${AUTH_SIGNING_PRIVATE_KEY:-}
             # Kafka event signing (issue #83): dev-only default
             # keys; production requires real ones via .env.
             - EVENT_SIGNING_KEYS=${EVENT_SIGNING_KEYS:-championship-service=dev-championship-secret-change-me,battle-service=dev-battle-secret-change-me-0000,robot-service=dev-robot-secret-change-me-00000}
@@ -98,16 +100,18 @@ services:
 
 
     championship-service:
-        image: lucasslf/championship-service:latest
+        image: lucasslf/championship-service:${IMAGE_TAG:-local}
         build:
             context: ./championship-service/
             dockerfile: Dockerfile
         container_name: championship-service
         restart: on-failure
         environment:
-            # Same shared secret as robot-service: validates JWTs on
-            # championship write endpoints (app slice 4).
-            - AUTH_SECRET_KEY=${AUTH_SECRET_KEY:-}
+            # Verify-only Ed25519 public key (#94): validates JWTs
+            # but cannot mint them. Derive with scripts/auth-keys.py.
+            - AUTH_VERIFY_PUBLIC_KEY=${AUTH_VERIFY_PUBLIC_KEY:-}
+            # Kafka event signing (issue #83): dev-only default
+            # keys; production requires real ones via .env.
             - EVENT_SIGNING_KEYS=${EVENT_SIGNING_KEYS:-championship-service=dev-championship-secret-change-me,battle-service=dev-battle-secret-change-me-0000,robot-service=dev-robot-secret-change-me-00000}
             - EVENT_SIGNING_KEY_ID=championship-service
             # Private-ladder permission checks ask robot-service
@@ -116,6 +120,8 @@ services:
             # Public ladders (slice 6): hourly scheduler tick tops up
             # missing/low pairings; promotion cycle is weekly.
             - PUBLIC_LADDER_SCHEDULER_INTERVAL_SECONDS=${PUBLIC_LADDER_SCHEDULER_INTERVAL_SECONDS:-60}
+            - PUBLIC_LADDER_ACCESS_ROUNDS=${PUBLIC_LADDER_ACCESS_ROUNDS:-10}
+            - PUBLIC_LADDER_MAIN_ROUNDS=${PUBLIC_LADDER_MAIN_ROUNDS:-35}
             # Results projection store (SQLite on a volume).
             - CHAMPIONSHIP_DATABASE_URL=sqlite:////data/championship.db
         volumes:
@@ -134,7 +140,7 @@ services:
 
 
     web:
-        image: lucasslf/web:latest
+        image: lucasslf/web:${IMAGE_TAG:-local}
         build:
             context: ./web/
             dockerfile: Dockerfile
@@ -163,7 +169,7 @@ services:
     # jar cache (robots/) is container-local per replica: jars
     # re-download on demand and are hash-verified before use.
     battle-service:
-        image: lucasslf/battle-service:latest
+        image: lucasslf/battle-service:${IMAGE_TAG:-local}
         build:
             # Repo-root context: the Dockerfile installs battle-engine
             # from battle-engine/ first (battle-service depends on it).
@@ -184,7 +190,7 @@ services:
 
 
     battle-runner:
-        image: lucasslf/battle-service:latest
+        image: lucasslf/battle-service:${IMAGE_TAG:-local}
         build:
             context: .
             dockerfile: battle-service/Dockerfile
@@ -192,14 +198,21 @@ services:
             - BATTLE_ROLE=runner
             - EVENT_SIGNING_KEYS=${EVENT_SIGNING_KEYS:-championship-service=dev-championship-secret-change-me,battle-service=dev-battle-secret-change-me-0000,robot-service=dev-robot-secret-change-me-00000}
             - EVENT_SIGNING_KEY_ID=battle-service
-            # Slice 5 sandbox OS hardening: drop to uid 10001,
-            # network namespace if the platform allows it (auto:
-            # probed at startup, logged, never silently claimed).
+            # Slice 5 + #85 sandbox OS hardening: per-battle
+            # leased UID pool (10001-10064), network namespace if
+            # the platform allows it (auto: probed at startup,
+            # logged, never silently claimed), process-group
+            # descendant kill, disk quota, seccomp verification.
+            # required = runner refuses to start / run battles
+            # with any required control missing.
             - BATTLE_SANDBOX_UID=${BATTLE_SANDBOX_UID:-10001}
+            - BATTLE_SANDBOX_UID_COUNT=${BATTLE_SANDBOX_UID_COUNT:-64}
             - BATTLE_SANDBOX_NETNS=${BATTLE_SANDBOX_NETNS:-auto}
+            - BATTLE_SANDBOX_ISOLATION=${BATTLE_SANDBOX_ISOLATION:-required}
             # Sandbox network firewall: iptables owner-match OUTPUT
-            # DROP for the sandbox UID (entrypoint, needs NET_ADMIN).
-            # required = runner refuses to start without it.
+            # DROP for the leased UID range (entrypoint, needs
+            # NET_ADMIN). required = runner refuses to start
+            # without it.
             - BATTLE_SANDBOX_FIREWALL=${BATTLE_SANDBOX_FIREWALL:-required}
             # Jar downloads only ever go to this origin, whatever
             # URL a battle event carries (SSRF guard).
@@ -209,6 +222,15 @@ services:
             - RECORDING_FS_DIR=/recordings
         cap_add:
             - NET_ADMIN
+        # #85: read-only rootfs; the only writable paths are the
+        # recordings volume, size-capped tmpfs /tmp (sandbox temp
+        # dirs + scratch; noexec/nosuid/nodev), and the
+        # supervisor-only jar-cache tmpfs. A robot filling disk
+        # hits the tmpfs cap, never the host filesystem.
+        read_only: true
+        tmpfs:
+            - /tmp:rw,noexec,nosuid,nodev,size=1g,nr_inodes=65536,mode=1777
+            - /robots:rw,noexec,nosuid,nodev,size=512m,nr_inodes=16384,mode=0700
         volumes:
             - recordings-data:/recordings
         depends_on:
