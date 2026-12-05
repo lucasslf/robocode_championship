@@ -40,6 +40,8 @@ import lucasslf.battle_engine.test.StatusTimeRobot;
 import lucasslf.battle_engine.test.LeadProbeRobot;
 import lucasslf.battle_engine.test.LifecycleEventsRobot;
 import lucasslf.battle_engine.test.CpuBudgetRobot;
+import lucasslf.battle_engine.test.MirrorRobot;
+import lucasslf.battle_engine.test.ThreadSpawnerRobot;
 import lucasslf.battle_engine.test.WaitScanRobot;
 import lucasslf.battle_engine.test.SkipFreezeRobot;
 import lucasslf.battle_engine.test.QuotaRobot;
@@ -126,6 +128,8 @@ public final class EngineSelfTest {
         testLifecycleEventsAndFireSemantics();
         testWaitForTicksAndScanFlag();
         testPerRobotCpuBudget();
+        testSpawnedThreadCpuCharged();
+        testSameClassnameMirror();
         testSkippedTurnRemainingFreeze();
         testDataQuotaEnforcement();
         testBulletOverkillCap();
@@ -2627,6 +2631,72 @@ public final class EngineSelfTest {
                 recording.lines()
                         .filter(l -> l.contains("\"skipped_turn\""))
                         .noneMatch(l -> l.contains("\"Light\"")));
+    }
+
+    /**
+     * Issue #87: a spawned thread's CPU is charged to its robot.
+     * The main thread parks instantly every turn; only the
+     * spinning spawned thread can produce the skipped turns.
+     * Small budget keeps the first-10-turns 100x grace short.
+     */
+    private static void testSpawnedThreadCpuCharged() throws Exception {
+        UUID battleId = UUID.fromString("cccccccc-cccc-cccc-cccc-ccccccccccc3");
+        BattleConfig config = BattleConfig.builder().seed(5).rounds(1)
+                .maxTurnsPerRound(40).maxTurnWaitMillis(2).build();
+        ThreadSpawnerRobot.stopSpinner = false;
+        ThreadSpawnerRobot.skippedTurns = 0;
+        String recording;
+        try {
+            recording = runSpecsToString(battleId, config,
+                    RobotSpec.fromInstance("Spawner", new ThreadSpawnerRobot()),
+                    RobotSpec.fromInstance("Light", new NoOpRobot()));
+        } finally {
+            ThreadSpawnerRobot.stopSpinner = true;
+        }
+        check("spawned-thread cpu: spawner skips turns",
+                recording.lines()
+                        .filter(l -> l.contains("\"skipped_turn\""))
+                        .anyMatch(l -> l.contains("\"Spawner\"")));
+        check("spawned-thread cpu: light opponent never skipped",
+                recording.lines()
+                        .filter(l -> l.contains("\"skipped_turn\""))
+                        .noneMatch(l -> l.contains("\"Light\"")));
+    }
+
+    /**
+     * Issue #87: two robots with identical classnames fight with
+     * distinct identities (#1/#2), distinct data directories, and
+     * bullets that can hit the same-classname opponent.
+     */
+    private static void testSameClassnameMirror() throws Exception {
+        UUID battleId = UUID.fromString("cccccccc-cccc-cccc-cccc-ccccccccccc4");
+        BattleConfig config = BattleConfig.builder().seed(11).rounds(1)
+                .maxTurnsPerRound(600).maxTurnWaitMillis(1000).build();
+        MirrorRobot.dataDirectories.clear();
+        MirrorRobot.bulletHits = 0;
+        List<BattleResult> results;
+        StringWriter out = new StringWriter();
+        try (JsonLinesRecordingWriter writer = new JsonLinesRecordingWriter(out)) {
+            BattleEngine engine = new BattleEngine(battleId, config, writer);
+            results = engine.runBattle(List.of(
+                    RobotSpec.fromInstance(new MirrorRobot()),
+                    RobotSpec.fromInstance(new MirrorRobot())));
+        }
+        String mirror = MirrorRobot.class.getName();
+        check("mirror: distinct result identities in order",
+                results.size() == 2
+                        && results.get(0).robotName().equals(mirror + "#1")
+                        && results.get(1).robotName().equals(mirror + "#2"));
+        check("mirror: recording participants are the identities",
+                out.toString().contains("\"participants\":[\""
+                        + mirror + "#1\",\"" + mirror + "#2\"]"));
+        check("mirror: bullets hit same-classname opponent",
+                MirrorRobot.bulletHits > 0
+                        && results.stream().anyMatch(r -> r.bulletDamage() > 0));
+        check("mirror: distinct data directories",
+                MirrorRobot.dataDirectories.size() == 2
+                        && !MirrorRobot.dataDirectories.get(0)
+                                .equals(MirrorRobot.dataDirectories.get(1)));
     }
 
     /**

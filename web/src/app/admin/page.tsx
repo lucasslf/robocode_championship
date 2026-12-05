@@ -3,6 +3,8 @@ import { notFound } from "next/navigation";
 
 import { AdminInviteForm } from "@/components/AdminInviteForm";
 import { AdminPasswordResetForm } from "@/components/AdminPasswordResetForm";
+import { ResponsiveTable } from "@/components/ResponsiveTable";
+import { SubmitButton } from "@/components/SubmitButton";
 import {
   ApiError,
   listAdminChampionships,
@@ -38,9 +40,9 @@ function ConfirmDelete({
           <input name="confirm" required type="checkbox" />
           I understand — do it.
         </label>
-        <button className="button danger" type="submit">
+        <SubmitButton className="button danger" pendingLabel="Working…">
           {label}
-        </button>
+        </SubmitButton>
       </form>
     </details>
   );
@@ -88,8 +90,8 @@ export default async function AdminPage({
         Janitor work: remove users, delete robots, clean up stale
         stale private ladders.
       </p>
-      {error ? <p className="alert error">{error}</p> : null}
-      {saved ? <p className="alert success">Done.</p> : null}
+      {error ? <p className="alert error" role="alert">{error}</p> : null}
+      {saved ? <p className="alert success" role="status">Done.</p> : null}
 
       <section className="card">
         <h2>Users</h2>
@@ -98,16 +100,17 @@ export default async function AdminPage({
           login immediately, revokes API keys, and soft-deletes the
           user&apos;s robots. Reactivating restores login only.
         </p>
-        <table>
+          <ResponsiveTable label="Users">
+<table>
           <thead>
             <tr>
-              <th>Username</th>
-              <th>Role</th>
-              <th>Status</th>
-              <th>Robots</th>
-              <th>API keys</th>
-              <th>Joined</th>
-              <th>Action</th>
+              <th scope="col">Username</th>
+              <th scope="col">Role</th>
+              <th scope="col">Status</th>
+              <th scope="col">Robots</th>
+              <th scope="col">API keys</th>
+              <th scope="col">Joined</th>
+              <th scope="col">Action</th>
             </tr>
           </thead>
           <tbody>
@@ -133,9 +136,12 @@ export default async function AdminPage({
                     />
                   ) : (
                     <form action={reactivateUserAction.bind(null, listed.id)}>
-                      <button className="button secondary" type="submit">
+                      <SubmitButton
+                        className="button secondary"
+                        pendingLabel="Reactivating…"
+                      >
                         Reactivate
-                      </button>
+                      </SubmitButton>
                     </form>
                   )}
                 </td>
@@ -143,6 +149,7 @@ export default async function AdminPage({
             ))}
           </tbody>
         </table>
+</ResponsiveTable>
       </section>
 
       <section className="card">
@@ -150,14 +157,15 @@ export default async function AdminPage({
         {robots.length === 0 ? (
           <p className="muted">No robots.</p>
         ) : (
-          <table>
+          <ResponsiveTable label="Robots">
+<table>
             <thead>
               <tr>
-                <th>Name</th>
-                <th>Owner</th>
-                <th>Built</th>
-                <th>Status</th>
-                <th>Action</th>
+                <th scope="col">Name</th>
+                <th scope="col">Owner</th>
+                <th scope="col">Built</th>
+                <th scope="col">Status</th>
+                <th scope="col">Action</th>
               </tr>
             </thead>
             <tbody>
@@ -188,6 +196,7 @@ export default async function AdminPage({
               ))}
             </tbody>
           </table>
+</ResponsiveTable>
         )}
       </section>
 
@@ -196,15 +205,16 @@ export default async function AdminPage({
         {championships.length === 0 ? (
           <p className="muted">None yet.</p>
         ) : (
-          <table>
+          <ResponsiveTable label="Private ladders">
+<table>
             <thead>
               <tr>
-                <th>Name</th>
-                <th>Kind</th>
-                <th>Visibility</th>
-                <th>Status</th>
-                <th>Updated</th>
-                <th>Action</th>
+                <th scope="col">Name</th>
+                <th scope="col">Kind</th>
+                <th scope="col">Visibility</th>
+                <th scope="col">Status</th>
+                <th scope="col">Updated</th>
+                <th scope="col">Action</th>
               </tr>
             </thead>
             <tbody>
@@ -235,6 +245,7 @@ export default async function AdminPage({
               ))}
             </tbody>
           </table>
+</ResponsiveTable>
         )}
       </section>
 
@@ -244,15 +255,16 @@ export default async function AdminPage({
         {invites.length === 0 ? (
           <p className="muted">No invite codes yet.</p>
         ) : (
-          <table>
+          <ResponsiveTable label="Invite codes">
+<table>
             <thead>
               <tr>
-                <th>Status</th>
-                <th>Created by</th>
-                <th>Used by</th>
-                <th>Created</th>
-                <th>Expires</th>
-                <th>Action</th>
+                <th scope="col">Status</th>
+                <th scope="col">Created by</th>
+                <th scope="col">Used by</th>
+                <th scope="col">Created</th>
+                <th scope="col">Expires</th>
+                <th scope="col">Action</th>
               </tr>
             </thead>
             <tbody>
@@ -278,6 +290,7 @@ export default async function AdminPage({
               ))}
             </tbody>
           </table>
+</ResponsiveTable>
         )}
       </section>
     </div>

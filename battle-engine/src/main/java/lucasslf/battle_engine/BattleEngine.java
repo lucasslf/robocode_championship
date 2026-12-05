@@ -251,6 +251,7 @@ public final class BattleEngine {
     // ------------------------------------------------------------------
 
     private void loadRobots(List<RobotSpec> specs) throws IOException {
+        List<_RobotHostEntry> entries = new ArrayList<>();
         for (RobotSpec spec : specs) {
             _RobotHostEntry entry;
             if (spec.jar != null) {
@@ -267,8 +268,23 @@ public final class BattleEngine {
             } else {
                 entry = new _RobotHostEntry(spec.name, null, spec.instance, null);
             }
+            entries.add(entry);
+        }
+        for (int i = 0; i < entries.size(); i++) {
+            _RobotHostEntry entry = entries.get(i);
+            // Unique identity per participant: class name, suffixed
+            // with #<index+1> only when another participant shares
+            // it. The supervisor derives expected recording
+            // participants with the same rule (issue #87).
+            String identity = entry.name();
+            for (int j = 0; j < entries.size(); j++) {
+                if (j != i && entries.get(j).name().equals(entry.name())) {
+                    identity = entry.name() + "#" + (i + 1);
+                    break;
+                }
+            }
             RobotHost host = new RobotHost(this, entry.robot(), entry.name(),
-                    entry.version(), entry.robotClass());
+                    entry.version(), entry.robotClass(), i, identity);
             host.robot.setPeer(host);
             host.robot.setOut(System.out);
             hosts.add(host);
@@ -432,6 +448,31 @@ public final class BattleEngine {
                     continue;
                 }
                 if (host.parkedForCurrentTurn()) {
+                    // Parked main thread, but spawned threads in
+                    // the robot's group may still be burning CPU:
+                    // that compute is charged to this robot, so
+                    // the turn is paced/skipped exactly as if the
+                    // main thread were busy (issue #87). An idle
+                    // spawned thread costs nothing.
+                    long parkedBudgetMillis = config.maxTurnWaitMillis()
+                            * (host.cpuPhaseStartTurn < 10 ? 100L : 1L);
+                    if (host.cpuBudgetExceeded(parkedBudgetMillis * 1_000_000L)) {
+                        long paceMillis = Math.min(parkedBudgetMillis,
+                                config.maxTurnWallMillis()
+                                        * (host.cpuPhaseStartTurn < 10 ? 10L : 1L));
+                        if (wallMillis < paceMillis) {
+                            allReady = false;
+                            break;
+                        }
+                        host.parkedOverBudget = true;
+                        continue;
+                    }
+                    if (host.hasBurningSpawnedThread()
+                            && wallMillis < config.maxTurnWallMillis()
+                                    * (host.cpuPhaseStartTurn < 10 ? 10L : 1L)) {
+                        allReady = false;
+                        break;
+                    }
                     host.clearCpuPhase();
                     continue;
                 }
@@ -464,7 +505,14 @@ public final class BattleEngine {
             }
             if (allReady) {
                 for (RobotHost host : hosts) {
-                    host.skippedThisTurn = host.state.alive && !host.done && !host.parked;
+                    host.skippedThisTurn = host.state.alive && !host.done
+                            && (!host.parked || host.parkedOverBudget);
+                    if (host.parkedOverBudget) {
+                        // Fresh phase next turn: the spawned-thread
+                        // overrun was paid with this skipped turn.
+                        host.parkedOverBudget = false;
+                        host.clearCpuPhase();
+                    }
                     if (host.skippedThisTurn) {
                         // A parked host is waiting for the engine to
                         // advance, even if it parked for an earlier
@@ -660,14 +708,14 @@ public final class BattleEngine {
             for (int i = 0; i < ranked.size(); i++) {
                 RobotHost host = ranked.get(i);
                 host.queueEvent(new BattleEndedEvent(matchKilledReason != null,
-                        host.score.toBattleResults(host.name, i + 1)));
+                        host.score.toBattleResults(host.identity, i + 1)));
             }
         }
         for (RobotHost host : hosts) {
             host.flushConsole();
             recordDebugProperties(host);
         }
-        recordRoundEnded(winner == null ? null : winner.name);
+        recordRoundEnded(winner == null ? null : winner.identity);
         if (matchKilledReason != null) {
             recordMatchKilledLocked();
         }
@@ -721,16 +769,16 @@ public final class BattleEngine {
         List<BattleResult> results = new ArrayList<>();
         for (int i = 0; i < ranked.size(); i++) {
             RobotHost host = ranked.get(i);
-            results.add(host.score.toBattleResult(battleId, host.name));
+            results.add(host.score.toBattleResult(battleId, host.identity));
         }
         // Keep result order in spec order for the caller.
-        results.sort(Comparator.comparingInt(r -> indexOf(r.robotName())));
+        results.sort(Comparator.comparingInt(r -> indexOfIdentity(r.robotName())));
         return results;
     }
 
-    private int indexOf(String name) {
+    private int indexOfIdentity(String identity) {
         for (int i = 0; i < hosts.size(); i++) {
-            if (hosts.get(i).name.equals(name)) {
+            if (hosts.get(i).identity.equals(identity)) {
                 return i;
             }
         }
@@ -768,7 +816,7 @@ public final class BattleEngine {
         // it is created (createdTurn is stamped one turn back so
         // moveBullets does not skip it). The heading is the gun
         // heading at call time (see applyTurnLocked step 1).
-        BulletState bullet = new BulletState(nextBulletId++, host.name, host.displayName, power,
+        BulletState bullet = new BulletState(nextBulletId++, host.identity, host.displayName, power,
                 Rules.getBulletSpeed(power), s.x, s.y, heading, turn - 1);
         bullet.robotBullet = robotBullet;
         if (robotBullet != null) {
@@ -1061,7 +1109,7 @@ public final class BattleEngine {
             if (bullet.x <= wallMargin || bullet.x >= width - wallMargin
                     || bullet.y <= wallMargin || bullet.y >= height - wallMargin) {
                 destroyBullet(bullet);
-                RobotHost owner = hostByName(bullet.owner);
+                RobotHost owner = hostByIdentity(bullet.owner);
                 if (owner != null) {
                     owner.queueEvent(new BulletMissedEvent(bullet.toBullet(null)));
                 }
@@ -1071,7 +1119,7 @@ public final class BattleEngine {
             // (c) Robot check: the movement segment through the box.
             boolean hitRobot = false;
             for (RobotHost target : hosts) {
-                if (!target.state.alive || target.name.equals(bullet.owner)) {
+                if (!target.state.alive || target.identity.equals(bullet.owner)) {
                     continue;
                 }
                 // Axis-aligned bounding box (36x36), not a circle;
@@ -1088,11 +1136,11 @@ public final class BattleEngine {
                     // kill bonus is 20% of the capped total. The
                     // hit bonus below is still paid in full.
                     double credited = Math.min(damage, Math.max(0, target.state.energy));
-                    RobotHost owner = hostByName(bullet.owner);
+                    RobotHost owner = hostByIdentity(bullet.owner);
                     // Score first: the kill bonus is computed from the
                     // per-round damage map, which must include this hit.
                     if (owner != null) {
-                        owner.score.scoreBulletDamage(target.name, credited);
+                        owner.score.scoreBulletDamage(target.identity, credited);
                         // No 100 cap: the old engine lets the hit bonus
                         // push energy above 100 (probe: a shooter
                         // reached 110 from five power-1 hit bonuses).
@@ -1137,8 +1185,8 @@ public final class BattleEngine {
                     other.y = by;
                     bullet.syncRobotBullet(other.ownerDisplayName);
                     other.syncRobotBullet(bullet.ownerDisplayName);
-                    RobotHost ownerA = hostByName(bullet.owner);
-                    RobotHost ownerB = hostByName(other.owner);
+                    RobotHost ownerA = hostByIdentity(bullet.owner);
+                    RobotHost ownerB = hostByIdentity(other.owner);
                     if (ownerA != null) {
                         ownerA.queueEvent(new BulletHitBulletEvent(
                                 bullet.toBullet(other.ownerDisplayName),
@@ -1304,10 +1352,10 @@ public final class BattleEngine {
                 // Score first: the ram kill bonus is computed from the
                 // per-round damage map, which must include this hit.
                 if (aRams) {
-                    a.score.scoreRamDamage(b.name, b.state.energy);
+                    a.score.scoreRamDamage(b.identity, b.state.energy);
                 }
                 if (bRams) {
-                    b.score.scoreRamDamage(a.name, a.state.energy);
+                    b.score.scoreRamDamage(a.identity, a.state.energy);
                 }
                 damageRobot(a, Rules.ROBOT_HIT_DAMAGE, bRams ? b : null, "ram");
                 damageRobot(b, Rules.ROBOT_HIT_DAMAGE, aRams ? a : null, "ram");
@@ -1514,7 +1562,7 @@ public final class BattleEngine {
             addEnergyLoss(Math.min(amount, Math.max(0, energyBefore)));
         }
         if (damager != null) {
-            victim.lastDamager = damager.name;
+            victim.lastDamager = damager.identity;
             victim.lastDamageKind = kind;
         }
         if (victim.state.energy <= 0) {
@@ -1537,9 +1585,9 @@ public final class BattleEngine {
         // (scorePlacementsLocked) so simultaneous deaths share it.
         if (damager != null && damager.state.alive) {
             if ("bullet".equals(kind)) {
-                damager.score.scoreBulletKill(victim.name);
+                damager.score.scoreBulletKill(victim.identity);
             } else if ("ram".equals(kind)) {
-                damager.score.scoreRamKill(victim.name);
+                damager.score.scoreRamKill(victim.identity);
             }
         }
         victim.queueEvent(new DeathEvent());
@@ -1571,9 +1619,9 @@ public final class BattleEngine {
         return alive;
     }
 
-    private RobotHost hostByName(String name) {
+    private RobotHost hostByIdentity(String identity) {
         for (RobotHost host : hosts) {
-            if (host.name.equals(name)) {
+            if (host.identity.equals(identity)) {
                 return host;
             }
         }
@@ -1601,12 +1649,12 @@ public final class BattleEngine {
     }
 
     void recordRobotError(RobotHost host, Throwable t) {
-        System.err.println("Robot " + host.name + " failed: " + t);
+        System.err.println("Robot " + host.identity + " failed: " + t);
         t.printStackTrace(System.err);
         try {
             recording.writeEvent("{\"type\":\"robot_error\",\"battleId\":" + Json.string(battleId.toString())
                     + ",\"round\":" + round + ",\"turn\":" + turn
-                    + ",\"robot\":" + Json.string(host.name)
+                    + ",\"robot\":" + Json.string(host.identity)
                     + ",\"error\":" + Json.string(String.valueOf(t))
                     + ",\"stackTrace\":" + Json.string(stackTrace(t)) + "}");
         } catch (IOException e) {
@@ -1656,7 +1704,7 @@ public final class BattleEngine {
                     + Json.string(battleId.toString())
                     + ",\"round\":" + Math.max(1, round)
                     + ",\"turn\":" + turn
-                    + ",\"robot\":" + Json.string(host.name)
+                    + ",\"robot\":" + Json.string(host.identity)
                     + ",\"text\":" + Json.string(text) + "}");
         } catch (IOException e) {
             // Console capture is best-effort.
@@ -1670,7 +1718,7 @@ public final class BattleEngine {
                     + Json.string(battleId.toString())
                     + ",\"round\":" + Math.max(1, round)
                     + ",\"turn\":" + turn
-                    + ",\"robot\":" + Json.string(host.name)
+                    + ",\"robot\":" + Json.string(host.identity)
                     + ",\"ops\":[" + String.join(",", ops) + "]}");
         } catch (IOException e) {
             // Paint capture is best-effort.
@@ -1701,7 +1749,7 @@ public final class BattleEngine {
         writeEventOrThrow("{\"type\":\"debug_properties\",\"battleId\":"
                 + Json.string(battleId.toString())
                 + ",\"round\":" + round + ",\"turn\":" + turn
-                + ",\"robot\":" + Json.string(host.name)
+                + ",\"robot\":" + Json.string(host.identity)
                 + ",\"properties\":{" + sb + "}}");
     }
 
@@ -1718,7 +1766,7 @@ public final class BattleEngine {
             if (i > 0) {
                 sb.append(',');
             }
-            sb.append(Json.string(hosts.get(i).name));
+            sb.append(Json.string(hosts.get(i).identity));
         }
         sb.append("]}");
         recording.writeEvent(sb.toString());
@@ -1741,7 +1789,7 @@ public final class BattleEngine {
                 if (i > 0) {
                     sb.append(',');
                 }
-                sb.append("{\"name\":").append(Json.string(host.name));
+                sb.append("{\"name\":").append(Json.string(host.identity));
                 sb.append(",\"alive\":").append(s.alive);
                 sb.append(",\"x\":").append(Json.number(s.x));
                 sb.append(",\"y\":").append(Json.number(s.y));
@@ -1786,7 +1834,7 @@ public final class BattleEngine {
     private void recordShot(RobotHost host, BulletState bullet) {
         writeEventOrThrow("{\"type\":\"shot\",\"battleId\":" + Json.string(battleId.toString())
                 + ",\"round\":" + round + ",\"turn\":" + turn
-                + ",\"robot\":" + Json.string(host.name)
+                + ",\"robot\":" + Json.string(host.identity)
                 + ",\"power\":" + Json.number(bullet.power)
                 + ",\"x\":" + Json.number(bullet.x)
                 + ",\"y\":" + Json.number(bullet.y)
@@ -1797,7 +1845,7 @@ public final class BattleEngine {
         writeEventOrThrow("{\"type\":\"bullet_hit\",\"battleId\":" + Json.string(battleId.toString())
                 + ",\"round\":" + round + ",\"turn\":" + turn
                 + ",\"shooter\":" + Json.string(bullet.owner)
-                + ",\"victim\":" + Json.string(victim.name)
+                + ",\"victim\":" + Json.string(victim.identity)
                 + ",\"power\":" + Json.number(bullet.power)
                 + ",\"damage\":" + Json.number(damage)
                 + ",\"victimEnergy\":" + Json.number(victim.state.energy) + "}");
@@ -1823,38 +1871,38 @@ public final class BattleEngine {
     private void recordScan(RobotHost scanner, RobotHost target, double distance) {
         writeEventOrThrow("{\"type\":\"scan\",\"battleId\":" + Json.string(battleId.toString())
                 + ",\"round\":" + round + ",\"turn\":" + turn
-                + ",\"scanner\":" + Json.string(scanner.name)
-                + ",\"target\":" + Json.string(target.name)
+                + ",\"scanner\":" + Json.string(scanner.identity)
+                + ",\"target\":" + Json.string(target.identity)
                 + ",\"distance\":" + Json.number(distance) + "}");
     }
 
     private void recordRobotHit(RobotHost a, RobotHost b, boolean aRams, boolean bRams) {
         writeEventOrThrow("{\"type\":\"robot_hit\",\"battleId\":" + Json.string(battleId.toString())
                 + ",\"round\":" + round + ",\"turn\":" + turn
-                + ",\"robotA\":" + Json.string(a.name)
-                + ",\"robotB\":" + Json.string(b.name)
+                + ",\"robotA\":" + Json.string(a.identity)
+                + ",\"robotB\":" + Json.string(b.identity)
                 + ",\"aRams\":" + aRams + ",\"bRams\":" + bRams + "}");
     }
 
     private void recordWallHit(RobotHost host, double damage) {
         writeEventOrThrow("{\"type\":\"wall_hit\",\"battleId\":" + Json.string(battleId.toString())
                 + ",\"round\":" + round + ",\"turn\":" + turn
-                + ",\"robot\":" + Json.string(host.name)
+                + ",\"robot\":" + Json.string(host.identity)
                 + ",\"damage\":" + Json.number(damage) + "}");
     }
 
     private void recordDeath(RobotHost victim, RobotHost killer, String kind) {
         writeEventOrThrow("{\"type\":\"death\",\"battleId\":" + Json.string(battleId.toString())
                 + ",\"round\":" + round + ",\"turn\":" + turn
-                + ",\"robot\":" + Json.string(victim.name)
-                + ",\"killer\":" + (killer == null ? "null" : Json.string(killer.name))
+                + ",\"robot\":" + Json.string(victim.identity)
+                + ",\"killer\":" + (killer == null ? "null" : Json.string(killer.identity))
                 + ",\"cause\":" + Json.string(kind) + "}");
     }
 
     private void recordSkippedTurn(RobotHost host) {
         writeEventOrThrow("{\"type\":\"skipped_turn\",\"battleId\":" + Json.string(battleId.toString())
                 + ",\"round\":" + round + ",\"turn\":" + turn
-                + ",\"robot\":" + Json.string(host.name) + "}");
+                + ",\"robot\":" + Json.string(host.identity) + "}");
     }
 
     private void recordRoundEnded(String winner) {

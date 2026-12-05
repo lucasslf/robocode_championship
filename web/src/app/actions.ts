@@ -24,6 +24,20 @@ import {
   updateRobot,
 } from "@/lib/api";
 import {
+  ladderValues,
+  loginValues,
+  registerValues,
+  robotValues,
+  settingsValues,
+  versionValues,
+  type LadderFormState,
+  type LoginFormState,
+  type RegisterFormState,
+  type RobotFormState,
+  type SettingsFormState,
+  type VersionFormState,
+} from "@/lib/form-state";
+import {
   clearSession,
   errorMessage,
   requireAdmin,
@@ -45,7 +59,10 @@ function jarFile(formData: FormData): File {
   return file;
 }
 
-export async function loginAction(formData: FormData): Promise<void> {
+export async function loginAction(
+  previous: LoginFormState,
+  formData: FormData,
+): Promise<LoginFormState> {
   try {
     const { token } = await login(
       field(formData, "username"),
@@ -53,12 +70,21 @@ export async function loginAction(formData: FormData): Promise<void> {
     );
     await setSession(token);
   } catch (error) {
-    redirect(withError("/login", error));
+    // Echo the username back so a typo does not wipe the form; the
+    // password is never echoed.
+    return {
+      ...loginValues(formData),
+      error: errorMessage(error),
+      attempt: (previous.attempt ?? 0) + 1,
+    };
   }
   redirect("/robots");
 }
 
-export async function registerAction(formData: FormData): Promise<void> {
+export async function registerAction(
+  previous: RegisterFormState,
+  formData: FormData,
+): Promise<RegisterFormState> {
   try {
     const { token } = await register(
       field(formData, "username"),
@@ -67,7 +93,11 @@ export async function registerAction(formData: FormData): Promise<void> {
     );
     await setSession(token);
   } catch (error) {
-    redirect(withError("/register", error));
+    return {
+      ...registerValues(formData),
+      error: errorMessage(error),
+      attempt: (previous.attempt ?? 0) + 1,
+    };
   }
   redirect("/robots");
 }
@@ -77,7 +107,10 @@ export async function logoutAction(): Promise<void> {
   redirect("/");
 }
 
-export async function createRobotAction(formData: FormData): Promise<void> {
+export async function createRobotAction(
+  previous: RobotFormState,
+  formData: FormData,
+): Promise<RobotFormState> {
   const { token } = await requireUser();
   let robotId: string;
   try {
@@ -101,7 +134,11 @@ export async function createRobotAction(formData: FormData): Promise<void> {
     const robot = await createRobot(token, upload);
     robotId = robot.id;
   } catch (error) {
-    redirect(withError("/robots/new", error));
+    return {
+      ...robotValues(formData),
+      error: errorMessage(error),
+      attempt: (previous.attempt ?? 0) + 1,
+    };
   }
   revalidatePath("/robots");
   redirect(`/robots/${robotId}?uploaded=1`);
@@ -109,8 +146,9 @@ export async function createRobotAction(formData: FormData): Promise<void> {
 
 export async function updateRobotAction(
   robotId: string,
+  previous: SettingsFormState,
   formData: FormData,
-): Promise<void> {
+): Promise<SettingsFormState> {
   const { token } = await requireUser();
   try {
     await updateRobot(token, robotId, {
@@ -121,7 +159,11 @@ export async function updateRobotAction(
       ),
     });
   } catch (error) {
-    redirect(withError(`/robots/${robotId}`, error));
+    return {
+      ...settingsValues(formData),
+      error: errorMessage(error),
+      attempt: (previous.attempt ?? 0) + 1,
+    };
   }
   revalidatePath("/robots");
   revalidatePath(`/robots/${robotId}`);
@@ -141,8 +183,9 @@ export async function deleteRobotAction(robotId: string): Promise<void> {
 
 export async function createVersionAction(
   robotId: string,
+  previous: VersionFormState,
   formData: FormData,
-): Promise<void> {
+): Promise<VersionFormState> {
   const { token } = await requireUser();
   let versionState = "inactive";
   try {
@@ -153,7 +196,11 @@ export async function createVersionAction(
     await createVersion(token, robotId, upload);
     versionState = activate ? "activated" : "inactive";
   } catch (error) {
-    redirect(withError(`/robots/${robotId}`, error));
+    return {
+      ...versionValues(formData),
+      error: errorMessage(error),
+      attempt: (previous.attempt ?? 0) + 1,
+    };
   }
   revalidatePath("/robots");
   revalidatePath(`/robots/${robotId}`);
@@ -202,15 +249,20 @@ function parseEntries(formData: FormData) {
 }
 
 export async function createPrivateLadderAction(
+  previous: LadderFormState,
   formData: FormData,
-): Promise<void> {
+): Promise<LadderFormState> {
   const { token } = await requireUser();
   let ladderId: string;
   try {
     const ladder = await createPrivateLadder(token, parseEntries(formData));
     ladderId = ladder.id;
   } catch (error) {
-    redirect(withError("/ladders/new", error));
+    return {
+      ...ladderValues(formData),
+      error: errorMessage(error),
+      attempt: (previous.attempt ?? 0) + 1,
+    };
   }
   revalidatePath("/ladders");
   redirect(`/ladders/${ladderId}`);
@@ -312,6 +364,7 @@ export async function revokeInviteAction(
 export type InviteFormState = {
   inviteCode?: string;
   error?: string;
+  expiresInDays?: string;
 };
 
 export async function createInviteAction(
@@ -325,7 +378,10 @@ export async function createInviteAction(
     expiresInDays !== undefined &&
     (!Number.isInteger(expiresInDays) || expiresInDays <= 0)
   ) {
-    return { error: "Expiry must be a positive number of days." };
+    return {
+      error: "Expiry must be a positive number of days.",
+      expiresInDays: rawDays,
+    };
   }
   try {
     const { invite_code } = await createInvite(token, expiresInDays);
@@ -334,7 +390,7 @@ export async function createInviteAction(
     // plaintext code is shown exactly once.
     return { inviteCode: invite_code };
   } catch (error) {
-    return { error: errorMessage(error) };
+    return { error: errorMessage(error), expiresInDays: rawDays };
   }
 }
 
