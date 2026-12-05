@@ -91,6 +91,8 @@ public class BattleManager {
     Path engineJar = SandboxBattleRunner.engineJarFromEnv(System.getenv());
     Duration battleDeadline = SandboxBattleRunner.deadlineFromEnv(System.getenv());
     String sandboxXmx = SandboxBattleRunner.xmxFromEnv(System.getenv());
+    List<String> sandboxJvmFlags =
+            SandboxBattleRunner.jvmFlagsFromEnv(System.getenv());
     // Slice 5 OS hardening: sandbox UID drop + network namespace
     // (BATTLE_SANDBOX_UID / BATTLE_SANDBOX_NETNS).
     Integer sandboxUid = SandboxBattleRunner.sandboxUidFromEnv(System.getenv());
@@ -228,7 +230,7 @@ public class BattleManager {
                 : battleConfig;
         SandboxBattleRunner runner = new SandboxBattleRunner(
                 engineJar, battleDeadline, sandboxXmx, recordingStore,
-                sandboxUid, sandboxNetnsMode);
+                sandboxUid, sandboxNetnsMode, sandboxJvmFlags);
         List<BattleResult> results;
         try {
             results = runner.run(battle.getId(),

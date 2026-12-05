@@ -104,18 +104,48 @@ class SandboxBattleRunnerTest {
     }
 
     @Test
+    void jvmFlagsEnvParsing() {
+        assertEquals(List.of("-XX:TieredStopAtLevel=1"),
+                SandboxBattleRunner.jvmFlagsFromEnv(Map.of()));
+        assertEquals(List.of(), SandboxBattleRunner.jvmFlagsFromEnv(
+                Map.of("BATTLE_SANDBOX_JVM_FLAGS", "off")));
+        assertEquals(List.of("-XX:+UseSerialGC", "-Xss512k"),
+                SandboxBattleRunner.jvmFlagsFromEnv(Map.of(
+                        "BATTLE_SANDBOX_JVM_FLAGS",
+                        "-XX:+UseSerialGC -Xss512k")));
+        // Anything that changes what code runs (or disables
+        // bytecode verification) falls back to the default.
+        for (String bad : List.of("-jar /tmp/evil.jar", "-cp /tmp",
+                "-javaagent:/tmp/a.jar", "-Dfoo=bar", "-Xverify:none",
+                "TieredStopAtLevel=1")) {
+            assertEquals(SandboxBattleRunner.DEFAULT_JVM_FLAGS,
+                    SandboxBattleRunner.jvmFlagsFromEnv(
+                            Map.of("BATTLE_SANDBOX_JVM_FLAGS", bad)),
+                    bad);
+        }
+    }
+
+    @Test
     void commandCarriesHeapCapAndConfig(@TempDir Path tempDir) {
         UUID battleId = UUID.randomUUID();
         BattleConfig config = BattleConfig.builder()
                 .seed(42).rounds(10).battlefieldWidth(800).battlefieldHeight(600)
                 .build();
         List<String> command = SandboxBattleRunner.buildCommand(
-                Path.of("/usr/bin/java"), "512m", Path.of("/battle-engine.jar"),
+                Path.of("/usr/bin/java"), "512m",
+                SandboxBattleRunner.DEFAULT_JVM_FLAGS,
+                Path.of("/battle-engine.jar"),
                 tempDir, battleId,
                 Path.of("robots/a.jar"), Path.of("robots/b.jar"),
                 config, tempDir.resolve("recording.jsonl"));
 
         assertTrue(command.contains("-Xmx512m"), command.toString());
+        assertTrue(command.contains("-XX:TieredStopAtLevel=1"),
+                command.toString());
+        // Tuning flags come before -jar, i.e. they are JVM flags,
+        // not DemoBattle arguments.
+        assertTrue(command.indexOf("-XX:TieredStopAtLevel=1")
+                < command.indexOf("-jar"), command.toString());
         assertTrue(command.contains("-jar"), command.toString());
         assertTrue(command.contains("/battle-engine.jar"), command.toString());
         assertTrue(command.contains(battleId.toString()), command.toString());

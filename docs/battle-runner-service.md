@@ -268,6 +268,48 @@ enqueues at its own cadence, workers drain as fast as hardware
 allows. Battle budgets/quotas per user (anti-abuse cost control)
 enforced at enqueue time, not in the runner.
 
+### Battle throughput (measured 2026-12-04)
+
+Robot CPU dominates: JFR on an elite 35-round battle puts CPU
+overwhelmingly in robot code (KDTree/gun math), engine <10%.
+Elite robots burn the full per-turn CPU budget (6 ms/robot/turn),
+so wall time is roughly turns × budget × robots ÷ cores — the
+budget is the throughput lever, not engine micro-optimization.
+Lowering it changes robot quality/skipped turns, so it is a
+game-design knob, not a free speedup.
+
+Sandbox JVM tuning (5-round elite battle, fresh JVM per run,
+1.5 shared CPUs, seed fixed; shared-CPU noise ±10%):
+
+| flags | wall |
+|---|---|
+| default tiered, `-Xmx512m` | 39.3s |
+| `-XX:TieredStopAtLevel=1` (C1 only) | 30.2 / 31.9 / 30.8s |
+| `-XX:-TieredCompilation -XX:CompileThreshold=1000` | 48.2s |
+| `-Xverify:none` | 44.1s (no gain; rejected — verification is sandbox defense) |
+| `-XX:+UseSerialGC` | 36.8s |
+| G1, `-XX:ParallelGCThreads=2` | 37.8s |
+| `-Xmx256m` | 44.4s |
+| `-Xmx1g` | 36.4 / 33.3 / 37.4s |
+| C1-only + `-Xmx1g` | 31.1s |
+
+C1-only is the sandbox default (`BATTLE_SANDBOX_JVM_FLAGS`
+overrides, `off` disables): the sandbox JVM is short-lived and
+CPU-capped, so C2 compiler threads compete with robots and the
+optimized code arrives too late to pay for itself. Trade-off:
+within the CPU budget, robots execute less-optimized code than
+in a long-lived JVM, i.e. somewhat less work per turn. Heap
+stays 512m (1g measured within noise; memory is the scarcer
+resource when scaling replicas).
+
+Engine-side, recording was ~15% of wall time for lightweight
+robots (Derp vs Test0, 200 rounds: 11.0s with recording, 9.4s
+without), dominated by `String.format("%.4f")` in `Json.number`
+and a flush per recording event. Both fixed (hand-rolled number
+formatting, 64 KB buffer, flush on close): 8.7s with recording,
+overhead ~0.7s. For elite battles this is noise; it matters for
+cheap battles and replay/storage volume.
+
 ## Failure handling
 
 - **Crash after start = forfeit, never a reroll**: if the sandbox
