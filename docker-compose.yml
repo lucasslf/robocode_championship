@@ -92,6 +92,11 @@ services:
             # .env to open registration (public launch). The web UI
             # reads the gate from GET /auth/registration-config.
             - REGISTRATION_INVITE_REQUIRED=${REGISTRATION_INVITE_REQUIRED:-true}
+            # Phase 2 kill-switch (default false): robot-service
+            # rejects Phase 2 runtime declarations at upload
+            # while off (docs/phase-1.5-agentic.md). Same flag the
+            # battle-runner reads; keep them in sync via .env.
+            - PHASE2_ROBOTS_ENABLED=${PHASE2_ROBOTS_ENABLED:-false}
             - SUPPORT_CONTACT=${SUPPORT_CONTACT:-}
             # Kafka event signing (issue #83): dev-only default
             # keys; production requires real ones via .env.

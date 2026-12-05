@@ -4,6 +4,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 from datetime import datetime, timezone
 from uuid import UUID
 
@@ -145,6 +146,103 @@ def find_upload_replay(actor_id, idempotency_key, fingerprint):
     return version
 
 
+# --- Phase 1.5 runtime declaration (docs/phase-1.5-agentic.md) ---
+#
+# Uploads may declare language/runtime/protocol_version so the
+# CLI/API shape does not change when Phase 2 adds runtimes.
+# Absent fields mean the Phase 1 robot (java/jvm, no per-turn
+# protocol), so existing clients are unchanged. A declaration
+# beyond that is a Phase 2 declaration: rejected while
+# PHASE2_ROBOTS_ENABLED is off, and even when it is on only the
+# declarations this service can actually ingest are accepted
+# (today: a Java jar, optionally declaring the current protocol
+# version) -- never a robot no runner can execute.
+DEFAULT_LANGUAGE = 'java'
+DEFAULT_RUNTIME = 'jvm'
+# Mirrors ProtocolVersion.CURRENT (battle-engine protocol pkg).
+SUPPORTED_PROTOCOL_VERSIONS = frozenset({'1.0'})
+_RUNTIME_TOKEN_RE = re.compile(r'^[a-z][a-z0-9+._-]{0,31}$')
+_PROTOCOL_VERSION_RE = re.compile(
+    r'^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$')
+
+
+def phase2_robots_enabled():
+    """Same parsing as battle-engine's Phase2Gate: only
+    true/1/yes/on enable; unset/invalid fails closed (off)."""
+    return os.environ.get(
+        'PHASE2_ROBOTS_ENABLED', '').strip().lower() in (
+            'true', '1', 'yes', 'on')
+
+
+def _runtime_token(data, field, default):
+    raw = data.get(field) if data is not None else None
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        return default
+    if not isinstance(raw, str) \
+            or not _RUNTIME_TOKEN_RE.match(raw.strip().lower()):
+        raise RobotError(
+            f'{field} must be a short lowercase token '
+            '(letters, digits, + . _ -)',
+            status=400, code='invalid_robot_runtime')
+    return raw.strip().lower()
+
+
+def parse_runtime_declaration(data):
+    """(language, runtime, protocol_version) for an upload form.
+
+    Raises RobotError with a stable code: invalid_robot_runtime
+    (malformed), phase2_robots_disabled (Phase 2 declaration
+    while the kill-switch is off), or unsupported_robot_language
+    / unsupported_robot_runtime / unsupported_protocol_version
+    (well-formed and the gate is on, but not ingestible yet).
+    """
+    language = _runtime_token(data, 'language', DEFAULT_LANGUAGE)
+    runtime = _runtime_token(data, 'runtime', DEFAULT_RUNTIME)
+    raw_protocol = data.get('protocol_version') \
+        if data is not None else None
+    protocol_version = None
+    if raw_protocol is not None and not (
+            isinstance(raw_protocol, str)
+            and not raw_protocol.strip()):
+        if not isinstance(raw_protocol, str) \
+                or len(raw_protocol.strip()) > 16 \
+                or not _PROTOCOL_VERSION_RE.match(
+                    raw_protocol.strip()):
+            raise RobotError(
+                'protocol_version must be "<major>.<minor>", '
+                'e.g. "1.0"',
+                status=400, code='invalid_robot_runtime')
+        protocol_version = raw_protocol.strip()
+    if language == DEFAULT_LANGUAGE \
+            and runtime == DEFAULT_RUNTIME \
+            and protocol_version is None:
+        return language, runtime, protocol_version
+    if not phase2_robots_enabled():
+        raise RobotError(
+            'Phase 2 robots are disabled '
+            '(PHASE2_ROBOTS_ENABLED is not true); only '
+            'language=java, runtime=jvm uploads without a '
+            'protocol_version are accepted',
+            status=403, code='phase2_robots_disabled')
+    if language != DEFAULT_LANGUAGE:
+        raise RobotError(
+            f'language {language!r} uploads are not supported '
+            'yet; only java jars can be ingested',
+            status=400, code='unsupported_robot_language')
+    if runtime != DEFAULT_RUNTIME:
+        raise RobotError(
+            f'runtime {runtime!r} uploads are not supported '
+            'yet; only jvm jars can be ingested',
+            status=400, code='unsupported_robot_runtime')
+    if protocol_version not in SUPPORTED_PROTOCOL_VERSIONS:
+        raise RobotError(
+            f'protocol_version {protocol_version!r} is not '
+            'supported; supported: '
+            + ', '.join(sorted(SUPPORTED_PROTOCOL_VERSIONS)),
+            status=400, code='unsupported_protocol_version')
+    return language, runtime, protocol_version
+
+
 def parse_bool(value, field):
     if isinstance(value, bool):
         return value
@@ -250,6 +348,8 @@ def add_robot(owner, data, file, author_name=None,
         raise RobotError(
             'ai_built declaration is required (true or false)')
     ai_built = parse_bool(data.get('ai_built'), 'ai_built')
+    language, runtime, protocol_version = \
+        parse_runtime_declaration(data)
     if author_name is not None:
         author_name = validate_author_name(author_name)
     if owner is None and author_name is None:
@@ -289,6 +389,9 @@ def add_robot(owner, data, file, author_name=None,
             classname=metadata['classname'],
             file_name=file_name,
             jar_sha256=robot_file_sha256(file_name),
+            language=language,
+            runtime=runtime,
+            protocol_version=protocol_version,
             is_active=True,
             upload_actor_id=upload_actor_id,
             upload_idempotency_key=idempotency_key,
@@ -469,7 +572,11 @@ def _validated_owner_id(value):
 
 
 def add_version(user, robot_id, file, activate=True, auth_method=None,
-                idempotency_key=None, fingerprint=None):
+                idempotency_key=None, fingerprint=None, data=None):
+    # data is the upload form (Phase 1.5 runtime declaration);
+    # absent means the Phase 1 java/jvm default, as before.
+    language, runtime, protocol_version = \
+        parse_runtime_declaration(data or {})
     robot = get_robot(robot_id)
     _require_owner_or_admin(user, robot, auth_method)
     _check_version_quota(robot)
@@ -484,6 +591,9 @@ def add_version(user, robot_id, file, activate=True, auth_method=None,
             classname=metadata['classname'],
             file_name=file_name,
             jar_sha256=robot_file_sha256(file_name),
+            language=language,
+            runtime=runtime,
+            protocol_version=protocol_version,
             is_active=False,
             upload_actor_id=user.id,
             upload_idempotency_key=idempotency_key,

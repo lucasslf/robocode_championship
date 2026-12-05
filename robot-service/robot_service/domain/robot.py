@@ -64,6 +64,13 @@ class Robot(db.Model):
             'author_name': self.author_name,
             'unclaimed': self.owner_id is None,
             'ai_built': bool(self.ai_built),
+            # Phase 1.5 runtime declaration of the active version
+            # (docs/phase-1.5-agentic.md); additive, defaults are
+            # the Phase 1 java/jvm/no-protocol robot.
+            'language': active.language if active else 'java',
+            'runtime': active.runtime if active else 'jvm',
+            'protocol_version': (active.protocol_version
+                                 if active else None),
             'ladder_participation': bool(self.ladder_participation),
             'private_ladder_allowed': bool(self.private_ladder_allowed),
             'active_version_id': str(active.id) if active else None,
@@ -85,6 +92,18 @@ class RobotVersion(db.Model):
     # slice 3). Nullable: versions uploaded before this column
     # existed are backfilled from the stored jar on startup.
     jar_sha256 = db.Column(db.VARCHAR(64), nullable=True)
+    # Phase 1.5 extensible runtime declaration
+    # (docs/phase-1.5-agentic.md), per version so a robot can
+    # change language/runtime in Phase 2 without a schema change.
+    # Defaults are the only Phase 1 robot: a Java jar on the JVM
+    # speaking no per-turn protocol (protocol_version null).
+    # Anything else is a Phase 2 declaration and is rejected at
+    # upload while PHASE2_ROBOTS_ENABLED is off (service layer).
+    language = db.Column(
+        db.VARCHAR(32), nullable=False, default='java')
+    runtime = db.Column(
+        db.VARCHAR(32), nullable=False, default='jvm')
+    protocol_version = db.Column(db.VARCHAR(16), nullable=True)
     # Upload idempotency (docs/agentic-cli.md): when the uploader
     # sends an Idempotency-Key, (upload_actor_id, key) identifies
     # the request and the fingerprint pins its payload, so an agent
@@ -115,6 +134,9 @@ class RobotVersion(db.Model):
             'classname': self.classname,
             'file_name': self.file_name,
             'jar_sha256': self.jar_sha256,
+            'language': self.language or 'java',
+            'runtime': self.runtime or 'jvm',
+            'protocol_version': self.protocol_version,
             'url': robot_file_url(self.file_name),
             'is_active': bool(self.is_active),
             'created_at': self.created_at.isoformat() if self.created_at else None,

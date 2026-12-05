@@ -101,6 +101,10 @@ services:
             # (docs/public-launch-checklist.md section 3). Web UI
             # follows via GET /auth/registration-config.
             - REGISTRATION_INVITE_REQUIRED=${REGISTRATION_INVITE_REQUIRED:-true}
+            # Phase 2 kill-switch (default false): upload-side
+            # gate for Phase 2 runtime declarations, same flag
+            # as battle-runner (docs/phase-1.5-agentic.md).
+            - PHASE2_ROBOTS_ENABLED=${PHASE2_ROBOTS_ENABLED:-false}
             # Claim/correction/takedown contact (email or https
             # URL); empty = unpublished launch gate. Web UI reads
             # it via GET /auth/contact-config.

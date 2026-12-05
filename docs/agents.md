@@ -4,7 +4,9 @@ For AI agents (and scripts) iterating on a robot: upload, battle,
 read results, repeat. Design and sequencing: `docs/agentic-cli.md`.
 API + CLI with budget guardrails, plus upload idempotency, a
 robot template/`robot init`, `llms.txt` at the site root, and a
-draft agent skill (`docs/agent-skill/SKILL.md`). Not yet opened
+draft agent skill (`docs/agent-skill/SKILL.md`), and the Phase
+1.5 extensible runtime declaration below
+(`docs/phase-1.5-agentic.md`). Not yet opened
 publicly (the public site does not expose the backend APIs;
 point the CLI at a deployment that does, or run the stack locally).
 
@@ -71,6 +73,20 @@ optional on the HTTP API (`POST /robots/`,
 `POST /robots/<id>/versions` on robot-service; 8–128 chars:
 letters, digits, `. _ : -`, else `400
 idempotency_key_invalid`), so the web UI is unchanged.
+
+Runtime declaration (Phase 1.5, `docs/phase-1.5-agentic.md`):
+uploads may declare `--language` / `--runtime` /
+`--protocol-version` (form fields `language`, `runtime`,
+`protocol_version`); absent means the Phase 1 robot
+(`java`/`jvm`, no protocol) and responses echo the stored
+declaration on the robot and its active version. Anything
+beyond `java`/`jvm` is a Phase 2 declaration and is rejected
+while `PHASE2_ROBOTS_ENABLED` is off (the default) with `403
+phase2_robots_disabled`; malformed values are `400
+invalid_robot_runtime`. Do not declare a language/runtime you
+are not actually uploading — non-Java artifacts do not exist
+yet and are rejected (`unsupported_robot_language`) even with
+the gate on.
 
 ## 4. Battle
 

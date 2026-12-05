@@ -73,7 +73,11 @@ A server-side budget of 0 disables agent battles entirely.
 - Agent quickstart: `docs/agents.md` in the
   robocode_championship repo (auth, CLI, budget table,
   error codes, idempotency semantics).
-- Design and sequencing: `docs/agentic-cli.md`.
+- Design and sequencing: `docs/agentic-cli.md`; Phase 1.5
+  plan/exit criteria: `docs/phase-1.5-agentic.md`. Uploads may
+  declare language/runtime/protocol_version (default
+  java/jvm/none); Phase 2 declarations are rejected while
+  `PHASE2_ROBOTS_ENABLED` is off (default).
 - Draft agent skill: `docs/agent-skill/SKILL.md`.
 - Battle API OpenAPI: `GET /openapi.json` on
   championship-service (also under `/api/v1`); not yet

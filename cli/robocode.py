@@ -215,6 +215,17 @@ def _render_template(text, name, package):
 
 def cmd_robot_init(client, args):
     """Scaffold a robot project from the template; no network."""
+    # Phase 1.5 (docs/phase-1.5-agentic.md): the flag exists so
+    # the CLI shape survives Phase 2 runtimes, but only the Java
+    # template exists today -- fail clearly instead of scaffolding
+    # a Java project under a python label.
+    language = (getattr(args, 'language', None) or 'java').lower()
+    if language != 'java':
+        raise CliError(
+            'unsupported_robot_language',
+            f'no {language!r} robot template yet; only java '
+            'robots can be scaffolded (Phase 2 adds runtimes '
+            'behind PHASE2_ROBOTS_ENABLED)')
     name = args.name
     package = args.package
     if not _JAVA_IDENTIFIER.match(name):
@@ -251,6 +262,8 @@ def cmd_robot_init(client, args):
         pass
     emit({
         'name': name,
+        'language': 'java',
+        'runtime': 'jvm',
         'package': package,
         'classname': f'{package}.{name}',
         'path': str(root),
@@ -333,6 +346,16 @@ def cmd_robot_upload(client, args):
     # of creating a duplicate (409 if the payload changed).
     idempotency_key = args.idempotency_key or uuid.uuid4().hex
     headers = {'Idempotency-Key': idempotency_key}
+    # Phase 1.5 runtime declaration: forwarded only when given,
+    # so the default request is byte-for-byte the Phase 1 one.
+    # The server owns validation and the PHASE2_ROBOTS_ENABLED
+    # gate; the CLI deliberately does not hardcode the language
+    # list, so a future runtime needs no CLI change.
+    declaration = {}
+    for field in ('language', 'runtime', 'protocol_version'):
+        value = getattr(args, field, None)
+        if value:
+            declaration[field] = value
     if args.robot_id:
         # New version of an existing robot; ai_built was declared
         # at registration and cannot change here.
@@ -340,11 +363,12 @@ def cmd_robot_upload(client, args):
             client.robot_url, 'POST',
             '/robots/%s/versions'
             % urllib.parse.quote(args.robot_id, safe=''),
-            form={'activate': 'true'},
+            form={'activate': 'true', **declaration},
             file_field=('file', str(jar)), headers=headers,
             require_key=True))
         return 0
-    form = {'ai_built': 'true' if args.ai_built else 'false'}
+    form = {'ai_built': 'true' if args.ai_built else 'false',
+            **declaration}
     if args.name:
         form['name'] = args.name
     emit(client.request(
@@ -524,6 +548,9 @@ def build_parser():
                       help='Java package (default agent)')
     init.add_argument('--dir',
                       help='target directory (default ./<name>)')
+    init.add_argument('--language', default='java',
+                      help='robot language template (default '
+                           'java; other runtimes are Phase 2)')
     init.set_defaults(func=cmd_robot_init)
     upload = robot_sub.add_parser('upload', parents=[json_parent])
     upload.add_argument('jar')
@@ -531,6 +558,18 @@ def build_parser():
                         help='upload as a new version of this robot')
     upload.add_argument('--name', help='robot name (new robot; '
                         'default: inferred from the jar)')
+    upload.add_argument('--language',
+                        help='declared robot language (default '
+                             'java; non-java is Phase 2, gated '
+                             'server-side)')
+    upload.add_argument('--runtime',
+                        help='declared robot runtime (default '
+                             'jvm; non-jvm is Phase 2, gated '
+                             'server-side)')
+    upload.add_argument('--protocol-version',
+                        help='declared per-turn protocol version, '
+                             'e.g. 1.0 (Phase 2, gated '
+                             'server-side)')
     declared = upload.add_mutually_exclusive_group()
     declared.add_argument('--ai-built', action='store_true',
                           help='declare the robot AI-built '

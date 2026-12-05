@@ -341,3 +341,63 @@ def test_robot_init_rejects_invalid_names(capsys, tmp_path):
         '--dir', str(tmp_path / 'y'))
     assert code == 1
     assert json.loads(err)['error']['code'] == 'invalid_package_name'
+
+
+def test_robot_upload_runtime_declaration_forwarded_only_when_given(
+        services, capsys, tmp_path, monkeypatch):
+    monkeypatch.setenv('ROBOCODE_API_KEY', 'good-key')
+    jar = tmp_path / 'Mine.jar'
+    jar.write_bytes(b'PK\x03\x04 fake jar')
+
+    # Default upload: no declaration fields (Phase 1 request).
+    code, _, err = run(
+        capsys, 'robot', 'upload', str(jar), '--ai-built', '--json')
+    assert code == 0, err
+    post = [r for r in services.requests
+            if r['path'] == '/robots/' and r['method'] == 'POST'][0]
+    assert b'name="language"' not in post['body']
+    assert b'name="protocol_version"' not in post['body']
+
+    # Explicit declaration is forwarded verbatim; the server
+    # owns validation and the PHASE2_ROBOTS_ENABLED gate.
+    code, _, err = run(
+        capsys, 'robot', 'upload', str(jar), '--ai-built',
+        '--language', 'python', '--runtime', 'python',
+        '--protocol-version', '1.0', '--json')
+    assert code == 0, err
+    post = [r for r in services.requests
+            if r['path'] == '/robots/' and r['method'] == 'POST'][1]
+    assert b'name="language"' in post['body']
+    assert b'python' in post['body']
+    assert b'name="runtime"' in post['body']
+    assert b'name="protocol_version"' in post['body']
+    assert b'1.0' in post['body']
+
+    # Version uploads carry it too.
+    code, _, err = run(
+        capsys, 'robot', 'upload', str(jar),
+        '--robot-id', ROBOT_ID, '--language', 'java',
+        '--runtime', 'jvm', '--json')
+    assert code == 0, err
+    post = [r for r in services.requests
+            if r['path'] == f'/robots/{ROBOT_ID}/versions'][0]
+    assert b'name="language"' in post['body']
+
+
+def test_robot_init_language_flag(capsys, tmp_path):
+    target = tmp_path / 'PyBot'
+    code, _, err = run(
+        capsys, 'robot', 'init', 'PyBot', '--language', 'python',
+        '--dir', str(target), '--json')
+    assert code == 1
+    assert json.loads(err)['error']['code'] == \
+        'unsupported_robot_language'
+    assert not target.exists()
+
+    code, out, err = run(
+        capsys, 'robot', 'init', 'JavaBot', '--language', 'java',
+        '--dir', str(tmp_path / 'JavaBot'), '--json')
+    assert code == 0, err
+    body = json.loads(out)
+    assert body['language'] == 'java'
+    assert body['runtime'] == 'jvm'
