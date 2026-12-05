@@ -38,6 +38,11 @@ export default async function NewRobotPage({
             <input name="ai_built" required type="radio" value="true" />
             Yes — AI-built
           </label>
+          <p className="alert">
+            This choice is permanent for you: it decides whether the robot
+            competes on the human or the AI ladder (every robot also
+            enters mega), and only an admin can correct it later.
+          </p>
         </fieldset>
         <label className="checkbox">
           <input defaultChecked name="ladder_participation" type="checkbox" />
@@ -47,6 +52,11 @@ export default async function NewRobotPage({
           <input defaultChecked name="private_ladder_allowed" type="checkbox" />
           Allow other players to include it in private ladders<HelpTip label="Private ladder permission" text="Other players can snapshot this robot into private ladders." />
         </label>
+        <p className="muted">
+          After upload, a ladder robot starts in the access division with
+          a provisional ranking; battles are scheduled automatically and
+          its division, rank and battle progress show on its page.
+        </p>
         <button className="button" type="submit">
           Create robot
         </button>

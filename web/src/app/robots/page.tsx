@@ -1,6 +1,7 @@
 import Link from "next/link";
 
-import { listRobots } from "@/lib/api";
+import { RobotLadderStatus } from "@/components/RobotLadderStatus";
+import { getPublicLadders, listRobots } from "@/lib/api";
 import { requireUser } from "@/lib/session";
 
 export default async function RobotsPage({
@@ -9,7 +10,10 @@ export default async function RobotsPage({
   searchParams: Promise<{ deleted?: string }>;
 }) {
   const { user } = await requireUser();
-  const robots = await listRobots(user.id);
+  const [robots, ladders] = await Promise.all([
+    listRobots(user.id),
+    getPublicLadders().catch(() => null),
+  ]);
   const { deleted } = await searchParams;
 
   return (
@@ -46,6 +50,7 @@ export default async function RobotsPage({
                 Active version:{" "}
                 {robot.active_version?.version_label ?? "none"}
               </p>
+              <RobotLadderStatus ladders={ladders} robot={robot} />
             </article>
           ))}
         </div>
