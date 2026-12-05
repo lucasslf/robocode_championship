@@ -308,3 +308,151 @@ class TestHealthRoute:
         body = response.get_json()
         assert body['status'] == 'ok'
         assert body['consumer']['messages_processed'] == 7
+
+
+class TestStartedReplayIdempotence:
+    """Issue #150: retry/redelivery/replay of ChampionshipStarted
+    must not duplicate private-ladder battles, and send failures
+    must surface into the supervised retry."""
+
+    def _started(self, championship_id=None, robots=None, **kwargs):
+        return ChampionshipEvent.championship_started(
+            championship_id or uuid4(),
+            robots or [uuid4(), uuid4(), uuid4()], **kwargs)
+
+    def _sent_battle_ids(self, listener):
+        return [call[0][0].battle_id
+                for call in listener._producer.send.call_args_list]
+
+    def test_redelivery_emits_same_battle_ids(self):
+        event = self._started()
+        listener = _listener()
+        listener._handle_event(event)
+        first = self._sent_battle_ids(listener)
+        listener._producer.send.reset_mock()
+        listener._handle_event(event)
+        assert self._sent_battle_ids(listener) == first
+        assert len(set(first)) == 3
+
+    def test_entry_order_does_not_mint_new_battles(self):
+        championship_id = uuid4()
+        entries = [{'entry_id': str(uuid4())},
+                   {'entry_id': str(uuid4())}]
+        listener = _listener()
+        listener._handle_event(self._started(
+            championship_id, entries=entries))
+        listener._handle_event(self._started(
+            championship_id, entries=list(reversed(entries))))
+        ids = self._sent_battle_ids(listener)
+        assert ids[0] == ids[1]
+
+    def test_battles_per_pairing_get_distinct_stable_ids(self):
+        event = self._started(robots=[uuid4(), uuid4()],
+                              battles_per_pairing=3)
+        listener = _listener()
+        listener._handle_event(event)
+        listener._handle_event(event)
+        ids = self._sent_battle_ids(listener)
+        assert len(set(ids)) == 3
+        assert ids[:3] == ids[3:]
+
+    def test_send_failure_mid_loop_retry_creates_no_duplicates(self):
+        # Broker hiccup on pairing 2 of 3: the handler raises, the
+        # supervised retry re-runs it, and the union of emitted
+        # battle ids is still exactly the 3 pairings.
+        event = self._started()
+        listener = _listener()
+        sent = []
+        attempts = {'count': 0}
+
+        def flaky_send(battle):
+            attempts['count'] += 1
+            if attempts['count'] == 2:
+                raise RuntimeError('broker down')
+            sent.append(battle.battle_id)
+
+        listener._producer.send.side_effect = flaky_send
+        try:
+            listener._handle_event(event)
+            raise AssertionError('send failure must surface')
+        except RuntimeError:
+            pass
+        listener._handle_event(event)  # supervised retry
+        assert len(set(sent)) == 3
+
+    def test_finished_battles_not_reemitted_on_replay(self):
+        from types import SimpleNamespace
+        recorder = MagicMock(side_effect=lambda event: (
+            SimpleNamespace(status='finished')
+            if event.event == 'BattleCreated' else None))
+        listener = ChampionshipKafkaListener(
+            MagicMock(), MagicMock(), MagicMock(), recorder=recorder)
+        listener._handle_event(self._started())
+        listener._producer.send.assert_not_called()
+
+    def test_pending_battles_still_emitted(self):
+        from types import SimpleNamespace
+        recorder = MagicMock(side_effect=lambda event: (
+            SimpleNamespace(status='pending')
+            if event.event == 'BattleCreated' else None))
+        listener = ChampionshipKafkaListener(
+            MagicMock(), MagicMock(), MagicMock(), recorder=recorder)
+        listener._handle_event(self._started())
+        assert listener._producer.send.call_count == 3
+
+    def test_oversized_started_rejected_by_bounds(self):
+        from championship_service.messaging.championship_event_handler import (  # noqa: E501
+            _within_bounds)
+        base = {'event': 'ChampionshipStarted'}
+        assert _within_bounds({**base, 'robots': ['x'] * 3})
+        # entries over the cap
+        assert not _within_bounds(
+            {**base, 'entries': [{'entry_id': 'x'}] * 33})
+        # battles_per_pairing over the cap / wrong type
+        assert not _within_bounds(
+            {**base, 'robots': ['a', 'b'], 'battles_per_pairing': 11})
+        assert not _within_bounds(
+            {**base, 'robots': ['a', 'b'], 'battles_per_pairing': 'x'})
+        assert not _within_bounds(
+            {**base, 'robots': ['a', 'b'], 'battles_per_pairing': True})
+        # total battles over the cap: 32 entries x 1 = 496 ok,
+        # x 2 = 992 not ok
+        assert _within_bounds({**base, 'robots': ['x'] * 32})
+        assert not _within_bounds(
+            {**base, 'robots': ['x'] * 32, 'battles_per_pairing': 2})
+        # non-list shapes
+        assert not _within_bounds({**base, 'entries': 'nope'})
+        assert not _within_bounds({**base, 'robots': 'nope'})
+
+
+class TestProducerAwaitDelivery:
+    """Issue #150: producer.send blocks on the delivery future."""
+
+    def _producer(self):
+        from championship_service.infra.kafka import (
+            ChampionshipKafkaProducer)
+        return ChampionshipKafkaProducer.__new__(
+            ChampionshipKafkaProducer)
+
+    def test_send_awaits_future(self):
+        from unittest.mock import patch
+        future = MagicMock()
+        future.get.return_value = 'metadata'
+        with patch('championship_service.infra.kafka.KafkaProducer.send',
+                   return_value=future):
+            result = self._producer().send(
+                ChampionshipEvent.championship_started(uuid4(), []))
+        assert result == 'metadata'
+        future.get.assert_called_once()
+        assert future.get.call_args.kwargs['timeout'] > 0
+
+    def test_delivery_failure_raises_to_caller(self):
+        from unittest.mock import patch
+        import pytest
+        future = MagicMock()
+        future.get.side_effect = RuntimeError('delivery failed')
+        with patch('championship_service.infra.kafka.KafkaProducer.send',
+                   return_value=future):
+            with pytest.raises(RuntimeError, match='delivery failed'):
+                self._producer().send(
+                    ChampionshipEvent.championship_started(uuid4(), []))

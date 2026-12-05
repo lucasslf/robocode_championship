@@ -113,8 +113,9 @@ export default async function RobotPage({
         <RobotLadderStatus ladders={ladders} robot={robot} />
         {robot.ladder_participation ? (
           <p className="muted">
-            Ranking stays provisional until the robot has faced every
-            other robot in its division.
+            Ranking stays provisional while the robot has faced under half
+            of its division; rank uses coverage-adjusted APS (rank score)
+            until coverage grows.
           </p>
         ) : null}
       </section>

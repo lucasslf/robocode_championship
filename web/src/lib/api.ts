@@ -297,6 +297,10 @@ export type BattleResult = {
   score_1: number | null;
   score_2: number | null;
   finished_at: string | null;
+  /** Capture (console/paint/debug/stack traces) is owner-only
+   * (issue #153); absent on older championship-service payloads,
+   * which means no capture. */
+  capture_access?: { robot_1: boolean; robot_2: boolean };
 };
 
 export type Standing = {
@@ -662,6 +666,8 @@ export type BattleReplay = {
   timelineEvents?: ReplayTimelineEvent[];
   schemaVersion?: number;
   events?: ReplayCaptureEvent[];
+  /** Capture payload hit the server cap and was truncated. */
+  captureTruncated?: boolean;
 };
 
 export function getBattleResult(
@@ -674,9 +680,21 @@ export function getBattleResult(
   );
 }
 
-export function getBattleReplay(battleId: string, round: number) {
+export function getBattleReplay(
+  battleId: string,
+  round: number,
+  captureAccess?: { robot_1: boolean; robot_2: boolean },
+) {
+  // Participant indices (robot_1, robot_2 order) whose capture
+  // data the viewer owns; battle-service defaults to none, so a
+  // missing access object fails closed (issue #153).
+  const capture = [
+    captureAccess?.robot_1 ? "0" : null,
+    captureAccess?.robot_2 ? "1" : null,
+  ].filter(Boolean).join(",");
+  const captureParam = capture ? `&capture=${capture}` : "";
   return request<BattleReplay>(
-    `/battles/${encodeURIComponent(battleId)}/recording?round=${round}&stride=2`,
+    `/battles/${encodeURIComponent(battleId)}/recording?round=${round}&stride=2${captureParam}`,
     { service: "battle" },
   );
 }

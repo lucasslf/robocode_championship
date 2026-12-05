@@ -411,7 +411,9 @@ final class RecordingValidator {
         private boolean battleStarted;
         private int schemaVersion = 1;
         private final Map<String, Long> consoleChars = new HashMap<>();
-        private long paintOps;
+        // Issue #152: paint cap is per robot (as documented and as
+        // the engine enforces), not shared across both robots.
+        private final Map<String, Long> paintOps = new HashMap<>();
         private boolean battleEnded;
         private long eventCount;
         private String endReason;
@@ -1140,8 +1142,10 @@ final class RecordingValidator {
             if (text == null || text.length() > 512) {
                 throw fail(line, "console text missing or over 512 chars");
             }
+            // Charge the newline too (issue #152): empty lines
+            // must count against the budget, matching the engine.
             long total = consoleChars.merge(robot,
-                    (long) text.length(), Long::sum);
+                    (long) text.length() + 1, Long::sum);
             if (total > 32_768) {
                 throw fail(line, "console output over per-robot cap for "
                         + robot);
@@ -1150,14 +1154,17 @@ final class RecordingValidator {
 
         private void paint(JsonNode event, long line) throws IOException {
             requireSchemaV2(event, "paint", line);
-            requireParticipant(text(event, "robot"), line, "paint");
+            String robot = text(event, "robot");
+            requireParticipant(robot, line, "paint");
             JsonNode ops = event.path("ops");
             if (!ops.isArray() || ops.size() > 100) {
                 throw fail(line, "paint ops missing or over 100");
             }
-            paintOps += ops.size();
-            if (paintOps > 50_000) {
-                throw fail(line, "paint ops over per-battle cap");
+            long totalOps = paintOps.merge(robot,
+                    (long) ops.size(), Long::sum);
+            if (totalOps > 50_000) {
+                throw fail(line, "paint ops over per-robot cap for "
+                        + robot);
             }
             for (JsonNode op : ops) {
                 String kind = text(op, "op");
@@ -1182,9 +1189,25 @@ final class RecordingValidator {
                     }
                 }
                 JsonNode points = op.path("points");
-                if (!points.isMissingNode()
-                        && (!points.isArray() || points.size() > 64)) {
-                    throw fail(line, "paint points over 64");
+                if (!points.isMissingNode()) {
+                    if (!points.isArray() || points.size() > 64) {
+                        throw fail(line, "paint points over 64");
+                    }
+                    // Same coordinate bound as every other paint
+                    // field (issue #152); the engine drops ops
+                    // outside it, points included.
+                    for (JsonNode point : points) {
+                        if (!point.isArray() || point.size() != 2
+                                || !point.get(0).isNumber()
+                                || !point.get(1).isNumber()
+                                || Math.abs(point.get(0).asDouble())
+                                        > 10_000
+                                || Math.abs(point.get(1).asDouble())
+                                        > 10_000) {
+                            throw fail(line, "paint op " + kind
+                                    + " point out of bounds");
+                        }
+                    }
                 }
             }
         }

@@ -1,11 +1,9 @@
-"""JWT guard for championship endpoints (app slices 4-5, 8).
+"""Auth guard for championship endpoints (app slices 4-5, 8; agents).
 
 Reads are guest-readable for public championships and participant-only
 for private ladders; writes require a Bearer JWT issued by
 robot-service, validated locally with robot-service's Ed25519 public key
 (AUTH_VERIFY_PUBLIC_KEY); this service cannot mint tokens (#94).
-API keys are not accepted here yet — their hashes live in
-robot-service's database.
 
 Slice 8: after local signature/expiry validation, the account is
 re-checked against robot-service (GET /auth/me), so deactivating a
@@ -13,6 +11,15 @@ user or changing their role there takes effect here immediately
 instead of at token expiry. Role/identity come from that response,
 not from token claims. If robot-service is unreachable, writes fail
 closed (503) and optional-claims reads fall back to the public view.
+
+Agentic CLI slice: endpoints that explicitly opt in with
+require_auth(scope='battles:read'|'battles:write') also accept the
+same per-user API keys as robot-service (X-Api-Key). Key hashes live
+in robot-service's database, so the key is forwarded to its
+GET /auth/me for validation and scope lookup. API keys are NOT
+accepted anywhere else here — in particular not on private-ladder
+writes or admin triggers — so a leaked battle key cannot spend
+compute through those paths. JWT sessions are unscoped.
 """
 
 import functools
@@ -26,6 +33,8 @@ from championship_service.auth_tokens import (
     verify_token,
 )
 from championship_service.infra import robot_client
+from championship_service.infra.rate_limit import (
+    RateLimitExceeded, check_rate_limit)
 
 
 def _public_key():
@@ -60,27 +69,106 @@ def _current_user(claims, token):
     return user
 
 
-def require_auth(view):
-    @functools.wraps(view)
-    def wrapper(*args, **kwargs):
-        if _public_key() is None:
-            return jsonify(error='auth is not configured'), 503
-        claims, token = _verified_claims()
-        if claims is None:
-            return jsonify(error='authentication required'), 401
-        try:
-            user = _current_user(claims, token)
-        except robot_client.RobotServiceError as error:
-            if error.status in (401, 403):
-                return jsonify(error='authentication required'), 401
-            return jsonify(
-                error='account service is unavailable'), 503
-        g.current_user_id = str(user['id'])
-        g.current_username = user.get('username')
-        g.current_role = user.get('role')
-        return view(*args, **kwargs)
+def _error(message, status, code, nested=False):
+    # Existing endpoints keep {error: string, code} (the web layer
+    # reads `error` as a string); scoped agent endpoints use the
+    # nested {error: {code, message}} shape of the agent API.
+    if nested:
+        return jsonify(error={'code': code, 'message': message}), status
+    return jsonify(error=message, code=code), status
 
-    return wrapper
+
+def _set_current_user(user, method, scopes=None):
+    g.current_user_id = str(user['id'])
+    g.current_username = user.get('username')
+    # API keys never carry admin powers (issue #147): an admin's key
+    # acts as an ordinary owner, session login keeps the role.
+    role = user.get('role')
+    g.current_role = 'player' if method == 'api_key' and role == 'admin' else role
+    g.auth_method = method
+    g.api_key_scopes = scopes
+
+
+def require_auth(view=None, *, scope=None):
+    """401 unless authenticated; sets g.current_user_id/username/role.
+
+    Bare @require_auth is JWT-only (existing endpoints). With
+    scope='battles:write' etc., an X-Api-Key carrying that scope is
+    also accepted; a key without the scope gets 403
+    api_key_scope_required.
+    """
+    def decorator(view):
+        @functools.wraps(view)
+        def wrapper(*args, **kwargs):
+            api_key = request.headers.get('X-Api-Key', '').strip()
+            if api_key:
+                if scope is None:
+                    return _error(
+                        'authentication required', 401, 'unauthorized')
+                # Bound key-probing before forwarding: robot-service
+                # buckets invalid keys by caller IP, and every
+                # forwarded attempt shares this service's IP there,
+                # so unthrottled probing here could lock out legit
+                # keys. Per-client-IP cap, 0 disables.
+                try:
+                    limit = int(os.environ.get(
+                        'AGENT_API_KEY_RATE_LIMIT_PER_MINUTE', 300))
+                except ValueError:
+                    limit = 300
+                try:
+                    check_rate_limit(
+                        'agent-api-key', request.remote_addr or '?',
+                        limit, 60)
+                except RateLimitExceeded as error:
+                    response = jsonify(error={
+                        'code': 'rate_limited',
+                        'message': 'too many requests, try again later',
+                        'retry_after': error.retry_after_seconds})
+                    response.headers['Retry-After'] = str(
+                        error.retry_after_seconds)
+                    return response, 429
+                try:
+                    user, scopes = robot_client.get_api_key_user(api_key)
+                except robot_client.RobotServiceError as error:
+                    if error.status in (401, 403):
+                        return _error(
+                            'authentication required', 401,
+                            'unauthorized', nested=True)
+                    return _error(
+                        'account service is unavailable', 503,
+                        'account_service_unavailable', nested=True)
+                if scope not in scopes:
+                    return _error(
+                        'api key lacks required scope: %s' % scope,
+                        403, 'api_key_scope_required', nested=True)
+                _set_current_user(user, 'api_key', scopes)
+                return view(*args, **kwargs)
+            nested = scope is not None
+            if _public_key() is None:
+                return _error(
+                    'auth is not configured', 503,
+                    'auth_not_configured', nested=nested)
+            claims, token = _verified_claims()
+            if claims is None:
+                return _error(
+                    'authentication required', 401, 'unauthorized',
+                    nested=nested)
+            try:
+                user = _current_user(claims, token)
+            except robot_client.RobotServiceError as error:
+                if error.status in (401, 403):
+                    return _error(
+                        'authentication required', 401,
+                        'unauthorized', nested=nested)
+                return _error(
+                    'account service is unavailable', 503,
+                    'account_service_unavailable', nested=nested)
+            _set_current_user(user, 'jwt')
+            return view(*args, **kwargs)
+
+        return wrapper
+
+    return decorator(view) if view is not None else decorator
 
 
 def optional_claims():
@@ -89,7 +177,8 @@ def optional_claims():
 
     Used on read endpoints: guests (no token), bad tokens, and
     deactivated users all get the public view; a valid token unlocks
-    private ladders the user participates in.
+    private ladders the user participates in. API keys deliberately
+    do not unlock anything through this path.
     """
     claims, token = _verified_claims()
     if claims is None:
@@ -105,13 +194,45 @@ def optional_claims():
     }
 
 
+def optional_scoped_claims(scope):
+    """optional_claims, plus an API key carrying `scope`.
+
+    For read endpoints that are guest-readable for public data but
+    owner-only for agent-requested battles: a battles:read key (or
+    the owner's JWT) identifies the caller, everyone else is a
+    guest. Invalid keys are guests too, never an error here.
+    """
+    claims = optional_claims()
+    if claims is not None:
+        return claims
+    api_key = request.headers.get('X-Api-Key', '').strip()
+    if not api_key:
+        return None
+    try:
+        user, scopes = robot_client.get_api_key_user(api_key)
+    except robot_client.RobotServiceError:
+        return None
+    if scope not in scopes:
+        return None
+    return {
+        'sub': str(user['id']),
+        'username': user.get('username'),
+        # API keys never carry admin powers (issue #147).
+        'role': 'player' if user.get('role') == 'admin' else user.get('role'),
+    }
+
+
 def require_admin(view):
-    """require_auth plus the admin role (public-ladder triggers)."""
+    """require_auth plus the admin role (public-ladder triggers).
+
+    JWT-only: bare require_auth rejects API keys, so an admin's
+    battle key cannot trigger ladder operations.
+    """
     @functools.wraps(view)
     @require_auth
     def wrapper(*args, **kwargs):
         if g.current_role != 'admin':
-            return jsonify(error='admin role required'), 403
+            return _error('admin role required', 403, 'forbidden')
         return view(*args, **kwargs)
 
     return wrapper
