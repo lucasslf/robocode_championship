@@ -209,11 +209,17 @@ final class AllowlistClassLoader extends URLClassLoader {
             // ServiceLoader instantiates provider classes by name;
             // Formatter(String) writes a file; Timer starts a
             // thread; ResourceBundle loads classes/resources by
-            // name from the classpath.
+            // name from the classpath. StreamSupport's factories
+            // take a parallel flag and run on the ForkJoin common
+            // pool; EventQueue.invokeLater runs on the AWT
+            // dispatch thread — both escape the robot thread-group
+            // CPU accounting (issue #148; scanner mirrors this).
             "java.util.ServiceLoader",
             "java.util.Formatter",
             "java.util.Timer",
             "java.util.TimerTask",
+            "java.util.stream.StreamSupport",
+            "java.awt.EventQueue",
             "java.util.ResourceBundle",
             "java.util.PropertyResourceBundle",
             "java.util.ListResourceBundle",

@@ -1,20 +1,36 @@
 name: Deploy
 
-# Auto-deploy on merge to master: GitHub OIDC -> AWS role ->
-# SSM Run Command on the robocode host (no SSH, no stored AWS keys).
-# The host runs scripts/deploy-host.sh (embedded verbatim below):
-# pre-deploy mysqldump backup, checkout, compose up, deep health
+# Auto-deploy on merge to master, gated on CI for the exact SHA
+# (issue #151): this workflow no longer triggers on push in parallel
+# with CI. It runs only when the "Smoke test" workflow completes
+# successfully for a master push, and deploys that run's head SHA.
+# A red (or still-running) CI therefore cannot deploy. Manual
+# workflow_dispatch from master is kept for redeploys, but the job
+# first verifies a successful Smoke test run exists for the SHA.
+# A SHA that is no longer the master tip is skipped (a newer merge
+# superseded it; its own CI/deploy decides), so a slow CI run can
+# never roll production back to an older SHA.
+#
+# GitHub OIDC -> AWS role -> SSM Run Command on the robocode host
+# (no SSH, no stored AWS keys). The host runs
+# scripts/deploy-host.sh (embedded verbatim below): pre-deploy
+# backup of all state (MySQL, championship SQLite, Mongo, robot
+# jars, recordings volume), checkout, compose up, deep health
 # check (APIs, DB/Kafka/Mongo, sandbox isolation), and automatic
-# rollback to the previous SHA on failure.
+# rollback to the previous SHA on failure, restoring the DB
+# snapshots if a migration ran.
 # Setup: docs/aws-auto-deploy.md
 on:
-  push:
+  workflow_run:
+    workflows: [Smoke test]
+    types: [completed]
     branches: [master]
   workflow_dispatch:
 
 permissions:
   id-token: write
   contents: read
+  actions: read
 
 concurrency:
   group: deploy-production
@@ -23,24 +39,71 @@ concurrency:
 jobs:
   deploy:
     name: Deploy to robocode host
+    # workflow_run: only a successful Smoke test run for a master
+    # push deploys (PR runs have a non-master head branch and are
+    # filtered above; a failed/cancelled run is filtered here).
     # workflow_dispatch must never ship an unreviewed branch:
-    # only a master ref may deploy (push already filters to master).
-    if: github.ref == 'refs/heads/master'
+    # only a master ref may deploy, and the CI check below applies.
+    if: >-
+      (github.event_name == 'workflow_dispatch'
+        && github.ref == 'refs/heads/master')
+      || (github.event_name == 'workflow_run'
+        && github.event.workflow_run.conclusion == 'success'
+        && github.event.workflow_run.event == 'push'
+        && github.event.workflow_run.head_branch == 'master')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: production
+    env:
+      # The SHA CI actually tested. For workflow_run, github.sha is
+      # not guaranteed to be the triggering run's head, so use
+      # head_sha explicitly everywhere below.
+      SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.SHA }}
+
+      - name: Verify CI passed for this SHA and it is still master tip
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tip=$(gh api "repos/$GITHUB_REPOSITORY/branches/master" \
+            --jq .commit.sha)
+          if [ "$SHA" != "$tip" ]; then
+            echo "::notice::$SHA is no longer master tip ($tip); skipping deploy"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            # Manual redeploy: require a successful Smoke test run
+            # for this exact SHA on master (the workflow_run path
+            # is already gated by its trigger condition).
+            ok=$(gh api \
+              "repos/$GITHUB_REPOSITORY/actions/workflows/smoke-test.yml/runs?head_sha=$SHA&branch=master&status=success" \
+              --jq .total_count)
+            if [ "$ok" -lt 1 ]; then
+              echo "::error::no successful Smoke test run for $SHA; refusing to deploy"
+              exit 1
+            fi
+            echo "CI gate: successful Smoke test run exists for $SHA"
+          else
+            echo "CI gate: Smoke test succeeded for $SHA (workflow_run)"
+          fi
+          echo "skip=false" >> "$GITHUB_OUTPUT"
 
       - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        if: steps.gate.outputs.skip != 'true'
         with:
           role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
           aws-region: ca-central-1
 
       - name: Deploy via SSM
+        if: steps.gate.outputs.skip != 'true'
         env:
           INSTANCE_ID: ${{ vars.ROBOCODE_INSTANCE_ID }}
-          SHA: ${{ github.sha }}
         run: |
           python3 - <<'PYEOF'
           import json, os
@@ -81,6 +144,7 @@ jobs:
             --query StandardOutputContent --output text
 
       - name: External health check
+        if: steps.gate.outputs.skip != 'true'
         # The host script already verified APIs/DB/Kafka/sandbox
         # inside the compose network; this only proves the public
         # Caddy/TLS path answers too.

@@ -31,7 +31,7 @@ def _upgrade_old_schema(engine):
     assert {'ladder_contexts', 'rounds'} <= battle
     entry = {c['name'] for c in inspect(engine).get_columns(
         'public_ladder_entry')}
-    assert 'jar_sha256' in entry
+    assert {'jar_sha256', 'author_name'} <= entry
     battle_idx = {i['name'] for i in inspect(engine).get_indexes(
         'battle_result')}
     assert {'ix_battle_result_status_robot_1',
@@ -41,12 +41,16 @@ def _upgrade_old_schema(engine):
     entry_idx = {i['name'] for i in inspect(engine).get_indexes(
         'public_ladder_entry')}
     assert 'ix_public_ladder_entry_ladder_active' in entry_idx
+    agent = {c['name'] for c in inspect(engine).get_columns(
+        'agent_battle_request')}
+    assert {'battle_id', 'owner_id', 'idempotency_key',
+            'request_fingerprint', 'rounds'} <= agent
     with engine.connect() as conn:
         assert conn.execute(text(
             "SELECT status FROM championship_projection "
             "WHERE id='old-1'")).scalar() == 'finished'
         assert conn.execute(text(
-            'SELECT version_num FROM alembic_version')).scalar() == '0001'
+            'SELECT version_num FROM alembic_version')).scalar() == '0003'
 
 def test_upgrade_old_schema_sqlite(tmp_path):
     _upgrade_old_schema(create_engine('sqlite:///' + str(tmp_path / 'old.db')))

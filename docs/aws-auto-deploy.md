@@ -1,28 +1,52 @@
 # Auto-deploy on merge
 
-`.github/workflows/deploy.yml` deploys every push to `master`
-(i.e. every merged PR) to the robocode EC2 host: GitHub OIDC
-assumes an AWS role, which sends an SSM Run Command that checks
-out the merged SHA in `/opt/robocode` and runs
+`.github/workflows/deploy.yml` deploys merged PRs to the robocode
+EC2 host, **gated on CI for the exact SHA** (issue #151): it does
+not trigger on push. It runs on `workflow_run` completion of the
+"Smoke test" workflow and deploys only when that run succeeded for
+a `master` push, using the run's `head_sha` — a red or still-running
+CI cannot deploy, and the deployed tree is the tree CI tested. If
+the SHA is no longer the `master` tip (a newer merge superseded it
+while CI ran), the deploy is skipped; the newer SHA's own CI/deploy
+decides, so production never rolls back to an older SHA. Manual
+`workflow_dispatch` redeploys are guarded to the `master` ref and
+additionally require an existing successful Smoke test run for that
+SHA. GitHub OIDC assumes an AWS role, which sends an SSM Run
+Command that checks out the SHA in `/opt/robocode` and runs
 `docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build`.
 No SSH, no stored AWS keys. Deploys are serialized
-(`concurrency: deploy-production`), and `workflow_dispatch` is
-guarded to the `master` ref only — dispatching from any other
-branch skips the job instead of shipping unreviewed code.
+(`concurrency: deploy-production`).
 
 The host runs `scripts/deploy-host.sh`, embedded verbatim in the
 SSM command by the workflow (so the script version matches the
 SHA being deployed):
 
 1. Records the previous SHA.
-2. **Pre-deploy backup**: `mysqldump` (single-transaction, from
-   inside the database container) gzipped to
-   `/opt/robocode/backups/predeploy-<utc>-<prev-sha>.sql.gz`,
-   pruned after 14 days. A failed dump aborts the deploy before
-   anything changes. Set `DEPLOY_BACKUP_S3_BUCKET=<bucket>` in
-   the host `.env` (the existing backups bucket) to also copy
-   each dump to `s3://<bucket>/predeploy/`; that copy is
-   best-effort and the host file is authoritative.
+2. **Pre-deploy backup of all state** into
+   `/opt/robocode/backups/predeploy-<utc>-<prev-sha>-<pid>/`.
+   Old backups are pruned before each new one so at most
+   `DEPLOY_BACKUP_KEEP` (default 3) exist on disk — a merge
+   burst must not stack snapshots until the disk fills: `mysql.sql.gz` (single-transaction
+   `mysqldump` from inside the database container),
+   `championship.db` (SQLite online-backup API against the
+   `championship-data` volume, integrity-checked),
+   `mongo.archive.gz` (`mongodump --db battle-service
+   --excludeCollection=battle_recordings --archive --gzip`;
+   recordings live in S3 and that collection dwarfs the rest,
+   and rollback drops every Mongo collection except it), `robot-files.tar.gz` (uploaded jars volume),
+   `recordings.tar.gz` (recordings volume), and `manifest.txt`
+   (previous/target SHA, both alembic revisions, sha256 of every
+   file). Any backup failure aborts the deploy before anything
+   changes, after a best-effort `compose up` so a previously
+   stopped stack is restarted; a failed rollback likewise
+   attempts `compose up` rather than leaving containers stopped. Set `DEPLOY_BACKUP_S3_BUCKET=<bucket>` in the host
+   `.env` (the existing backups bucket) to also copy a bundle
+   tarball to `s3://<bucket>/predeploy/`; that copy is best-effort
+   and the host directory is authoritative. Not backed up: Kafka
+   (transport only — the databases above are authoritative;
+   in-flight events may replay after a restore) and Caddy data
+   (TLS certificates reissue automatically). Recordings already
+   in S3 are durable and are not deleted on rollback.
 3. Checks out the target SHA and `compose up -d --build`.
 4. **Deep health check** (up to 300s): every long-running
    service running; robot/championship API round-trips and web
@@ -31,13 +55,30 @@ SHA being deployed):
    ping; battle-runner logs showing `SANDBOX ISOLATION: uid=10001-10064 ... required-controls=ok`
    and the sandbox firewall `OUTPUT DROP installed`. The
    workflow then also checks the public HTTPS root.
-5. **Automatic rollback**: any failure after checkout redeploys
-   the previous SHA (checkout + build + same health check) and
-   the workflow run fails. If rollback also fails, recovery is
-   manual: SSM to the host, `cd /opt/robocode`,
-   `git checkout -f <last-good-sha>`, compose up as above; the
-   pre-deploy dump restores with
-   `gunzip -c <dump> | docker compose ... exec -T database sh -c 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD" "$MYSQL_DATABASE"'`.
+5. **Automatic rollback**: any failure after checkout rolls back
+   to the previous SHA and the workflow run fails. If the failed
+   deploy ran a DB migration (either alembic revision differs
+   from the backup manifest), the pre-deploy snapshots are
+   restored first — app services stopped, checksums verified,
+   MySQL tables dropped and dump reloaded, championship SQLite
+   file replaced, robot jars / Mongo / recordings restored — so
+   old code never runs against a new or half-applied schema;
+   data written by the failed deploy after its migration is
+   discarded with that schema. If no migration ran, live data is
+   preserved and only the code rolls back. The backup/restore
+   drill is `scripts/test-deploy-host.sh` (stubbed docker, run
+   in CI). If rollback also fails, recovery is manual: SSM to
+   the host, `cd /opt/robocode`, stop the app services
+   (`docker compose -f docker-compose.yml -f docker-compose.prod.yml stop robot-service championship-service battle-service battle-runner web caddy`),
+   restore from the newest `backups/predeploy-*/` directory
+   (`gunzip -c mysql.sql.gz | docker compose ... exec -T database sh -c 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD" "$MYSQL_DATABASE"'`
+   after dropping existing tables; copy `championship.db` over
+   the `championship-data` volume file and delete any
+   `-wal`/`-shm` sidecars; `mongorestore --archive --gzip --drop`
+   into `battle-service-mongo` after dropping the `battle-service`
+   database; untar `robot-files.tar.gz` / `recordings.tar.gz`
+   into their volumes), then `git checkout -f <last-good-sha>`
+   and compose up as above.
 
 ## One-time AWS/GitHub setup (account <aws-account-id>, ca-central-1)
 

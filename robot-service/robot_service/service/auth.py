@@ -61,8 +61,12 @@ MAX_PASSWORD_LENGTH = 256
 DEFAULT_INVITE_EXPIRY_DAYS = 7
 DEFAULT_API_KEY_EXPIRY_DAYS = 365
 MAX_API_KEYS_PER_USER = 20
-API_KEY_SCOPES = ('robots:read', 'robots:write')
-DEFAULT_API_KEY_SCOPES = list(API_KEY_SCOPES)
+# battles:* scopes gate the agent battle API on championship-service
+# (docs/agentic-cli.md); they are never in the default set, so a key
+# only spends battle budget when its creator asked for that scope.
+API_KEY_SCOPES = (
+    'robots:read', 'robots:write', 'battles:read', 'battles:write')
+DEFAULT_API_KEY_SCOPES = ['robots:read', 'robots:write']
 PASSWORD_RESET_TTL_HOURS = 1
 DEFAULT_TOKEN_TTL_HOURS = 24
 MIN_SECRET_LENGTH = 32
@@ -242,20 +246,31 @@ def login(username, password):
         raise AuthError('invalid username or password', status=401)
     if len(password) > MAX_PASSWORD_LENGTH:
         raise AuthError('invalid username or password', status=401)
-    client_ip = _client_ip()
+    # Validate the username shape before any rate-limit bucket
+    # (#146): registered usernames are 3-32 chars of [A-Za-z0-9_.-]
+    # (normalize_username), so anything else cannot match an account.
+    # Recording attacker-chosen usernames of unbounded length as
+    # limiter keys was an unauthenticated memory-exhaustion hole, and
+    # rejecting here also skips the dummy-hash scrypt. The generic
+    # 401 keeps malformed and merely-wrong indistinguishable.
     normalized = username.strip().lower()
-    # Three buckets (#94): per IP+account, per account across IPs
-    # (distributed stuffing against a known username), and per IP
-    # across accounts (spraying). 0 disables a bucket.
+    if not USERNAME_RE.match(normalized):
+        raise AuthError('invalid username or password', status=401)
+    client_ip = _client_ip()
+    # Three buckets (#94): per IP across accounts (spraying), per
+    # IP+account, and per account across IPs (distributed stuffing
+    # against a known username). The IP bucket goes first (#146) so
+    # once it rejects, a flood stops inserting fresh username keys
+    # into the other buckets. 0 disables a bucket.
+    _rate_limit(
+        'login-ip', client_ip,
+        _env_int('LOGIN_IP_RATE_LIMIT_PER_MINUTE', 100), 60)
     _rate_limit(
         'login', '%s:%s' % (client_ip, normalized),
         _env_int('LOGIN_RATE_LIMIT_PER_MINUTE', 20), 60)
     _rate_limit(
         'login-account', normalized,
         _env_int('LOGIN_ACCOUNT_RATE_LIMIT_PER_MINUTE', 30), 60)
-    _rate_limit(
-        'login-ip', client_ip,
-        _env_int('LOGIN_IP_RATE_LIMIT_PER_MINUTE', 100), 60)
     user = get_user_by_username(normalized)
     password_hash = user.password_hash if user else _DUMMY_HASH
     if not check_password_hash(password_hash, password) \

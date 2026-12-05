@@ -17,9 +17,15 @@ class Robot(db.Model):
     # Mirror of the active version's stored jar, kept for the existing
     # RobotCreated payload / battle-service download flow.
     file_name = db.Column(db.VARCHAR(128), nullable=False)
-    # Nullable for robots created before ownership existed; those are
-    # admin-managed until claimed/assigned in a later slice.
+    # Nullable: a null owner means unclaimed (docs/unclaimed-legacy.md).
+    # Unclaimed robots are admin-managed; no placeholder/fake user is
+    # ever created to stand in for the original author.
     owner_id = db.Column(UUID, db.ForeignKey('user.id'), nullable=True)
+    # Original author display name for legacy imports, recorded at
+    # import time so attribution is always clear even while the robot
+    # is unclaimed. Null for ordinary uploads (the owner is the
+    # author) and for robots imported before this column existed.
+    author_name = db.Column(db.VARCHAR(128), nullable=True)
     ai_built = db.Column(db.Boolean, nullable=False, default=False)
     ladder_participation = db.Column(db.Boolean, nullable=False, default=True)
     # Opt-out default: other players may include this robot in private
@@ -55,6 +61,8 @@ class Robot(db.Model):
             'url': robot_file_url(self.file_name),
             'owner_id': str(self.owner_id) if self.owner_id else None,
             'owner_username': self._owner_username(),
+            'author_name': self.author_name,
+            'unclaimed': self.owner_id is None,
             'ai_built': bool(self.ai_built),
             'ladder_participation': bool(self.ladder_participation),
             'private_ladder_allowed': bool(self.private_ladder_allowed),
