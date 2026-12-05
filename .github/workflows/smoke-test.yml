@@ -69,13 +69,14 @@ jobs:
       mysql:
         image: mysql:8.4
         env:
-          MYSQL_ROOT_PASSWORD: <redacted>
+          MYSQL_ALLOW_EMPTY_PASSWORD: 'yes'
+          MYSQL_ROOT_HOST: '%'
         ports: ['3306:3306']
         options: >-
           --health-cmd="mysqladmin ping -h localhost"
           --health-interval=5s --health-timeout=5s --health-retries=20
     env:
-      MIGRATION_TEST_MYSQL_URL: mysql+pymysql://root:migration-test@127.0.0.1:3306/migration_test
+      MIGRATION_TEST_MYSQL_URL: mysql+pymysql://root@127.0.0.1:3306/migration_test
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -86,7 +87,7 @@ jobs:
           pip install -r championship-service/requirements.txt
           python - <<'PYEOF'
           import pymysql
-          conn = pymysql.connect(host='127.0.0.1', user='root', password='<redacted>')
+          conn = pymysql.connect(host='127.0.0.1', user='root')
           with conn.cursor() as cur:
               cur.execute('CREATE DATABASE migration_test_robot')
               cur.execute('CREATE DATABASE migration_test_championship')
