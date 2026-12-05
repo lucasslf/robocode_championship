@@ -10,7 +10,7 @@
 # lucasslf:battle-engine:1.0-SNAPSHOT artifact and it is never
 # published anywhere. The engine has zero dependencies, so this is
 # fast and needs no network beyond the base image.
-FROM maven:3.10-eclipse-temurin-25@sha256:b4410cb65ff3657c711920266bb61a6aa66604e844a60de1524410bf90c30a3e AS build
+FROM maven:3-eclipse-temurin-27@sha256:6cf6dbf7adbc1b36134edad7a1f0f0b3c1b2426f0ad9d1816e8aced6cee814c8 AS build
 WORKDIR /build
 COPY battle-engine/pom.xml battle-engine/
 COPY battle-engine/src battle-engine/src
