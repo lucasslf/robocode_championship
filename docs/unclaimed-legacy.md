@@ -92,15 +92,38 @@ ops record is the gate, and imports without one are out of policy.
   soft-deletes, switches ladder participation off, and membership
   sync deactivates the robot. History/recordings remain — see
   takedown limits below.
+- Hard purge (robot-service only): admin-session
+  `POST /admin/robots/<id>/purge` with the exact robot name
+  re-typed (`confirm_robot_name`) and a `reason`. It refuses a
+  live robot (409: soft-delete/freeze first), then removes the
+  robot row, version rows, and stored jars (a jar still referenced
+  by another row is retained), logs the admin/reason, and reports
+  counts plus its scope. The admin page exposes it for
+  soft-deleted robots. It does **not** purge
+  championship-service standings/results or battle-service
+  recordings.
+- Claim/correction audit: manual claim/unclaim and attribution
+  correction via `PATCH /robots/<id>` are logged with the admin,
+  old/new author, and old/new owner, until a self-service claim
+  flow with its own audit log exists.
+- Contact config placeholder: `SUPPORT_CONTACT` (email or https
+  URL) on robot-service, published via `GET /auth/contact-config`
+  and shown in the footer, on `/help#claim-takedown`, and on
+  unclaimed robot profiles. Unset/malformed publishes nothing and
+  the UI says the channel is not published yet — never a
+  fabricated address.
 - Web: standings, robot profile, and ladder robot pages show
   attribution via `web/src/lib/attribution.ts`; standings search
-  matches author names.
+  matches author names. Unclaimed profiles link to the
+  claim/correction/removal instructions; there is no self-service
+  claim button.
 
 ## Claim process (manual, current)
 
-1. Author contacts the operator through whatever channel the site
-   publishes (publishing one is a launch gate, below) and registers
-   an account.
+1. Author contacts the operator through the published
+   `SUPPORT_CONTACT` channel (setting a real one is a launch gate,
+   below; the config/UI scaffolding exists) and registers an
+   account.
 2. Operator verifies authorship out of band — e.g. control of the
    original community identity/repo/site, or a new jar only the
    author could produce. When in doubt, do not transfer; an
@@ -124,9 +147,13 @@ before that design exists.
    and ladder sync deactivates it; no new battles are scheduled.
 2. Confirm to the requester what was removed and what remains:
    soft delete keeps the row, stored jar, battle history, and
-   recordings. If the requester wants those purged, that is
-   currently manual ops work — a hard-purge path (jar files,
-   versions, recordings, standings history) is a roadmap item and
+   recordings. If the requester wants the jar purged, an admin
+   runs the hard purge above (`POST /admin/robots/<id>/purge`,
+   exact name + reason), which removes the robot/version rows and
+   stored jars from robot-service. Battle history, standings, and
+   recordings in other services are **not** purged by it; purging
+   those (or an explicit operator decision that soft delete +
+   robot-service purge + manual follow-through is enough) remains
    a launch gate if legacy robots are seeded publicly.
 3. Never re-import a removed robot under a different name/author.
 
@@ -142,9 +169,13 @@ For each test robot that should stay: record provenance, then
 
 - [ ] Provenance record exists for every seeded robot (above).
 - [ ] A published contact path for claim/correction/takedown.
-- [ ] Hard-purge path for jars/recordings on takedown, or an
-      explicit operator decision that soft delete + manual purge
-      is enough, written down here.
+      Scaffolding exists (`SUPPORT_CONTACT` → footer/help/profile);
+      the gate is setting a real channel in production and
+      verifying it is monitored.
+- [ ] Hard-purge path for recordings/standings history on
+      takedown, or an explicit operator decision that soft delete
+      + robot-service hard purge (jars/versions/row, implemented)
+      + manual purge of the rest is enough, written down here.
 - [ ] Guest-facing payloads/pages audited: no jar `url`/`file_name`
       leaks, no download affordance; `/_uploads/robots/` stays
       internal-only (authenticating it for battle-service is
@@ -157,9 +188,10 @@ For each test robot that should stay: record provenance, then
 ## Roadmap after prep
 
 1. Admin-only provenance table + import form that requires it.
-2. Hard purge (jar, versions, recordings) for takedown.
+2. Hard purge of recordings/standings history for takedown
+   (robot-service jar/version/row purge is implemented).
 3. Self-service claim with verification and audit log.
 4. Authenticated internal jar serving; strip `url`/`file_name`
    from guest-readable robot payloads.
-5. Author pages / "claim this robot" affordance on unclaimed
-   robot profiles, once 1–3 exist.
+5. Author pages, once 1–3 exist. (Unclaimed profiles already link
+   to the manual claim/correction/removal instructions.)

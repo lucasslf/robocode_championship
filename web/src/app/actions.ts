@@ -16,6 +16,7 @@ import {
   deleteChampionship,
   deleteRobot,
   login,
+  purgeAdminRobot,
   reactivateUser,
   register,
   resetPassword,
@@ -339,6 +340,27 @@ export async function deleteAdminRobotAction(
   try {
     requireConfirmed(formData);
     await deleteAdminRobot(token, robotId);
+  } catch (error) {
+    redirect(withError("/admin", error));
+  }
+  revalidatePath("/admin");
+  redirect("/admin?saved=1");
+}
+
+export async function purgeAdminRobotAction(
+  robotId: string,
+  formData: FormData,
+): Promise<void> {
+  const { token } = await requireAdmin();
+  try {
+    requireConfirmed(formData);
+    // Backend re-checks: soft-deleted first, exact name, reason.
+    await purgeAdminRobot(
+      token,
+      robotId,
+      field(formData, "confirm_robot_name"),
+      field(formData, "reason"),
+    );
   } catch (error) {
     redirect(withError("/admin", error));
   }

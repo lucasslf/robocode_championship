@@ -281,15 +281,24 @@ process agree.
 ## 7. Takedown and abuse process — Gate
 
 Current state: admin janitor exists (deactivate user,
-soft-delete robot, revoke invite, delete private ladder), and
-rejected uploads tell users to "contact support" — but there is
-no published support/abuse contact, no terms, no report flow,
-and no takedown procedure anywhere in the repo or web UI.
+soft-delete robot, revoke invite, delete private ladder), plus
+claim/takedown scaffolding: `SUPPORT_CONTACT` config (email or
+https URL) published via `GET /auth/contact-config` to the
+footer, `/help#claim-takedown`, and unclaimed robot profiles,
+and an admin-session hard purge for soft-deleted robots
+(`POST /admin/robots/<id>/purge`, exact name + reason; removes
+robot/version rows and stored jars in robot-service only — not
+standings/results or recordings). Rejected uploads still tell
+users to "contact support", and there is no published
+support/abuse contact until `SUPPORT_CONTACT` is set in
+production, no terms, and no report flow.
 
 - [ ] Publish a contact channel (under the new brand, section
   2) for support, abuse, copyright/trademark takedown, and
-  cheating reports; link it from the help page and footer.
-  Replace the bare "contact support" strings' dead end.
+  cheating reports: set a real, monitored `SUPPORT_CONTACT` in
+  the host `.env` (the help/footer/profile links already render
+  it) and verify it end to end. Replace the bare "contact
+  support" strings' dead end.
 - [ ] Terms of use: upload license (right to store, run,
   record, and display the robot and its battles), `ai_built`
   declaration, anti-cheat consent (scanning, recording audit,

@@ -19,6 +19,7 @@ import { getCurrentUser, sessionToken } from "@/lib/session";
 import {
   deactivateUserAction,
   deleteAdminRobotAction,
+  purgeAdminRobotAction,
   deleteChampionshipAction,
   reactivateUserAction,
   revokeInviteAction,
@@ -46,6 +47,59 @@ function ConfirmDelete({
         </label>
         <SubmitButton className="button danger" pendingLabel="Working…">
           {label}
+        </SubmitButton>
+      </form>
+    </details>
+  );
+}
+
+function PurgeRobotForm({
+  robotId,
+  robotName,
+}: {
+  robotId: string;
+  robotName: string;
+}) {
+  return (
+    <details>
+      <summary>Hard purge…</summary>
+      <form
+        action={purgeAdminRobotAction.bind(null, robotId)}
+        className="stack"
+      >
+        <p className="muted">
+          Irreversible takedown purge: removes this soft-deleted
+          robot&apos;s row, version records, and stored jars from
+          robot-service. Standings/results and battle recordings
+          elsewhere are not purged. Type the exact robot name and
+          give a reason (logged).
+        </p>
+        <label>
+          Robot name
+          <input
+            autoComplete="off"
+            name="confirm_robot_name"
+            placeholder={robotName}
+            required
+            type="text"
+          />
+        </label>
+        <label>
+          Reason
+          <input
+            maxLength={200}
+            name="reason"
+            placeholder="author takedown request"
+            required
+            type="text"
+          />
+        </label>
+        <label className="checkbox">
+          <input name="confirm" required type="checkbox" />
+          I understand — purge it.
+        </label>
+        <SubmitButton className="button danger" pendingLabel="Purging…">
+          Hard purge robot
         </SubmitButton>
       </form>
     </details>
@@ -187,7 +241,10 @@ export default async function AdminPage({
                   <td>{robot.deleted_at ? "Deleted" : "Live"}</td>
                   <td>
                     {robot.deleted_at ? (
-                      <span className="muted">—</span>
+                      <PurgeRobotForm
+                        robotId={robot.id}
+                        robotName={robot.name}
+                      />
                     ) : (
                       <ConfirmDelete
                         action={deleteAdminRobotAction.bind(null, robot.id)}

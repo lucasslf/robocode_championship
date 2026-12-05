@@ -1,12 +1,14 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 
-import { registrationInviteRequired } from "@/lib/api";
+import { registrationInviteRequired, supportContact } from "@/lib/api";
+import { supportContactHref } from "@/lib/contact";
 
 export const metadata: Metadata = { title: "Help" };
 
 export default async function HelpPage() {
   const inviteRequired = await registrationInviteRequired();
+  const contact = await supportContact();
   return (
     <div className="stack">
       <section className="card">
@@ -90,6 +92,53 @@ export default async function HelpPage() {
             promotion and relegation.
           </li>
         </ul>
+      </section>
+
+      <section className="card" id="claim-takedown">
+        <h2>Legacy robots: claim, correction, or removal</h2>
+        <p>
+          Some robots are legacy robots: historical robots imported
+          by an admin and marked <em>unclaimed</em>, with their
+          original author shown. No placeholder account stands in
+          for the author. If you are the author (or rights holder)
+          of such a robot, you can claim it, ask for the attribution
+          to be corrected, or ask for it to be removed.
+        </p>
+        <ol>
+          <li>Register an account here.</li>
+          <li>
+            {contact ? (
+              <>
+                Contact the operator at{" "}
+                <a href={supportContactHref(contact)}>{contact}</a>{" "}
+                with the robot name and your username.
+              </>
+            ) : (
+              <>
+                A public contact channel for claims has not been
+                published yet. Publishing one is a launch gate; no
+                legacy robot should be seeded publicly before it
+                exists.
+              </>
+            )}
+          </li>
+          <li>
+            Authorship is verified out of band (for example, control
+            of the original community identity, repository, or site)
+            before an admin assigns the robot to your account. The
+            original-author attribution stays visible after a claim.
+          </li>
+        </ol>
+        <p>
+          Removal is not argued with: on an author or rights-holder
+          request the robot is soft-deleted first, so it leaves the
+          listings and ladders immediately. On request, an admin can
+          then hard-purge its stored jars and version records.
+          Battle history, standings records, and recordings held by
+          other parts of the system may remain until their own purge
+          path exists; the operator will say exactly what was
+          removed and what remains.
+        </p>
       </section>
 
       <section className="card">

@@ -3,6 +3,7 @@ import logging
 from flask import Blueprint, g, jsonify, request
 
 from robot_service.service import auth as auth_service
+from robot_service.service import site_config
 from robot_service.service.auth import AuthError
 
 bp = Blueprint('auth', __name__, url_prefix='/auth')
@@ -32,6 +33,15 @@ def registration_config():
     # the REGISTRATION_INVITE_REQUIRED gate enforced by /register.
     return jsonify(
         invite_required=auth_service.registration_invite_required())
+
+
+@bp.route('/contact-config', methods=['GET'])
+def contact_config():
+    # Public and unauthenticated: the web UI reads this server-side
+    # to publish the claim/correction/takedown contact. Null until
+    # the operator sets SUPPORT_CONTACT (a launch gate); the UI
+    # must say so rather than invent an address.
+    return jsonify(support_contact=site_config.support_contact())
 
 
 @bp.route('/register', methods=['POST'])
