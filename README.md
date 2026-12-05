@@ -308,6 +308,12 @@ deadline scales with rounds: `max(BATTLE_DEADLINE_SECONDS` (180),
   (default 30) or beyond the newest
   `RECORDING_RETENTION_MAX_RECORDINGS` (default 500); 0 disables a
   rule. Only replay events are deleted, never battle results.
+- **Quotas are atomic**: robot/version/storage/API-key caps lock
+  the owner row, and championship battle budgets (agent, private
+  ladder create/start, public scheduler pending, promotion main
+  cap) reserve under a DB quota anchor, so concurrent requests
+  cannot both pass a check-then-act quota. Private-ladder starts
+  pre-create their pending battle records as the reservation.
 - **Rate limits** (robot-service, in-process sliding windows — correct
   for the single-instance v1; move to a shared store before scaling
   out): login `LOGIN_RATE_LIMIT_PER_MINUTE` (default 20 per

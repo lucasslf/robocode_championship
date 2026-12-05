@@ -1,12 +1,14 @@
 import logging
 import os
 from datetime import datetime, timezone
+from itertools import combinations
 from uuid import uuid4, UUID
 
 from flask import Blueprint, g, jsonify, request, Response, current_app
 from werkzeug.exceptions import HTTPException
 
-from championship_service.data.events import ChampionshipEvent
+from championship_service.data.events import (
+    ChampionshipEvent, private_ladder_battle_id)
 from championship_service.domain import agent_battles, public_ladders, results
 from championship_service.domain.championship import Championship
 from championship_service.infra import robot_client
@@ -17,6 +19,7 @@ from championship_service.infra.db import db
 from championship_service.infra.errors import (
     ApiError, ConflictError, ForbiddenError, ValidationError)
 from championship_service.infra.kafka import championship_message_sender
+from championship_service.infra.leader_lock import quota_anchor
 from championship_service.infra.rate_limit import (
     RateLimitExceeded, check_rate_limit)
 from championship_service.utils import serializer
@@ -105,10 +108,10 @@ def _check_creation_rate_limit():
 def _private_rounds_today(owner_id=None):
     """Private-ladder battle-rounds recorded since UTC midnight.
 
-    Battle records are written when ChampionshipStarted is consumed,
-    so a burst of starts inside that async window can overshoot by
-    the ladders started in it; the global pending cap below is the
-    hard queue bound, this is the daily compute budget (#155).
+    The start endpoint pre-creates the pending battle records as
+    its budget reservation (under the quota anchor), so a burst
+    of starts cannot overshoot inside the async window before
+    ChampionshipStarted is consumed (#155).
     """
     midnight = datetime.now(timezone.utc).replace(
         hour=0, minute=0, second=0, microsecond=0, tzinfo=None)
@@ -221,7 +224,6 @@ def root():
         visibility = results.VISIBILITY_PRIVATE
         battles_per_pairing = _battles_per_pairing(data)
         entries = _resolve_entries(data)
-        _check_ladder_quotas(len(entries), battles_per_pairing)
         robots = sorted({UUID(entry['robot_id']) for entry in entries},
                         key=str)
         championship_id = uuid4()
@@ -234,16 +236,35 @@ def root():
             visibility=visibility,
             owner_id=g.current_user_id,
         )
-        championship_message_sender.send(c.events[0])
-        # Project immediately so list/detail work before the listener
-        # consumes our own ChampionshipCreated event.
-        results.record_championship_event(
-            c.events[0],
-            owner_id=getattr(g, 'current_user_id', None),
-            visibility=visibility,
-            entries=entries,
-            battles_per_pairing=battles_per_pairing,
-        )
+        # Active-ladder quota check and the projection insert must
+        # be atomic against concurrent creates: under the quota
+        # anchor, check then record (its commit releases the
+        # anchor and makes the ladder count). The event send
+        # follows outside the lock; on failure the still-pending
+        # projection is removed so it does not consume quota for
+        # a ladder that was never announced. (An ambiguously
+        # delivered event re-creates it via the listener, with
+        # owner/entries carried on the event.)
+        with quota_anchor():
+            _check_ladder_quotas(len(entries), battles_per_pairing)
+            results.record_championship_event(
+                c.events[0],
+                owner_id=getattr(g, 'current_user_id', None),
+                visibility=visibility,
+                entries=entries,
+                battles_per_pairing=battles_per_pairing,
+            )
+        try:
+            championship_message_sender.send(c.events[0])
+        except Exception:
+            db.session.execute(
+                db.delete(results.ChampionshipProjection).where(
+                    results.ChampionshipProjection.id
+                    == str(championship_id),
+                    results.ChampionshipProjection.status
+                    == 'pending'))
+            db.session.commit()
+            raise
         return json_response(c.current_state)
     except robot_client.RobotServiceError as e:
         return jsonify(error=e.message, code='robot_service_error'), e.status
@@ -375,6 +396,63 @@ def _can_manage(championship_id):
     return projection, None
 
 
+def _reserve_private_battles(projection):
+    """Pre-create the ladder's pending battle records.
+
+    This is the start budget reservation: pending/daily counts
+    include these rows from the reserving commit, instead of
+    only once ChampionshipStarted is consumed and the handler
+    emits BattleCreated. Ids are the deterministic ones the
+    handler derives, so its recorder dedupes onto these rows.
+    Returns the battle ids (for send-failure compensation).
+    Caller holds the quota anchor and commits.
+    """
+    entries = projection.get('entries') or [
+        {'entry_id': str(robot_id)}
+        for robot_id in projection.get('robots') or []]
+    per_pairing = projection.get('battles_per_pairing') or 1
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    battle_ids = []
+    for first, second in combinations(entries, 2):
+        for index in range(per_pairing):
+            battle_id = str(private_ladder_battle_id(
+                projection['id'], first['entry_id'],
+                second['entry_id'], index))
+            battle_ids.append(battle_id)
+            if db.session.get(
+                    results.BattleResultRecord, battle_id) is None:
+                db.session.add(results.BattleResultRecord(
+                    battle_id=battle_id,
+                    championship_id=str(projection['id']),
+                    robot_1=str(first['entry_id']),
+                    robot_2=str(second['entry_id']),
+                    status='pending',
+                    robot_1_name=first.get('robot_name'),
+                    robot_2_name=second.get('robot_name'),
+                    rounds=PRIVATE_LADDER_ROUNDS,
+                    created_at=now,
+                ))
+    return battle_ids
+
+
+def _release_start_reservation(championship_id, battle_ids):
+    """Undo a start whose ChampionshipStarted send failed: drop
+    the still-pending reservation records (budget refunded, no
+    battles were announced) and return the ladder to ready."""
+    if battle_ids:
+        db.session.execute(
+            db.delete(results.BattleResultRecord).where(
+                results.BattleResultRecord.battle_id.in_(battle_ids),
+                results.BattleResultRecord.status == 'pending'))
+    db.session.execute(
+        db.update(results.ChampionshipProjection)
+        .where(results.ChampionshipProjection.id
+               == str(championship_id),
+               results.ChampionshipProjection.status == 'started')
+        .values(status='ready'))
+    db.session.commit()
+
+
 @bp.route('/<championship_id>/start', methods=['POST'])
 @require_auth
 def start_championship(championship_id):
@@ -389,23 +467,50 @@ def start_championship(championship_id):
         raise ConflictError('Invalid action')
     # Compute budgets (#155) gate the start, the moment battles
     # are emitted; a non-ready ladder raised above instead of a
-    # misleading 429.
-    entry_count = len(projection.get('entries')
-                      or projection.get('robots') or [])
-    total_battles = (entry_count * (entry_count - 1) // 2
-                     * (projection.get('battles_per_pairing') or 1))
-    _check_start_budgets(
-        projection.get('owner_id') or g.current_user_id,
-        total_battles)
-    event = ChampionshipEvent.championship_started(
-        UUID(projection['id']),
-        [UUID(str(robot_id)) for robot_id in projection.get('robots') or []],
-        entries=projection.get('entries'),
-        battles_per_pairing=projection.get('battles_per_pairing'),
-        kind=projection.get('kind'),
-        format=projection.get('format'),
-    )
-    championship_message_sender.send(event)
+    # misleading 429. Budget check, the ready->started claim,
+    # and the pending-record reservation are one atomic section
+    # under the quota anchor, so concurrent starts (same ladder
+    # or different ladders/users) cannot both pass a budget or
+    # double-start. The send follows the reserving commit,
+    # outside the lock.
+    with quota_anchor():
+        projection, error = _can_manage(championship_id)
+        if error:
+            return error
+        if projection.get('status') != 'ready':
+            raise ConflictError('Invalid action')
+        entry_count = len(projection.get('entries')
+                          or projection.get('robots') or [])
+        total_battles = (entry_count * (entry_count - 1) // 2
+                         * (projection.get('battles_per_pairing')
+                            or 1))
+        _check_start_budgets(
+            projection.get('owner_id') or g.current_user_id,
+            total_battles)
+        claimed = db.session.execute(
+            db.update(results.ChampionshipProjection)
+            .where(results.ChampionshipProjection.id
+                   == str(projection['id']),
+                   results.ChampionshipProjection.status == 'ready')
+            .values(status='started')).rowcount
+        if claimed != 1:
+            raise ConflictError('Invalid action')
+        battle_ids = _reserve_private_battles(projection)
+        event = ChampionshipEvent.championship_started(
+            UUID(projection['id']),
+            [UUID(str(robot_id))
+             for robot_id in projection.get('robots') or []],
+            entries=projection.get('entries'),
+            battles_per_pairing=projection.get('battles_per_pairing'),
+            kind=projection.get('kind'),
+            format=projection.get('format'),
+        )
+        db.session.commit()
+    try:
+        championship_message_sender.send(event)
+    except Exception:
+        _release_start_reservation(championship_id, battle_ids)
+        raise
     results.record_event(event)
     return jsonify(results.get_championship(championship_id))
 

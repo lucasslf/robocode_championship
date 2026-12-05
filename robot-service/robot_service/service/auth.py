@@ -50,7 +50,7 @@ from robot_service.domain.account import (
     PasswordResetToken,
     User,
 )
-from robot_service.infra.db import db
+from robot_service.infra.db import db, touch_lock
 from robot_service.infra.rate_limit import (
     RateLimitExceeded,
     check_rate_limit,
@@ -497,18 +497,28 @@ def create_api_key(user: User, name, scopes=None, expires_in_days=None):
             or expires_in_days <= 0 or expires_in_days > 3650:
         raise AuthError(
             'expires_in_days must be a positive integer (max 3650)')
+    # Count-then-insert must be atomic against concurrent key
+    # creation for the same user: lock the user row in a fresh
+    # transaction (see infra.db.touch_lock); the commit below
+    # persists the key and releases it.
+    user_id = user.id
+    db.session.rollback()
+    if not touch_lock(User, user_id, 'token_version'):
+        db.session.rollback()
+        raise AuthError('user not found', status=404)
     active = db.session.execute(
         db.select(db.func.count()).select_from(ApiKey).where(
-            ApiKey.user_id == user.id,
+            ApiKey.user_id == user_id,
             ApiKey.revoked_at.is_(None))
     ).scalar_one()
     if active >= MAX_API_KEYS_PER_USER:
+        db.session.rollback()
         raise AuthError(
             'too many active api keys (max %d); revoke one first'
             % MAX_API_KEYS_PER_USER, status=403)
     plaintext = 'rck_' + secrets.token_urlsafe(32)
     api_key = ApiKey(
-        user_id=user.id,
+        user_id=user_id,
         name=name.strip(),
         key_prefix=plaintext[:12],
         key_hash=_hash_secret(plaintext),
