@@ -8,6 +8,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermission;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -21,7 +22,10 @@ import static org.junit.jupiter.api.Assertions.*;
  * deadline kill — all without Docker or a real engine jar.
  * Slice 5 adds sandbox UID/netns env parsing, isolation-chain
  * command construction, and probe-based plan resolution with a
- * fake probe. Seed secrecy: the seed never appears in argv or the
+ * fake probe. Issue #85 adds the per-battle UID lease pool,
+ * process-group descendant kill (forking process), per-battle
+ * disk quota, and seccomp/tmpfs detection. Seed secrecy: the
+ * seed never appears in argv or the
  * environment, is delivered on the child's stdin pipe, and the
  * supervisor's byte copy is zeroed.
  */
@@ -225,6 +229,31 @@ class SandboxBattleRunnerTest {
                 Map.of("BATTLE_SANDBOX_UID", "0")));
         assertEquals(10001, SandboxBattleRunner.sandboxUidFromEnv(
                 Map.of("BATTLE_SANDBOX_UID", "sandbox;rm -rf")));
+        // Pool base beyond the safe range falls back too.
+        assertEquals(10001, SandboxBattleRunner.sandboxUidFromEnv(
+                Map.of("BATTLE_SANDBOX_UID", "65534")));
+
+        assertEquals(64, SandboxBattleRunner.sandboxUidCountFromEnv(Map.of()));
+        assertEquals(8, SandboxBattleRunner.sandboxUidCountFromEnv(
+                Map.of("BATTLE_SANDBOX_UID_COUNT", "8")));
+        assertEquals(64, SandboxBattleRunner.sandboxUidCountFromEnv(
+                Map.of("BATTLE_SANDBOX_UID_COUNT", "0")));
+        assertEquals(64, SandboxBattleRunner.sandboxUidCountFromEnv(
+                Map.of("BATTLE_SANDBOX_UID_COUNT", "99999")));
+        // Range clamps at MAX_SANDBOX_UID.
+        assertEquals(2, SandboxBattleRunner.effectiveSandboxUidCount(
+                59999, 64));
+        assertEquals(0, SandboxBattleRunner.effectiveSandboxUidCount(
+                null, 64));
+
+        assertEquals(SandboxBattleRunner.IsolationMode.AUTO,
+                SandboxBattleRunner.isolationModeFromEnv(Map.of()));
+        assertEquals(SandboxBattleRunner.IsolationMode.REQUIRED,
+                SandboxBattleRunner.isolationModeFromEnv(
+                        Map.of("BATTLE_SANDBOX_ISOLATION", "required")));
+        assertEquals(SandboxBattleRunner.IsolationMode.AUTO,
+                SandboxBattleRunner.isolationModeFromEnv(
+                        Map.of("BATTLE_SANDBOX_ISOLATION", "off")));
 
         assertEquals(SandboxBattleRunner.NetnsMode.AUTO,
                 SandboxBattleRunner.netnsModeFromEnv(Map.of()));
@@ -242,20 +271,38 @@ class SandboxBattleRunnerTest {
     private static SandboxBattleRunner.IsolationPlan plan(
             Integer uid, SandboxBattleRunner.NetnsStrategy strategy,
             boolean prlimit) {
-        return new SandboxBattleRunner.IsolationPlan(uid, strategy, prlimit,
+        return plan(uid, strategy, prlimit, false);
+    }
+
+    private static SandboxBattleRunner.IsolationPlan plan(
+            Integer uid, SandboxBattleRunner.NetnsStrategy strategy,
+            boolean prlimit, boolean processGroup) {
+        return new SandboxBattleRunner.IsolationPlan(uid, 64, strategy,
+                prlimit, processGroup, true,
+                new SandboxBattleRunner.DiskQuota(
+                        true, 1024L * 1024 * 1024, Path.of("/tmp")),
                 Path.of("/usr/bin/setpriv"), Path.of("/usr/bin/unshare"),
-                Path.of("/usr/bin/prlimit"), "");
+                Path.of("/usr/bin/prlimit"), Path.of("/usr/bin/setsid"),
+                "", List.of());
+    }
+
+    private static SandboxBattleRunner.ProbeResult probeOk(
+            int uid, String netns) {
+        return new SandboxBattleRunner.ProbeResult(true, uid, netns, true);
     }
 
     @Test
     void wrapCommandDropThenUserns() {
+        // Leased UID (10007, not the pool base) is what setpriv
+        // drops to; setsid is outermost for descendant kill.
         List<String> wrapped = SandboxBattleRunner.wrapCommand(
                 List.of("/usr/bin/java", "-jar", "/battle-engine.jar"),
                 plan(10001, SandboxBattleRunner.NetnsStrategy.DROP_THEN_USERNS,
-                        true),
-                Duration.ofSeconds(180));
+                        true, true),
+                Duration.ofSeconds(180), 10007);
         assertEquals(List.of(
-                "/usr/bin/setpriv", "--reuid=10001", "--regid=10001",
+                "/usr/bin/setsid",
+                "/usr/bin/setpriv", "--reuid=10007", "--regid=10007",
                 "--clear-groups", "--no-new-privs", "--inh-caps=-all",
                 "--ambient-caps=-all", "--bounding-set=-all",
                 "/usr/bin/unshare", "--user", "--map-root-user", "--net",
@@ -270,7 +317,8 @@ class SandboxBattleRunnerTest {
                 List.of("java"),
                 plan(10001, SandboxBattleRunner.NetnsStrategy.NONE, true),
                 SandboxBattleRunner.effectiveDeadline(
-                        Duration.ofSeconds(180), Duration.ofSeconds(25), 35));
+                        Duration.ofSeconds(180), Duration.ofSeconds(25), 35),
+                10001);
         assertTrue(mainWrapped.contains("--cpu=1780"),
                 mainWrapped.toString());
     }
@@ -281,25 +329,32 @@ class SandboxBattleRunnerTest {
                 List.of("java"),
                 plan(10001, SandboxBattleRunner.NetnsStrategy.NETNS_THEN_DROP,
                         false),
-                Duration.ofSeconds(180));
+                Duration.ofSeconds(180), 10002);
         assertEquals("/usr/bin/unshare", netnsThenDrop.get(0));
         assertEquals("--net", netnsThenDrop.get(1));
         assertEquals("/usr/bin/setpriv", netnsThenDrop.get(2));
-        assertTrue(netnsThenDrop.contains("--reuid=10001"));
+        assertTrue(netnsThenDrop.contains("--reuid=10002"));
         assertFalse(netnsThenDrop.contains("/usr/bin/prlimit"));
+        assertFalse(netnsThenDrop.contains("/usr/bin/setsid"));
 
         List<String> dropOnly = SandboxBattleRunner.wrapCommand(
                 List.of("java"),
                 plan(10001, SandboxBattleRunner.NetnsStrategy.NONE, false),
-                Duration.ofSeconds(180));
+                Duration.ofSeconds(180), 10003);
         assertEquals("/usr/bin/setpriv", dropOnly.get(0));
+        assertTrue(dropOnly.contains("--reuid=10003"));
         assertFalse(dropOnly.contains("/usr/bin/unshare"));
 
-        // No drop, no netns, no prlimit: command untouched.
+        // No drop, no netns, no prlimit, no group: untouched.
         assertEquals(List.of("java"), SandboxBattleRunner.wrapCommand(
                 List.of("java"),
                 plan(null, SandboxBattleRunner.NetnsStrategy.NONE, false),
-                Duration.ofSeconds(180)));
+                Duration.ofSeconds(180), null));
+    }
+
+    private static SandboxBattleRunner.DiskQuota tmpfsQuota() {
+        return new SandboxBattleRunner.DiskQuota(
+                true, 1024L * 1024 * 1024, Path.of("/tmp"));
     }
 
     @Test
@@ -307,21 +362,33 @@ class SandboxBattleRunnerTest {
         // DROP_THEN_USERNS probe fails (e.g. Docker blocks
         // unprivileged user namespaces), NETNS_THEN_DROP verifies.
         var resolved = SandboxBattleRunner.resolveIsolation(
-                10001, SandboxBattleRunner.NetnsMode.AUTO,
+                10001, 64, SandboxBattleRunner.NetnsMode.AUTO,
                 Duration.ofSeconds(180), 0,
                 Path.of("/usr/bin/setpriv"), Path.of("/usr/bin/unshare"),
-                Path.of("/usr/bin/prlimit"), "net:[1]",
+                Path.of("/usr/bin/prlimit"), Path.of("/usr/bin/setsid"),
+                "net:[1]", true, tmpfsQuota(),
                 command -> command.contains("--map-root-user")
                         ? SandboxBattleRunner.ProbeResult.failed()
-                        : new SandboxBattleRunner.ProbeResult(
-                                true, 10001, "net:[2]"));
+                        : probeOk(10001, "net:[2]"));
         assertEquals(SandboxBattleRunner.NetnsStrategy.NETNS_THEN_DROP,
                 resolved.netnsStrategy());
-        assertEquals(10001, resolved.sandboxUid());
+        assertEquals(10001, resolved.sandboxUidBase());
+        assertEquals(64, resolved.sandboxUidCount());
         assertTrue(resolved.netns());
-        assertTrue(resolved.summary().contains("uid=10001"),
+        assertTrue(resolved.processGroup());
+        assertTrue(resolved.missingRequiredControls().isEmpty(),
+                resolved.summary());
+        assertTrue(resolved.summary().contains("uid=10001-10064"),
                 resolved.summary());
         assertTrue(resolved.summary().contains("netns=on"),
+                resolved.summary());
+        assertTrue(resolved.summary().contains("process-group=on"),
+                resolved.summary());
+        assertTrue(resolved.summary().contains("seccomp=filter"),
+                resolved.summary());
+        assertTrue(resolved.summary().contains("tmpfs-cap-1024MiB"),
+                resolved.summary());
+        assertTrue(resolved.summary().contains("required-controls=ok"),
                 resolved.summary());
     }
 
@@ -331,57 +398,156 @@ class SandboxBattleRunnerTest {
         // not isolated, must not be claimed. Falls back to
         // drop-only with a loud warning in the summary.
         var resolved = SandboxBattleRunner.resolveIsolation(
-                10001, SandboxBattleRunner.NetnsMode.AUTO,
+                10001, 64, SandboxBattleRunner.NetnsMode.AUTO,
                 Duration.ofSeconds(180), 0,
                 Path.of("/usr/bin/setpriv"), Path.of("/usr/bin/unshare"),
-                null, "net:[1]",
-                command -> new SandboxBattleRunner.ProbeResult(
-                        true, command.contains("--map-root-user") ? 0 : 10001,
+                null, Path.of("/usr/bin/setsid"), "net:[1]",
+                true, tmpfsQuota(),
+                command -> probeOk(
+                        command.contains("--map-root-user") ? 0 : 10001,
                         "net:[1]"));
         assertEquals(SandboxBattleRunner.NetnsStrategy.NONE,
                 resolved.netnsStrategy());
         assertFalse(resolved.netns());
-        assertEquals(10001, resolved.sandboxUid());
+        assertEquals(10001, resolved.sandboxUidBase());
         assertTrue(resolved.summary().contains("netns=off"),
                 resolved.summary());
         assertTrue(resolved.summary().contains("WARNING"),
+                resolved.summary());
+        // No prlimit executable: required controls must say so.
+        assertTrue(resolved.missingRequiredControls()
+                        .contains("prlimit caps"),
                 resolved.summary());
     }
 
     @Test
     void resolveNonRootSupervisorCannotDropUid() {
         var resolved = SandboxBattleRunner.resolveIsolation(
-                10001, SandboxBattleRunner.NetnsMode.AUTO,
+                10001, 64, SandboxBattleRunner.NetnsMode.AUTO,
                 Duration.ofSeconds(180), 1000,
                 Path.of("/usr/bin/setpriv"), Path.of("/usr/bin/unshare"),
-                null, "net:[1]",
-                command -> new SandboxBattleRunner.ProbeResult(
-                        true, command.contains("--map-root-user") ? 0 : 1000,
+                null, null, "net:[1]", false,
+                SandboxBattleRunner.DiskQuota.none(),
+                command -> probeOk(
+                        command.contains("--map-root-user") ? 0 : 1000,
                         "net:[2]"));
-        assertNull(resolved.sandboxUid());
+        assertNull(resolved.sandboxUidBase());
         assertEquals(SandboxBattleRunner.NetnsStrategy.USERNS_NO_DROP,
                 resolved.netnsStrategy());
         assertTrue(resolved.summary().contains("NOT dropped"),
                 resolved.summary());
         assertTrue(resolved.summary().contains("not root"),
                 resolved.summary());
+        // Every required control missing on this platform:
+        // required isolation would fail startup/battles closed.
+        assertTrue(resolved.missingRequiredControls()
+                        .contains("per-battle UID lease pool"),
+                resolved.summary());
+        assertTrue(resolved.missingRequiredControls()
+                        .contains("process-group descendant kill"),
+                resolved.summary());
+        assertTrue(resolved.missingRequiredControls()
+                        .contains("tmpfs disk cap"),
+                resolved.summary());
+        assertTrue(resolved.missingRequiredControls()
+                        .contains("seccomp filter"),
+                resolved.summary());
+        assertTrue(resolved.summary().contains("required-controls=MISSING"),
+                resolved.summary());
+    }
+
+    @Test
+    void resolveSingleUidPoolMissesRequiredControl() {
+        var resolved = SandboxBattleRunner.resolveIsolation(
+                10001, 1, SandboxBattleRunner.NetnsMode.OFF,
+                Duration.ofSeconds(180), 0,
+                Path.of("/usr/bin/setpriv"), Path.of("/usr/bin/unshare"),
+                Path.of("/usr/bin/prlimit"), Path.of("/usr/bin/setsid"),
+                "net:[1]", true, tmpfsQuota(),
+                command -> probeOk(10001, "net:[1]"));
+        assertEquals(1, resolved.sandboxUidCount());
+        assertTrue(resolved.missingRequiredControls()
+                        .contains("per-battle UID lease pool"),
+                resolved.summary());
+        assertTrue(resolved.summary().contains("single shared UID"),
+                resolved.summary());
     }
 
     @Test
     void resolveRequiredNetnsFailureIsVisibleInPlan() {
         var resolved = SandboxBattleRunner.resolveIsolation(
-                10001, SandboxBattleRunner.NetnsMode.REQUIRED,
+                10001, 64, SandboxBattleRunner.NetnsMode.REQUIRED,
                 Duration.ofSeconds(180), 0,
                 Path.of("/usr/bin/setpriv"), Path.of("/usr/bin/unshare"),
-                null, "net:[1]",
+                null, null, "net:[1]", true, tmpfsQuota(),
                 command -> command.contains("/usr/bin/unshare")
                         ? SandboxBattleRunner.ProbeResult.failed()
-                        : new SandboxBattleRunner.ProbeResult(
-                                true, 10001, "net:[1]"));
+                        : probeOk(10001, "net:[1]"));
         // run() turns this plan + REQUIRED into a failed battle.
         assertFalse(resolved.netns());
         assertTrue(resolved.summary().contains("required"),
                 resolved.summary());
+    }
+
+    @Test
+    void uidPoolLeasesDistinctUidsAndReusesAfterRelease()
+            throws Exception {
+        SandboxBattleRunner.UidPool pool =
+                new SandboxBattleRunner.UidPool(20001, 2);
+        SandboxBattleRunner.UidLease first = pool.lease();
+        SandboxBattleRunner.UidLease second = pool.lease();
+        assertNotEquals(first.uid, second.uid);
+        assertEquals(2, pool.leasedCount());
+        first.close();
+        assertEquals(1, pool.leasedCount());
+        // Released UID is reusable; double-close is harmless.
+        first.close();
+        SandboxBattleRunner.UidLease third = pool.lease();
+        assertEquals(first.uid, third.uid);
+        second.close();
+        third.close();
+        assertEquals(0, pool.leasedCount());
+    }
+
+    @Test
+    void seccompAndDiskQuotaParsing() {
+        assertTrue(SandboxBattleRunner.parseSeccompFilter(
+                "Name:\tjava\nSeccomp:\t2\nSeccomp_filters:\t1\n"));
+        assertFalse(SandboxBattleRunner.parseSeccompFilter(
+                "Name:\tjava\nSeccomp:\t0\n"));
+        assertFalse(SandboxBattleRunner.parseSeccompFilter("Name:\tjava\n"));
+
+        String mounts = "overlay / overlay rw 0 0\n"
+                + "tmpfs /tmp tmpfs rw,noexec,nosuid,nodev,size=1048576k 0 0\n"
+                + "tmpfs /dev/shm tmpfs rw,nosuid,nodev 0 0\n";
+        var quota = SandboxBattleRunner.parseDiskQuota(
+                mounts, Path.of("/tmp"), 1024L * 1024 * 1024);
+        assertTrue(quota.capped());
+        assertEquals(1024L * 1024 * 1024, quota.capBytes());
+        // Longest mount prefix wins: /var/tmp is on overlay here.
+        var uncapped = SandboxBattleRunner.parseDiskQuota(
+                mounts, Path.of("/var/tmp"), 500L * 1024 * 1024 * 1024);
+        assertFalse(uncapped.capped());
+
+        assertEquals(4242L, SandboxBattleRunner.parseProcStatPgid(
+                "123 (java) S 1 4242 4242 0 -1 4194304"));
+        // comm containing spaces and parens.
+        assertEquals(4242L, SandboxBattleRunner.parseProcStatPgid(
+                "123 (my (robot) proc) S 1 4242 4242 0 -1 4194304"));
+        assertNull(SandboxBattleRunner.parseProcStatPgid("garbage"));
+    }
+
+    @Test
+    void copyJarIntoSandboxIsPrivateReadOnly(@TempDir Path tempDir)
+            throws Exception {
+        Path source = tempDir.resolve("source.jar");
+        Files.writeString(source, "jar-bytes");
+        Path sandboxDir = Files.createDirectory(tempDir.resolve("battle"));
+        Path copy = SandboxBattleRunner.copyJarIntoSandbox(
+                source, sandboxDir, "robot1.jar", null);
+        assertEquals("jar-bytes", Files.readString(copy));
+        assertEquals(java.util.Set.of(PosixFilePermission.OWNER_READ),
+                Files.getPosixFilePermissions(copy));
     }
 
     @Test
@@ -462,6 +628,85 @@ class SandboxBattleRunnerTest {
         for (byte b : seedLine) {
             assertEquals(0, b, "seed line bytes must be zeroed on start failure");
         }
+    }
+
+    private static void assertProcessDead(long pid) throws Exception {
+        long deadline = System.nanoTime() + 5_000_000_000L;
+        while (System.nanoTime() < deadline) {
+            var handle = ProcessHandle.of(pid);
+            if (handle.isEmpty()
+                    || !SandboxBattleRunner.isProcessAlive(handle.get())) {
+                return;
+            }
+            Thread.sleep(50);
+        }
+        fail("descendant process " + pid + " still alive");
+    }
+
+    @Test
+    void executeKillsForkedDescendantsAtDeadline(@TempDir Path tempDir)
+            throws Exception {
+        // Forking robot shape: the sandbox process spawns a child
+        // that outlives a plain destroy() of the parent. With
+        // setsid + process-group kill both must die at deadline.
+        Path stdout = tempDir.resolve("stdout.log");
+        Path stderr = tempDir.resolve("stderr.log");
+        Path childPidFile = tempDir.resolve("child.pid");
+        SandboxBattleRunner.ProcessOutcome outcome = SandboxBattleRunner.execute(
+                List.of("/usr/bin/setsid", "/bin/sh", "-c",
+                        "sleep 30 & echo $! > " + childPidFile + "; sleep 30"),
+                tempDir,
+                SandboxBattleRunner.scrubbedEnvironment(tempDir),
+                Duration.ofMillis(750),
+                stdout, stderr, null, null,
+                true, null, SandboxBattleRunner.MAX_BATTLE_DISK_BYTES);
+
+        assertTrue(outcome.timedOut());
+        long childPid = Long.parseLong(
+                Files.readString(childPidFile).trim());
+        assertProcessDead(childPid);
+    }
+
+    @Test
+    void executeReapsDescendantsLeftAfterNormalExit(@TempDir Path tempDir)
+            throws Exception {
+        // Root exits immediately, daemon child remains: execute
+        // must reap it before returning (UID lease release).
+        Path stdout = tempDir.resolve("stdout.log");
+        Path stderr = tempDir.resolve("stderr.log");
+        Path childPidFile = tempDir.resolve("child.pid");
+        SandboxBattleRunner.ProcessOutcome outcome = SandboxBattleRunner.execute(
+                List.of("/usr/bin/setsid", "/bin/sh", "-c",
+                        "sleep 30 & echo $! > " + childPidFile),
+                tempDir,
+                SandboxBattleRunner.scrubbedEnvironment(tempDir),
+                Duration.ofSeconds(30),
+                stdout, stderr, null, null,
+                true, null, SandboxBattleRunner.MAX_BATTLE_DISK_BYTES);
+
+        assertEquals(0, outcome.exitCode());
+        long childPid = Long.parseLong(
+                Files.readString(childPidFile).trim());
+        assertProcessDead(childPid);
+    }
+
+    @Test
+    void executeEnforcesPerBattleDiskQuota(@TempDir Path tempDir)
+            throws Exception {
+        Path stdout = tempDir.resolve("stdout.log");
+        Path stderr = tempDir.resolve("stderr.log");
+        SandboxBattleRunner.ProcessOutcome outcome = SandboxBattleRunner.execute(
+                List.of("/bin/sh", "-c",
+                        "dd if=/dev/zero of=scratch.bin bs=1024 count=2048 "
+                                + "2>/dev/null; sleep 30"),
+                tempDir,
+                SandboxBattleRunner.scrubbedEnvironment(tempDir),
+                Duration.ofSeconds(30),
+                stdout, stderr, null, null,
+                false, null, 1024L * 1024);
+
+        assertTrue(outcome.diskQuotaExceeded());
+        assertFalse(outcome.timedOut());
     }
 
     /** Forfeit attribution from stderr / trailing robot_error. */
