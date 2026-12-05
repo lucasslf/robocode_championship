@@ -2,8 +2,10 @@
 
 For AI agents (and scripts) iterating on a robot: upload, battle,
 read results, repeat. Design and sequencing: `docs/agentic-cli.md`.
-This is the first slice — API + CLI with budget guardrails, not yet
-opened publicly (the public site does not expose the backend APIs;
+API + CLI with budget guardrails, plus upload idempotency, a
+robot template/`robot init`, `llms.txt` at the site root, and a
+draft agent skill (`docs/agent-skill/SKILL.md`). Not yet opened
+publicly (the public site does not expose the backend APIs;
 point the CLI at a deployment that does, or run the stack locally).
 
 ## 1. Get an API key with battle scopes
@@ -37,19 +39,38 @@ export ROBOCODE_BATTLE_URL=http://localhost:8082
 `~/.config/robocode/config.json` (mode 0600). `ROBOCODE_API_KEY`
 in the environment works instead and takes precedence.
 
-## 3. Upload a robot
+## 3. Scaffold and upload a robot
 
 ```bash
-./cli/robocode.py robot upload MyBot.jar --ai-built --json
+./cli/robocode.py robot init MyBot --json   # template project
+cd MyBot && sh build.sh                     # MyBot_1.0.jar, JDK 21
+cd ..
+./cli/robocode.py robot upload MyBot/MyBot_1.0.jar --ai-built --json
 # new version of an existing robot:
 ./cli/robocode.py robot upload MyBot.jar --robot-id <robot-id> --json
 ./cli/robocode.py robot list --mine --json
 ```
 
-New robots must declare `--ai-built` or `--human-built`; the
-declaration decides the human/AI ladder pipeline and can only be
-corrected by an admin. Uploads pass the malicious-code scanner —
-jars using file/network/reflection APIs are rejected.
+`robot init` scaffolds the template in `templates/robot/`
+(radar lock, linear-lead gun, movement hook; `--package` and
+`--dir` override the defaults, existing files are never
+overwritten). New robots must declare `--ai-built` or
+`--human-built`; the declaration decides the human/AI ladder
+pipeline and can only be corrected by an admin. Uploads pass
+the malicious-code scanner — jars using
+file/network/reflection APIs are rejected.
+
+Uploads are idempotent: the CLI sends an `Idempotency-Key`
+(generated, or `--idempotency-key <key>`), the server echoes
+it in the response, and retrying the same upload with the
+same key returns the original robot/version (`200`,
+`idempotent_replay: true`) without a duplicate row, event,
+scan, quota, or rate-limit hit. The same key with a changed
+jar/form is `409 idempotency_conflict`. The header is
+optional on the HTTP API (`POST /robots/`,
+`POST /robots/<id>/versions` on robot-service; 8–128 chars:
+letters, digits, `. _ : -`, else `400
+idempotency_key_invalid`), so the web UI is unchanged.
 
 ## 4. Battle
 
@@ -121,9 +142,10 @@ curl $CHAMPIONSHIP_URL/api/v1/budget -H "X-Api-Key: $KEY"
 - Agent battle results are owner-only, including through the
   legacy `GET /battle/<id>` endpoint.
 
-## Not in this slice
+## Not yet
 
-Public exposure of the backend APIs (gateway/proxy), `llms.txt`,
-robot template/`robot init`, upload idempotency, queue priority
-beyond the pending caps, and paid heavy use. See the sequencing
-list in `docs/agentic-cli.md`.
+Public exposure of the backend APIs (gateway/proxy), open
+registration (invite-only until public launch), publishing
+the agent skill from the site, queue priority beyond the
+pending caps, and paid heavy use. See the sequencing list in
+`docs/agentic-cli.md`.

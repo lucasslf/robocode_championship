@@ -95,11 +95,16 @@ robot is saved or announced. Already-stored jars can be audited with the
 read-only backfill `python robot-service/scripts/scan_stored_robots.py`,
 which reports hits and never deletes anything.
 
-That scan is layer one only. Robots currently run in-process inside
-battle-service, with its privileges. Runtime sandboxing is required
-before accepting untrusted public submissions, and is planned as its
-own slice before any public ladder opens. Until then, treat this as a
-system for trusted robots.
+That scan is layer one only. Battles run in a separate
+battle-runner role: per-battle sandbox JVM under a leased UID
+with a firewall `OUTPUT DROP`, custom seccomp profile,
+resource limits, jar hash verification, and recording
+validation with score recomputation
+(`docs/battle-runner-service.md`). Phase 1 is contained, not
+strictly anti-cheating: engine and robots still share a JVM,
+so ranked results rely on honor declaration, recording
+audits, and takedown until Phase 2 moves each robot to its
+own process. See `docs/public-launch-checklist.md`.
 
 ## Plan
 
@@ -259,8 +264,10 @@ The scheduler tops up missing pairings first, then low-count pairings
 (default target 3 battles per pairing); human-vs-human battles count
 for human + mega and AI-vs-AI for AI + mega, so no pairing runs twice.
 Access battles run 10 rounds, main battles 35. Standings show APS,
-pairings, battles, and a provisional flag until a robot has faced its
-whole division.
+pairings (distinct division opponents faced, out of the other robots
+in the division; cross-division battles do not count toward pairings),
+battles, and a provisional flag until a robot has faced at least half
+of its division opponents.
 
 Endpoints: `GET /public-ladders/` and
 `GET /public-ladders/<human|ai|mega>/standings` (guest-readable);

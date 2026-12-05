@@ -499,7 +499,11 @@ health_once() {
       --eval 'db.adminCommand("ping").ok' 2>/dev/null | grep -qx '1' \
     || { echo "health: Mongo not answering"; return 1; }
   local runner_logs
-  runner_logs=$("${COMPOSE[@]}" logs --no-color --tail 500 battle-runner 2>/dev/null)
+  # Startup lines only: a runner that was not recreated by this
+  # deploy (no-change redeploy) may have logged many battles
+  # since boot, so a short tail can scroll the isolation lines
+  # out and false-fail a healthy deploy into rollback.
+  runner_logs=$("${COMPOSE[@]}" logs --no-color --tail 20000 battle-runner 2>/dev/null)
   grep -q 'SANDBOX ISOLATION: uid=10001-10064' <<<"$runner_logs" \
     || { echo "health: sandbox isolation line missing"; return 1; }
   grep -q 'required-controls=ok' <<<"$runner_logs" \
@@ -508,6 +512,11 @@ health_once() {
     || { echo "health: custom seccomp profile not verified"; return 1; }
   grep -q 'SANDBOX FIREWALL: uid=10001-10064 OUTPUT DROP installed' <<<"$runner_logs" \
     || { echo "health: sandbox firewall line missing"; return 1; }
+  # Live rule, not just the startup log line: the OUTPUT DROP
+  # must still be installed in the runner's netns right now.
+  "${COMPOSE[@]}" exec -T battle-runner iptables -C OUTPUT \
+      -m owner --uid-owner 10001-10064 -j DROP >/dev/null 2>&1 \
+    || { echo "health: sandbox firewall rule not installed"; return 1; }
   return 0
 }
 
@@ -556,6 +565,30 @@ rollback() {
   return 1
 }
 
+# --- Prune old per-SHA images ---------------------------------------
+# Every deploy builds lucasslf/*:$SHA images and nothing removed
+# them, so a merge burst fills the disk with stale images until
+# backup/build fails (same failure class as unpruned backups).
+# After a successful deploy keep only the current and previous
+# SHA tags (previous = rollback target, no rebuild needed) plus
+# dangling-image prune. Best effort: a prune failure warns, it
+# must not fail an otherwise healthy deploy.
+prune_old_images() {
+  local img
+  "${DOCKER[@]}" images --format '{{.Repository}}:{{.Tag}}' \
+      --filter 'reference=lucasslf/*' 2>/dev/null \
+    | while IFS= read -r img; do
+        case "$img" in
+          *":$SHA"|*":$PREV_SHA"|*":local"|*":<none>") ;;
+          *) echo "deploy: pruning old image $img"
+             "${DOCKER[@]}" rmi "$img" >/dev/null 2>&1 \
+               || echo "deploy: WARNING could not remove $img" >&2 ;;
+        esac
+      done
+  "${DOCKER[@]}" image prune -f >/dev/null 2>&1 \
+    || echo "deploy: WARNING dangling image prune failed" >&2
+}
+
 main() {
   SHA="${1:?usage: deploy-host.sh <target-sha>}"
   cd "$DEPLOY_ROOT" || exit 1
@@ -585,6 +618,7 @@ main() {
   fi
 
   if deploy_sha "$SHA" "new" 300; then
+    prune_old_images
     echo "deploy: SUCCESS $SHA"
     exit 0
   fi

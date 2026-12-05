@@ -358,6 +358,72 @@ class TestScheduler:
         assert rows[-1]['aps'] is None
         assert rows[-1]['provisional'] is True
 
+    def test_cross_division_battles_do_not_inflate_pairings(self, app):
+        # Regression: pairings counted every opponent in the ladder
+        # while the denominator was the division size, so an access
+        # robot could show 10/8 pairings and lose its provisional
+        # flag on cross-division battles alone.
+        robots = [_robot(name) for name in 'ABCDEFGH']
+        public_ladders.sync_memberships(robots)
+        producer = FakeProducer()
+        summary = public_ladders.schedule_battles(
+            producer,
+            config=LadderConfig(battles_per_pairing=1,
+                                scheduler_max_pending=100),
+            sync=False)
+        by_pair = {frozenset((b['robot_1'], b['robot_2'])): b
+                   for b in summary['battles']}
+        a = robots[0]['id']
+        # A beats B, C (stays access) and F, G, H (moved to main).
+        for opponent in (robots[1], robots[2], robots[5],
+                         robots[6], robots[7]):
+            battle = by_pair[frozenset((a, opponent['id']))]
+            if battle['robot_1'] == a:
+                _finish(battle, 750, 250)
+            else:
+                _finish(battle, 250, 750)
+        for opponent in (robots[5], robots[6], robots[7]):
+            entry = db.session.get(
+                public_ladders.PublicLadderEntry,
+                ('human', opponent['id']))
+            entry.division = 'main'
+        db.session.commit()
+
+        divisions = public_ladders.ladder_standings(
+            'human')['divisions']
+        access = {r['robot_id']: r for r in divisions['access']}
+        main = {r['robot_id']: r for r in divisions['main']}
+        # Access has 5 robots: A faced 2 of 4 division opponents
+        # (exactly half, so not provisional), not 5/4. APS/battles
+        # still cover all 5 counted battles.
+        row_a = access[a]
+        assert row_a['pairings'] == 2
+        assert row_a['pairings_possible'] == 4
+        assert row_a['coverage'] == 0.5
+        assert row_a['aps'] == 75.0 and row_a['battles'] == 5
+        assert row_a['rank_score'] == 62.5
+        assert row_a['provisional'] is False
+        # B faced only A in its division: under half, provisional.
+        row_b = access[robots[1]['id']]
+        assert row_b['pairings'] == 1
+        assert row_b['pairings_possible'] == 4
+        assert row_b['provisional'] is True
+        # F's only battle is cross-division: 0/2 division pairings,
+        # still provisional with coverage 0 despite a known APS.
+        row_f = main[robots[5]['id']]
+        assert row_f['pairings'] == 0
+        assert row_f['pairings_possible'] == 2
+        assert row_f['coverage'] == 0.0
+        assert row_f['aps'] == 25.0 and row_f['rank_score'] == 50.0
+        assert row_f['provisional'] is True
+        # In mega everyone is still access, so all 5 opponents are
+        # division opponents there.
+        mega = public_ladders.ladder_standings('mega')['divisions']
+        mega_a = next(r for r in mega['access']
+                      if r['robot_id'] == a)
+        assert mega_a['pairings'] == 5
+        assert mega_a['pairings_possible'] == 7
+
     def test_robot_details_opponent_breakdown(self, app):
         robots = [_robot('A'), _robot('B'), _robot('C')]
         public_ladders.sync_memberships(robots)

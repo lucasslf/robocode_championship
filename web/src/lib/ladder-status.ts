@@ -35,7 +35,7 @@ export function robotLadderStatuses(
           rankScore: row.rank_score,
           battles: row.battles,
           opponentsFaced: row.pairings,
-          opponentsTotal: Math.max(rows.length - 1, 0),
+          opponentsTotal: row.pairings_possible,
           provisional: row.provisional,
         });
       }

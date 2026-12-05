@@ -53,7 +53,16 @@ if [ "$1" = "inspect" ]; then
   esac
   exit 0
 fi
-[ "$1" = "compose" ] || exit 1
+case "$1" in
+  images) printf '%s\n' \
+      "lucasslf/web:$STUB_SHA_CUR" "lucasslf/web:$STUB_SHA_PREV" \
+      "lucasslf/web:deadbeefdeadbeef" "lucasslf/robot-service:local" ;;
+  rmi) echo "rmi $2" >> "$S/rmi.log" ;;
+  image) echo "image $*" >> "$S/rmi.log" ;;
+  compose) ;;
+  *) exit 1 ;;
+esac
+[ "$1" = "compose" ] || exit 0
 shift
 while [ "$1" = "-f" ]; do shift 2; done
 sub="$1"; shift
@@ -271,6 +280,19 @@ check "imds firewall hooked into DOCKER-USER" "yes" \
 check "imds firewall drops IPv6 metadata" "yes" \
   "$(grep -q 'fd00:ec2::254' "$STATE/iptables.log" \
      && echo yes || echo no)"
+
+# --- drill 9: prune old per-SHA images, keep current+previous -----
+export STUB_SHA_CUR="$SHA" STUB_SHA_PREV="$PREV_SHA"
+rm -f "$STATE/rmi.log"
+prune_old_images >/dev/null 2>&1
+check "old image pruned" "yes" \
+  "$(grep -q 'rmi lucasslf/web:deadbeefdeadbeef' "$STATE/rmi.log" \
+     && echo yes || echo no)"
+check "current/previous/local images kept" "no" \
+  "$(grep -Eq "rmi lucasslf/.*:($SHA|$PREV_SHA|local)" "$STATE/rmi.log" \
+     && echo yes || echo no)"
+check "dangling images pruned" "yes" \
+  "$(grep -q 'image prune -f' "$STATE/rmi.log" && echo yes || echo no)"
 
 if [ "$failures" -gt 0 ]; then
   echo "test-deploy-host: $failures failure(s)" >&2

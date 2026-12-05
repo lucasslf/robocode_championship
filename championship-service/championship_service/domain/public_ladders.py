@@ -326,7 +326,11 @@ def ladder_standings(ladder, records=None, entries=None):
     """Division standings with APS, pairings/battles, provisional flag.
 
     APS/ranking come from domain.aps: ranking uses coverage-adjusted
-    APS, provisional means under half the division faced.
+    APS, provisional means under half the division faced. Pairings,
+    coverage and the provisional flag count only opponents currently
+    in the same division (of this ladder); cross-division counted
+    battles (dual counting, promotion/relegation history) still feed
+    APS/battles but cannot inflate pairings past the division size.
     """
     all_entries = (entries if entries is not None
                    else _entries(ladder, active_only=False))
@@ -352,12 +356,17 @@ def ladder_standings(ladder, records=None, entries=None):
             versus[0] += own or 0
             versus[1] += opponent or 0
 
+    division_by_robot = {entry.robot_id: entry.division
+                         for entry in active}
     divisions = {}
     for division in DIVISIONS:
         members = [e for e in active if e.division == division]
         rows = []
         for entry in members:
             row = stats[entry.robot_id]
+            division_pairings = sum(
+                1 for opponent_id in row['vs']
+                if division_by_robot.get(opponent_id) == division)
             rows.append({
                 'robot_id': entry.robot_id,
                 'robot_name': entry.robot_name,
@@ -371,7 +380,8 @@ def ladder_standings(ladder, records=None, entries=None):
                 'division': division,
                 **aps_module.standing_fields(
                     row['vs'], row['battles'], row['total_score'],
-                    possible=len(members) - 1),
+                    possible=len(members) - 1,
+                    pairings=division_pairings),
             })
         rows.sort(key=aps_module.sort_key)
         for index, row in enumerate(rows, start=1):
