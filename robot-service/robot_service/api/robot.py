@@ -1,10 +1,13 @@
 import logging
+import os
 from uuid import UUID
 
 from flask import Blueprint, g, jsonify, request
 
 from robot_service.domain.account import User
 from robot_service.infra.db import db
+from robot_service.infra.rate_limit import (
+    RateLimitExceeded, check_rate_limit)
 from robot_service.infra.scanner import RejectedJarError, scan_robot_jar
 from robot_service.service import auth as auth_service
 from robot_service.service.robot import (
@@ -46,6 +49,7 @@ def list_robots():
 @bp.route('/', methods=['POST'])
 @auth_service.require_auth()
 def create_robot():
+    _check_upload_rate_limit()
     try:
         _validate_new_robot_data(request.form, request.files)
         # Security gate: scan the jar before anything is saved or
@@ -92,6 +96,7 @@ def versions(robot_id):
 @bp.route('/<robot_id>/versions', methods=['POST'])
 @auth_service.require_auth()
 def create_version(robot_id):
+    _check_upload_rate_limit()
     try:
         if not request.files or 'file' not in request.files:
             raise RobotError('Robot jar file is required')
@@ -180,3 +185,19 @@ def _scan_robot_jar(file):
         raise RobotError(
             "We couldn't accept this robot jar. "
             'Please contact support for help.', status=400)
+
+
+def _check_upload_rate_limit():
+    """Per-user upload rate limit (security review #4/#11);
+    ROBOT_UPLOAD_RATE_LIMIT_PER_HOUR, 0 disables."""
+    try:
+        limit = int(os.environ.get(
+            'ROBOT_UPLOAD_RATE_LIMIT_PER_HOUR', 120))
+    except ValueError:
+        limit = 120
+    try:
+        check_rate_limit(
+            'robot-upload', str(g.current_user.id), limit, 3600)
+    except RateLimitExceeded as error:
+        raise RobotError(
+            'too many uploads, try again later', status=429) from error

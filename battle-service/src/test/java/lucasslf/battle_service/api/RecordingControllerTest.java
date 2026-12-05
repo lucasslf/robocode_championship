@@ -1,12 +1,21 @@
 package lucasslf.battle_service.api;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import lucasslf.battle_service.infra.RecordingStore;
 import org.junit.jupiter.api.Test;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.server.ResponseStatusException;
 
+import java.time.Instant;
 import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class RecordingControllerTest {
 
@@ -82,5 +91,70 @@ class RecordingControllerTest {
     void missingRecordingIsNull() {
         assertNull(RecordingController.buildReplay(
                 "b1", List.of(turn(1, 0)), 1, 2));
+    }
+
+    private static RecordingController controllerCounting(
+            AtomicInteger reads) {
+        RecordingController controller = new RecordingController();
+        controller.recordingStore = new RecordingStore() {
+            @Override
+            public void write(UUID battleId, List<String> events) {
+            }
+
+            @Override
+            public Stream<String> readLines(UUID battleId) {
+                reads.incrementAndGet();
+                return Stream.of(
+                        "{\"type\":\"battle_started\","
+                                + "\"battleId\":\"b1\",\"config\":{},"
+                                + "\"participants\":[\"A\",\"B\"]}",
+                        "{\"type\":\"round_started\",\"round\":1}",
+                        turn(1, 0));
+            }
+
+            @Override
+            public boolean exists(UUID battleId) {
+                return true;
+            }
+
+            @Override
+            public void delete(UUID battleId) {
+            }
+
+            @Override
+            public List<RecordingInfo> list() {
+                return List.of(new RecordingInfo(
+                        "b1", Instant.EPOCH));
+            }
+        };
+        return controller;
+    }
+
+    @Test
+    void cachesReplayAndSetsPrivateCacheHeaders() {
+        AtomicInteger reads = new AtomicInteger();
+        RecordingController controller = controllerCounting(reads);
+        UUID battleId = UUID.randomUUID();
+        var first = controller.recording(battleId, 1, 2);
+        var second = controller.recording(battleId, 1, 2);
+        assertEquals(first.getBody(), second.getBody());
+        // Second request served from cache: recording parsed once.
+        assertEquals(1, reads.get());
+        String cacheControl = first.getHeaders()
+                .getCacheControl();
+        assertTrue(cacheControl.contains("private"), cacheControl);
+        assertTrue(cacheControl.contains("max-age=300"), cacheControl);
+    }
+
+    @Test
+    void rejectsOutOfRangeRound() {
+        RecordingController controller =
+                controllerCounting(new AtomicInteger());
+        ResponseStatusException error = assertThrows(
+                ResponseStatusException.class,
+                () -> controller.recording(
+                        UUID.randomUUID(),
+                        RecordingController.MAX_ROUND + 1, 2));
+        assertEquals(HttpStatus.BAD_REQUEST, error.getStatusCode());
     }
 }

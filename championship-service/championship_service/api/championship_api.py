@@ -1,4 +1,5 @@
 import logging
+import os
 from uuid import uuid4, UUID
 
 from flask import Blueprint, g, jsonify, request, Response, current_app
@@ -10,10 +11,13 @@ from championship_service.domain.championship import Championship, ChampionshipE
 from championship_service.infra import robot_client
 from championship_service.infra.auth import (
     optional_claims, require_admin, require_auth)
+from championship_service.infra.db import db
 from championship_service.infra.kafka import (
     championship_event_one_time_consumer_factory,
     championship_message_sender,
 )
+from championship_service.infra.rate_limit import (
+    RateLimitExceeded, check_rate_limit)
 from championship_service.utils import serializer
 
 bp = Blueprint('championship', __name__, url_prefix='/championship')
@@ -22,10 +26,76 @@ battle_bp = Blueprint('battle', __name__, url_prefix='/battle')
 logger = logging.getLogger(__name__)
 
 # Finite by design (private ladders run a defined number of battles,
-# then stop): cap entries and battles per pairing so one ladder cannot
-# monopolize battle compute.
+# then stop): cap entries, battles per pairing, and total battles
+# so one ladder cannot monopolize battle compute (security review
+# #4). All env-tunable; quota caps accept 0 = disabled where noted.
 MAX_ENTRIES = 32
 MAX_BATTLES_PER_PAIRING = 10
+MAX_BATTLES_PER_LADDER = 500
+
+
+def _env_int(name, default):
+    try:
+        return int(os.environ.get(name, default))
+    except (TypeError, ValueError):
+        return default
+
+
+def _max_entries():
+    return max(2, _env_int('PRIVATE_LADDER_MAX_ENTRIES', MAX_ENTRIES))
+
+
+def _max_battles_per_pairing():
+    return max(1, _env_int(
+        'PRIVATE_LADDER_MAX_BATTLES_PER_PAIRING',
+        MAX_BATTLES_PER_PAIRING))
+
+
+def _check_ladder_quotas(entry_count, battles_per_pairing):
+    total_battles = (entry_count * (entry_count - 1) // 2
+                     * battles_per_pairing)
+    limit = _env_int(
+        'PRIVATE_LADDER_MAX_BATTLES', MAX_BATTLES_PER_LADDER)
+    if limit > 0 and total_battles > limit:
+        raise Exception(
+            f'private ladder would run {total_battles} battles, '
+            f'over the {limit} battle limit; reduce entries or '
+            'battles_per_pairing.')
+    per_user = _env_int('MAX_ACTIVE_PRIVATE_LADDERS_PER_USER', 10)
+    if per_user > 0:
+        active = db.session.execute(
+            db.select(db.func.count(results.ChampionshipProjection.id))
+            .where(
+                results.ChampionshipProjection.owner_id
+                == str(g.current_user_id),
+                results.ChampionshipProjection.visibility
+                == results.VISIBILITY_PRIVATE,
+                results.ChampionshipProjection.status.notin_(
+                    ('deleted', 'finished', 'invalid')),
+            )).scalar_one()
+        if active >= per_user:
+            raise Exception(
+                f'private ladder quota reached ({per_user} active '
+                'ladders per user); delete or finish one first.')
+
+
+def _check_creation_rate_limit():
+    limit = _env_int('PRIVATE_LADDER_CREATE_RATE_LIMIT_PER_HOUR', 20)
+    try:
+        check_rate_limit(
+            'private-ladder-create', str(g.current_user_id),
+            limit, 3600)
+    except RateLimitExceeded as error:
+        raise HTTPException(
+            description='too many private ladders created, '
+                        'try again later',
+            response=Response(
+                status=429,
+                response='too many private ladders created, '
+                         'try again later',
+                headers={'Retry-After': str(
+                    error.retry_after_seconds)}),
+        ) from error
 
 
 def _repo():
@@ -86,12 +156,14 @@ def my_championships():
 @bp.route('/', methods=['POST'])
 @require_auth
 def root():
+    _check_creation_rate_limit()
     data = request.get_json(silent=True) or {}
     try:
         _validate_new_data(data)
         visibility = results.VISIBILITY_PRIVATE
         battles_per_pairing = _battles_per_pairing(data)
         entries = _resolve_entries(data)
+        _check_ladder_quotas(len(entries), battles_per_pairing)
         robots = sorted({UUID(entry['robot_id']) for entry in entries},
                         key=str)
         championship_id = uuid4()
@@ -132,10 +204,10 @@ class _Forbidden(Exception):
 def _battles_per_pairing(data):
     value = data.get('battles_per_pairing', 1)
     if isinstance(value, bool) or not isinstance(value, int) or \
-            not 1 <= value <= MAX_BATTLES_PER_PAIRING:
+            not 1 <= value <= _max_battles_per_pairing():
         raise Exception(
             f'battles_per_pairing must be between 1 and '
-            f'{MAX_BATTLES_PER_PAIRING}.')
+            f'{_max_battles_per_pairing()}.')
     return value
 
 
@@ -169,8 +241,9 @@ def _resolve_entries(data):
     requested = _requested_entries(data)
     if len(requested) < 2:
         raise Exception('A private ladder needs at least two robots.')
-    if len(requested) > MAX_ENTRIES:
-        raise Exception(f'At most {MAX_ENTRIES} entries per private ladder.')
+    if len(requested) > _max_entries():
+        raise Exception(
+            f'At most {_max_entries()} entries per private ladder.')
 
     robot_ids = sorted({item['robot_id'] for item in requested})
     robots = {str(robot['id']): robot
