@@ -2457,8 +2457,13 @@ final class RecordingValidator {
                 throws IOException {
             double x = number(node, "x", line);
             double y = number(node, "y", line);
-            if (x < -TOL || x > config.battlefieldWidth() + TOL
-                    || y < -TOL || y > config.battlefieldHeight() + TOL) {
+            // Ram separation can push a centre up to a robot
+            // size past the wall (engine does not clamp it).
+            double slack = config.robotSize();
+            if (x < -slack - TOL
+                    || x > config.battlefieldWidth() + slack + TOL
+                    || y < -slack - TOL
+                    || y > config.battlefieldHeight() + slack + TOL) {
                 throw fail(line, "position (" + x + ", " + y
                         + ") outside arena " + config.battlefieldWidth()
                         + "x" + config.battlefieldHeight());
