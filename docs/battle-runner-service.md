@@ -310,6 +310,35 @@ formatting, 64 KB buffer, flush on close): 8.7s with recording,
 overhead ~0.7s. For elite battles this is noise; it matters for
 cheap battles and replay/storage volume.
 
+Budget/pacing evaluation (#104, 2026-12-05; BeepBoop vs DrussGT,
+5 rounds, seed 42, C1-only, shared CPUs so wall times are noisy
+and battle lengths differ — compare per-1000-turns and skipped):
+
+| budget | wall | turns | skipped | s/1000 turns |
+|---|---|---|---|---|
+| 3 ms | 117.7s | 18,331 | 463 | 6.4 |
+| 6 ms (default) | 68.9s | 27,989 | 28 | 2.5 |
+| 12 ms | 88.2s | 34,582 | 0 | 2.6 |
+
+Decision: keep 6 ms. Halving the budget does not buy throughput
+— elite robots overrun it constantly, skipped turns pile up
+(463 vs 28), robot quality collapses, and wall time per turn
+gets worse, not better. Doubling it eliminates skipped turns
+but gains nothing per turn while doubling the CPU allowance
+relative to the original engine's ~5.4 ms slice, which the
+6 ms default was calibrated to match. The pacing floor is
+therefore a fidelity choice, not a tunable speedup; throughput
+scaling comes from more runner cores, not a smaller budget.
+
+Validator throughput (#104): `RecordingValidator` read the
+recording byte-at-a-time and decoded each line to a String
+before Jackson re-encoded it. It now scans 64 KB chunks for
+newlines into a reused bounded buffer and parses the raw bytes.
+On a 111 MB synthetic recording (200k turn events), the line
+reader alone went from 9.5–16.2s to 0.15–0.28s across three
+runs on shared CPUs. The 1 MB line cap, event cap, and 30 s
+validation deadline are unchanged.
+
 ## Failure handling
 
 - **Crash after start = forfeit, never a reroll** (implemented
