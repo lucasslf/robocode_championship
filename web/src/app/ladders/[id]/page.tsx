@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 
 import { startLadderAction } from "@/app/actions";
 import { ChampionshipResultsView } from "@/components/ChampionshipResultsView";
+import { SubmitButton } from "@/components/SubmitButton";
 import {
   ApiError,
   getChampionshipResults,
@@ -50,8 +51,8 @@ export default async function LadderPage({
       <p>
         <Link href="/ladders">← My private ladders</Link>
       </p>
-      {error ? <p className="alert error">{error}</p> : null}
-      {started ? <p className="alert success">Ladder started.</p> : null}
+      {error ? <p className="alert error" role="alert">{error}</p> : null}
+      {started ? <p className="alert success" role="status">Ladder started.</p> : null}
       {championship.status === "pending" ? (
         <p className="alert">
           Validating robots… refresh in a moment, then start the ladder.
@@ -59,9 +60,7 @@ export default async function LadderPage({
       ) : null}
       {canStart ? (
         <form action={startLadderAction.bind(null, id)}>
-          <button className="button" type="submit">
-            Start ladder
-          </button>
+          <SubmitButton pendingLabel="Starting…">Start ladder</SubmitButton>
         </form>
       ) : null}
       <ChampionshipResultsView payload={payload} robotNames={robotNames} />

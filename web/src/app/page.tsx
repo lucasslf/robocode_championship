@@ -48,7 +48,7 @@ export default async function HomePage() {
         <h2 id="standings-heading">Standings</h2>
         {error ? (
           <section className="card">
-            <p className="alert error">{error}</p>
+            <p className="alert error" role="alert">{error}</p>
           </section>
         ) : publicLadders ? (
           <>

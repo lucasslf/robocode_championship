@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { ResponsiveTable } from "./ResponsiveTable";
 
 import type { BattleReplay } from "@/lib/api";
 
@@ -136,7 +137,11 @@ function draw(
     ctx.lineWidth = 1;
     // Name + energy.
     ctx.fillStyle = "#fff";
-    ctx.font = "12px system-ui, sans-serif";
+    const displayScale = canvas.clientWidth
+      ? canvas.clientWidth / canvas.width
+      : 1;
+    const labelPx = Math.min(30, Math.max(12, Math.round(12 / displayScale)));
+    ctx.font = `${labelPx}px system-ui, sans-serif`;
     ctx.textAlign = "center";
     ctx.fillText(
       `${robot.name} · ${Math.max(0, robot.energy).toFixed(0)}`,
@@ -180,7 +185,8 @@ export function BattleVisualizer({ replay }: { replay: BattleReplay }) {
         width={width}
         height={height}
         className="battle-canvas"
-        aria-label={`Battle replay, round ${replay.round}`}
+        role="img"
+        aria-label={`Battle replay, round ${replay.round}: ${replay.participants.join(" versus ")}`}
       />
       <div className="row">
         <button
@@ -222,9 +228,10 @@ export function BattleVisualizer({ replay }: { replay: BattleReplay }) {
         aria-label="Replay position"
       />
       {current ? (
-        <table>
+        <ResponsiveTable label="Battle replay statistics">
+          <table>
           <thead>
-            <tr><th>Robot</th><th>Energy</th><th>Score</th><th>Velocity</th></tr>
+            <tr><th scope="col">Robot</th><th scope="col">Energy</th><th scope="col">Score</th><th scope="col">Velocity</th></tr>
           </thead>
           <tbody>
             {current.robots.map((robot) => (
@@ -237,6 +244,7 @@ export function BattleVisualizer({ replay }: { replay: BattleReplay }) {
             ))}
           </tbody>
         </table>
+          </ResponsiveTable>
       ) : (
         <p className="muted">No frames recorded for this round.</p>
       )}

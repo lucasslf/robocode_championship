@@ -1196,11 +1196,12 @@ final class SandboxBattleRunner {
                     e.getMessage());
         }
         if (name1.equals(name2)) {
-            // Both sides at fault equally: double forfeit.
-            throw BattleFailureException.unattributable("same_classname",
-                    "both robot jars declare classname "
-                    + name1 + "; same-classname battles cannot be "
-                    + "validated");
+            // Mirror pairing / two versions of one robot: the
+            // engine gives each participant a unique identity by
+            // suffixing the shared classname with #<index+1>;
+            // derive the same identities here so the recording
+            // binds to the right side (issue #87).
+            return List.of(name1 + "#1", name2 + "#2");
         }
         return List.of(name1, name2);
     }

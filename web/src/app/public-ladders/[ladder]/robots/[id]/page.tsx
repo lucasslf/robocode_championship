@@ -1,7 +1,8 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 
-import { HelpTip } from "@/components/HelpTip";
+import { ResponsiveTable } from "@/components/ResponsiveTable";
+
 import {
   ApiError,
   getPublicLadderRobotDetails,
@@ -47,15 +48,12 @@ export default async function PublicLadderRobotPage({
           {robot.rank} · owner {robot.owner_username ?? "—"}
           {robot.provisional ? ` · provisional (faced ${robot.pairings} of ${robot.pairings_possible} opponents; rank uses coverage-adjusted APS)` : ""}
         </p>
-        <table>
+        <ResponsiveTable compact label="Robot summary">
+          <table>
           <tbody>
             <tr>
-              <th>
+              <th scope="row">
                 APS
-                <HelpTip
-                  label="APS"
-                  text="Average percentage score across opponents. Rank uses coverage-adjusted APS, shrunk toward 50 at low pairing coverage."
-                />
               </th>
               <td>
                 {percent(robot.aps)}
@@ -65,37 +63,33 @@ export default async function PublicLadderRobotPage({
               </td>
             </tr>
             <tr>
-              <th>
+              <th scope="row">
                 PWIN
-                <HelpTip
-                  label="PWIN"
-                  text="Percentage of opponents this robot outscores on APS."
-                />
               </th>
               <td>{percent(summary.pwin)}</td>
             </tr>
             <tr>
-              <th>Survival</th>
+              <th scope="row">Survival</th>
               <td>{percent(summary.survival)}</td>
             </tr>
             <tr>
-              <th>Bullet damage share</th>
+              <th scope="row">Bullet damage share</th>
               <td>{percent(summary.bullet_damage)}</td>
             </tr>
             <tr>
-              <th>Pairings</th>
+              <th scope="row">Pairings</th>
               <td>{robot.pairings}/{robot.pairings_possible}</td>
             </tr>
             <tr>
-              <th>Battles</th>
+              <th scope="row">Battles</th>
               <td>{robot.battles}</td>
             </tr>
             <tr>
-              <th>Total score</th>
+              <th scope="row">Total score</th>
               <td>{robot.total_score}</td>
             </tr>
             <tr>
-              <th>Latest battle</th>
+              <th scope="row">Latest battle</th>
               <td>
                 {dateTime(summary.latest_battle_at)}
                 {summary.latest_battle_id ? (
@@ -109,7 +103,13 @@ export default async function PublicLadderRobotPage({
               </td>
             </tr>
           </tbody>
-        </table>
+          </table>
+        </ResponsiveTable>
+        <p className="muted">
+          APS is the average percentage score across opponents; rank uses
+          coverage-adjusted APS, shrunk toward 50 at low pairing coverage.
+          PWIN is the percentage of opponents this robot outscores on APS.
+        </p>
         <p>
           <Link href={`/robots/${robot.robot_id}`}>Robot profile</Link>
         </p>
@@ -120,17 +120,18 @@ export default async function PublicLadderRobotPage({
         {opponents.length === 0 ? (
           <p className="muted">No counted battles yet.</p>
         ) : (
-          <table>
+          <ResponsiveTable label="Opponents">
+            <table>
             <thead>
               <tr>
-                <th>Opponent</th>
-                <th>APS</th>
-                <th>Survival</th>
-                <th>Bullet dmg</th>
-                <th>Battles</th>
-                <th>Latest battle</th>
-                <th>Opponent APS</th>
-                <th>Opponent rank</th>
+                <th scope="col">Opponent</th>
+                <th scope="col">APS</th>
+                <th scope="col">Survival</th>
+                <th scope="col">Bullet dmg</th>
+                <th scope="col">Battles</th>
+                <th scope="col">Latest battle</th>
+                <th scope="col">Opponent APS</th>
+                <th scope="col">Opponent rank</th>
               </tr>
             </thead>
             <tbody>
@@ -171,7 +172,8 @@ export default async function PublicLadderRobotPage({
                 </tr>
               ))}
             </tbody>
-          </table>
+            </table>
+          </ResponsiveTable>
         )}
       </section>
     </div>
