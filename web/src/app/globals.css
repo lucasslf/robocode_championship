@@ -5,6 +5,7 @@
   --text: #17202a;
   --muted: #5d6d7e;
   --border: #d5dbdb;
+  --input-border: #6e7f8d;
   --accent: #1a5276;
   --accent-hover: #154360;
   --danger: #922b21;
@@ -26,6 +27,36 @@ body {
 
 a {
   color: var(--accent);
+  text-underline-offset: 0.15em;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+.skip-link {
+  position: absolute;
+  left: 1rem;
+  top: -4rem;
+  z-index: 50;
+  border-radius: 0 0 0.45rem 0.45rem;
+  background: var(--accent);
+  color: #fff;
+  padding: 0.6rem 1rem;
+}
+
+.skip-link:focus {
+  top: 0;
 }
 
 .site-header {
@@ -50,15 +81,41 @@ nav {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 1rem;
+  gap: 0.25rem 0.5rem;
+}
+
+.nav-link {
+  border-radius: 0.45rem;
+  padding: 0.55rem 0.6rem;
+}
+
+.nav-link.current {
+  font-weight: 700;
+  text-decoration-thickness: 0.15em;
 }
 
 main {
   width: min(64rem, calc(100% - 2rem));
   margin: 2rem auto 4rem;
+  min-width: 0;
+}
+
+main:focus {
+  outline: none;
+}
+
+h1,
+h2,
+h3 {
+  overflow-wrap: anywhere;
+}
+
+code {
+  overflow-wrap: anywhere;
 }
 
 .card {
+  min-width: 0;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 0.75rem;
@@ -67,7 +124,7 @@ main {
 
 .grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(15rem, 100%), 1fr));
   gap: 1rem;
 }
 
@@ -96,12 +153,18 @@ main {
   color: #fff;
   cursor: pointer;
   font: inherit;
+  min-height: 2.75rem;
   padding: 0.5rem 0.9rem;
   text-decoration: none;
 }
 
 .button:hover {
   background: var(--accent-hover);
+}
+
+.button:disabled {
+  cursor: wait;
+  opacity: 0.65;
 }
 
 .button.secondary {
@@ -114,18 +177,39 @@ main {
   background: var(--danger);
 }
 
-form.stack label {
+form.stack label,
+.field {
   display: grid;
   gap: 0.3rem;
   font-weight: 600;
 }
 
+.field-label {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.field-hint {
+  font-weight: 400;
+  margin: 0;
+}
+
+.checkbox-row {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
 input[type="text"],
 input[type="password"],
 input[type="number"],
-input[type="file"] {
+input[type="file"],
+select {
   width: 100%;
-  border: 1px solid var(--border);
+  max-width: 100%;
+  min-height: 2.75rem;
+  border: 1px solid var(--input-border);
   border-radius: 0.45rem;
   font: inherit;
   padding: 0.55rem 0.7rem;
@@ -133,6 +217,7 @@ input[type="file"] {
 }
 
 fieldset {
+  min-width: 0;
   border: 1px solid var(--border);
   border-radius: 0.45rem;
   display: grid;
@@ -146,8 +231,16 @@ fieldset {
   font-weight: 400 !important;
 }
 
+.checkbox {
+  min-height: 2.75rem;
+  align-content: center;
+}
+
 .checkbox input {
-  margin-top: 0.3rem;
+  flex: none;
+  width: 1.25rem;
+  height: 1.25rem;
+  margin-top: 0.15rem;
 }
 
 .alert {
@@ -164,6 +257,12 @@ fieldset {
   background: var(--success-bg);
 }
 
+.table-wrap {
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
 table {
   width: 100%;
   border-collapse: collapse;
@@ -175,6 +274,27 @@ td {
   padding: 0.6rem;
   text-align: left;
   vertical-align: top;
+  overflow-wrap: anywhere;
+}
+
+.standings-definitions {
+  margin-bottom: 0.5rem;
+}
+
+.standings-definitions summary {
+  cursor: pointer;
+  min-height: 2.75rem;
+  align-content: center;
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.standings-definitions dt {
+  font-weight: 700;
+}
+
+.standings-definitions dd {
+  margin: 0 0 0.5rem;
 }
 
 .row {
@@ -185,32 +305,37 @@ td {
   gap: 1rem;
 }
 
-.help-tip {
+.help-tip-wrap {
   position: relative;
+  display: inline-flex;
+  flex: none;
+}
+
+.help-tip {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 1.15rem;
-  height: 1.15rem;
-  margin-left: 0.35rem;
-  border: 1px solid var(--border);
+  width: 1.75rem;
+  height: 1.75rem;
+  padding: 0;
+  border: 1px solid var(--input-border);
   border-radius: 999px;
+  background: var(--surface);
   color: var(--muted);
-  font-size: 0.78rem;
+  font: inherit;
+  font-size: 0.85rem;
   font-weight: 700;
-  cursor: help;
+  cursor: pointer;
   vertical-align: middle;
 }
-.help-tip:hover::after,
-.help-tip:focus-visible::after {
-  content: attr(data-tooltip);
+
+.help-popover {
   position: absolute;
-  z-index: 20;
-  left: 50%;
+  z-index: 30;
+  left: 0;
   bottom: calc(100% + 0.45rem);
-  transform: translateX(-50%);
   width: max-content;
-  max-width: min(18rem, 80vw);
+  max-width: min(18rem, calc(100vw - 3rem));
   padding: 0.55rem 0.7rem;
   border-radius: 0.45rem;
   background: var(--text);
@@ -221,16 +346,14 @@ td {
   white-space: normal;
   box-shadow: 0 0.4rem 1rem rgb(0 0 0 / 0.18);
 }
-.help-tip:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
+
 .tip {
   border-left: 0.25rem solid var(--accent);
   padding-left: 0.8rem;
 }
 
 .battle-canvas {
+  max-width: 100%;
   width: 100%;
   height: auto;
   border-radius: 0.5rem;
@@ -244,6 +367,7 @@ td {
 }
 
 .tab {
+  min-height: 2.75rem;
   border: 1px solid var(--border);
   border-radius: 999px;
   background: var(--surface);
@@ -276,7 +400,9 @@ td {
 
 input[type="search"] {
   width: 100%;
-  border: 1px solid var(--border);
+  max-width: 100%;
+  min-height: 2.75rem;
+  border: 1px solid var(--input-border);
   border-radius: 0.45rem;
   font: inherit;
   padding: 0.55rem 0.7rem;
@@ -286,6 +412,10 @@ input[type="search"] {
 tr.own-robot {
   background: #eaf2f8;
   font-weight: 600;
+}
+
+.table-wrap tr.own-robot td:first-child {
+  background: #eaf2f8;
 }
 
 .own-badge {
@@ -302,4 +432,59 @@ tr.own-robot {
 
 .page-state p {
   margin: 0;
+}
+
+/* --- Responsive layer ------------------------------------------- */
+
+@media (max-width: 40rem) {
+  .site-header {
+    gap: 0.5rem;
+    padding: 0.75rem 1rem;
+  }
+
+  nav {
+    width: 100%;
+    gap: 0.15rem 0.25rem;
+  }
+
+  .nav-link {
+    padding: 0.55rem 0.45rem;
+  }
+
+  main {
+    width: calc(100% - 1.5rem);
+    margin: 1.25rem auto 3rem;
+  }
+
+  .card {
+    padding: 1rem;
+  }
+
+  /* Wide tables scroll inside their card; the first column stays
+     put so rows remain identifiable while scrolling. */
+  .table-wrap table {
+    min-width: 34rem;
+  }
+
+  .table-wrap.compact table {
+    min-width: 0;
+  }
+
+  .table-wrap th:first-child,
+  .table-wrap td:first-child {
+    position: sticky;
+    left: 0;
+    z-index: 1;
+    background: var(--surface);
+    box-shadow: 0.35rem 0 0.35rem -0.35rem rgb(0 0 0 / 0.25);
+  }
+
+  th,
+  td {
+    padding: 0.5rem 0.45rem;
+  }
+
+  .row {
+    gap: 0.6rem;
+  }
 }

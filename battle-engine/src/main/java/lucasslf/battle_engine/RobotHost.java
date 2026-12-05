@@ -113,8 +113,30 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
      * instance identity changes every round).
      */
     final Class<? extends _RobotBase> robotClass;
-    /** Short name (class name): results, recording, score keys. */
+    /** Short name (class name): display only, may repeat in a battle. */
     final String name;
+    /** Participant index in battle order (0-based). */
+    final int index;
+    /**
+     * Unique per-participant identity: the class name, suffixed
+     * with {@code #<index+1>} when another participant shares the
+     * class name (mirror pairing / two versions of one robot).
+     * Results, recording, score keys, bullet ownership and the
+     * data directory key on this, never on {@link #name} — two
+     * same-classname robots must not collapse into one identity
+     * (issue #87). Robot-visible names stay {@link #displayName}.
+     */
+    final String identity;
+    /**
+     * Thread group owning every thread attributable to this robot:
+     * the main robot thread each round plus anything it spawns
+     * (spawned threads inherit the group). CPU budget accounting
+     * sums the whole group, so spawned/zombie threads are charged
+     * to the robot that created them (issue #87). The group lives
+     * for the whole battle, so a zombie thread from an earlier
+     * round keeps being charged in later rounds.
+     */
+    final ThreadGroup threadGroup;
     /**
      * Robot-visible name: "name version" for jar robots (probe on
      * the original engine: own getName() is "probe.NameProbe 1.0",
@@ -320,10 +342,13 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
     String lastDamageKind;
 
     RobotHost(BattleEngine engine, _RobotBase robot, String name, String version,
-              Class<? extends _RobotBase> robotClass) {
+              Class<? extends _RobotBase> robotClass, int index, String identity) {
         this.engine = engine;
         this.robot = robot;
         this.name = name;
+        this.index = index;
+        this.identity = identity;
+        this.threadGroup = new ThreadGroup("robot-" + identity);
         this.displayName = version == null ? name : name + " " + version;
         this.robotClass = robotClass;
     }
@@ -387,9 +412,11 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
         cpuPhaseActive = false;
         cpuPhaseStartCpuNanos = -1;
         cpuPhaseStartTurn = -1;
+        parkedOverBudget = false;
         waitCondition = null;
         waitConditionSatisfied = false;
-        thread = new Thread(this::runRobotThread, "robot-" + name + "-round-" + engine.round);
+        thread = new Thread(threadGroup, this::runRobotThread,
+                "robot-" + identity + "-round-" + engine.round);
         thread.setDaemon(true);
         thread.start();
     }
@@ -468,6 +495,10 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
                 t.interrupt();
             }
         }
+        // Spawned threads get the same round-end interrupt; any
+        // that ignore it stay in the group and keep being charged
+        // against this robot's CPU budget in later rounds.
+        threadGroup.interrupt();
     }
 
     // ------------------------------------------------------------------
@@ -568,14 +599,71 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
         return done || dead || (parked && parkedTurn == engine.turn);
     }
 
-    /** Robot-thread CPU time in nanoseconds, or -1 if unavailable. */
+    /**
+     * Cumulative CPU per thread id in this robot's group, plus the
+     * total for threads that have since died (their CPU time is no
+     * longer readable, so the last observed value is retired into
+     * the total instead of vanishing from the accounting).
+     * Guarded by the engine lock.
+     */
+    private final Map<Long, Long> cpuByThreadId = new HashMap<>();
+    private long retiredCpuNanos;
+
+    /**
+     * Total CPU time of every thread attributable to this robot
+     * (main thread + spawned/zombie threads in its group), in
+     * nanoseconds, or -1 if CPU time is unavailable. Caller holds
+     * the lock.
+     */
     private long threadCpuNanos() {
-        Thread t = thread;
-        if (t == null || !THREAD_MX.isThreadCpuTimeSupported()) {
+        if (!THREAD_MX.isThreadCpuTimeSupported()) {
             return -1;
         }
-        return THREAD_MX.getThreadCpuTime(t.getId());
+        Thread[] threads = new Thread[Math.max(16, threadGroup.activeCount() * 2)];
+        int count = threadGroup.enumerate(threads, true);
+        Set<Long> live = new HashSet<>();
+        long liveTotal = 0;
+        for (int i = 0; i < count; i++) {
+            long id = threads[i].getId();
+            live.add(id);
+            long cpu = THREAD_MX.getThreadCpuTime(id);
+            if (cpu >= 0) {
+                cpuByThreadId.put(id, cpu);
+                liveTotal += cpu;
+            } else {
+                liveTotal += cpuByThreadId.getOrDefault(id, 0L);
+            }
+        }
+        // Retire threads that died since the last snapshot: their
+        // last observed CPU stays in the total permanently.
+        cpuByThreadId.keySet().removeIf(id -> {
+            if (live.contains(id)) {
+                return false;
+            }
+            retiredCpuNanos += cpuByThreadId.get(id);
+            return true;
+        });
+        return retiredCpuNanos + liveTotal;
     }
+
+    /**
+     * True when a spawned thread in this robot's group (not the
+     * main robot thread) is actively running. Caller holds the lock.
+     */
+    boolean hasBurningSpawnedThread() {
+        Thread[] threads = new Thread[Math.max(16, threadGroup.activeCount() * 2)];
+        int count = threadGroup.enumerate(threads, true);
+        for (int i = 0; i < count; i++) {
+            if (threads[i] != thread && threads[i].isAlive()
+                    && threads[i].getState() == Thread.State.RUNNABLE) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Set when a parked robot is skipped for spawned-thread CPU. */
+    boolean parkedOverBudget;
 
     /**
      * Start this host's CPU phase if one is not already running
@@ -1625,7 +1713,7 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
     public File getDataDirectory() {
         if (dataDirectory == null) {
             File dir = new File(System.getProperty("java.io.tmpdir"),
-                    "battle-engine" + File.separator + engine.battleId + File.separator + name);
+                    "battle-engine" + File.separator + engine.battleId + File.separator + identity);
             dir.mkdirs();
             dataDirectory = dir;
             robocode.RobocodeFileOutputStream.registerDataDirectory(dir);

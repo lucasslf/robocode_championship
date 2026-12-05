@@ -28,7 +28,7 @@ export default async function RobotsPage({
           New robot
         </Link>
       </div>
-      {deleted ? <p className="alert success">Robot deleted.</p> : null}
+      {deleted ? <p className="alert success" role="status">Robot deleted.</p> : null}
       {robots.length === 0 ? (
         <section className="card">
           <EmptyState

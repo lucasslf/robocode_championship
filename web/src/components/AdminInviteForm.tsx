@@ -4,6 +4,9 @@ import { useActionState } from "react";
 
 import { createInviteAction, type InviteFormState } from "@/app/actions";
 
+import { FormError } from "./FormError";
+import { SubmitButton } from "./SubmitButton";
+
 const initialState: InviteFormState = {};
 
 export function AdminInviteForm() {
@@ -12,17 +15,27 @@ export function AdminInviteForm() {
     initialState,
   );
   return (
-    <form action={formAction} className="stack">
+    <form
+      action={formAction}
+      aria-busy={pending || undefined}
+      className="stack"
+      onSubmit={(event) => {
+        if (pending) event.preventDefault();
+      }}
+    >
       <label>
         Expires in days (optional)
-        <input min="1" name="expires_in_days" type="number" />
+        <input
+          defaultValue={state.expiresInDays ?? ""}
+          min="1"
+          name="expires_in_days"
+          type="number"
+        />
       </label>
-      <button className="button" disabled={pending} type="submit">
-        {pending ? "Creating…" : "Create invite code"}
-      </button>
-      {state.error ? <p className="alert error">{state.error}</p> : null}
+      <SubmitButton pendingLabel="Creating…">Create invite code</SubmitButton>
+      <FormError error={state.error} />
       {state.inviteCode ? (
-        <p className="alert success">
+        <p className="alert success" role="status">
           Invite code (shown once): <code>{state.inviteCode}</code>
         </p>
       ) : null}
