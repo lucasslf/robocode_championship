@@ -51,6 +51,11 @@ public class FileSystemRecordingStore extends GzippedRecordingStore {
         try {
             Files.copy(gzippedFile, temp,
                     StandardCopyOption.REPLACE_EXISTING);
+            // Issue #103: runner writes as root, API reads as
+            // battleapi; createTempFile is 0600, make it readable.
+            Files.setPosixFilePermissions(temp,
+                    java.nio.file.attribute.PosixFilePermissions
+                            .fromString("rw-r--r--"));
             try {
                 Files.move(temp, target,
                         StandardCopyOption.ATOMIC_MOVE,
