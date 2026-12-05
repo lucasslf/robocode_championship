@@ -663,6 +663,10 @@ public final class BattleEngine {
                         host.score.toBattleResults(host.name, i + 1)));
             }
         }
+        for (RobotHost host : hosts) {
+            host.flushConsole();
+            recordDebugProperties(host);
+        }
         recordRoundEnded(winner == null ? null : winner.name);
         if (matchKilledReason != null) {
             recordMatchKilledLocked();
@@ -1603,19 +1607,111 @@ public final class BattleEngine {
             recording.writeEvent("{\"type\":\"robot_error\",\"battleId\":" + Json.string(battleId.toString())
                     + ",\"round\":" + round + ",\"turn\":" + turn
                     + ",\"robot\":" + Json.string(host.name)
-                    + ",\"error\":" + Json.string(String.valueOf(t)) + "}");
+                    + ",\"error\":" + Json.string(String.valueOf(t))
+                    + ",\"stackTrace\":" + Json.string(stackTrace(t)) + "}");
         } catch (IOException e) {
             // Recording is best-effort on the error path.
         }
+    }
+
+    private static String stackTrace(Throwable t) {
+        java.io.StringWriter writer = new java.io.StringWriter();
+        t.printStackTrace(new java.io.PrintWriter(writer));
+        String trace = writer.toString();
+        return trace.length() > 4096 ? trace.substring(0, 4096) : trace;
     }
 
     // ------------------------------------------------------------------
     // Recording
     // ------------------------------------------------------------------
 
+    private static void appendColors(StringBuilder sb, RobotState s) {
+        StringBuilder colors = new StringBuilder();
+        appendColor(colors, "body", s.bodyColor);
+        appendColor(colors, "gun", s.gunColor);
+        appendColor(colors, "radar", s.radarColor);
+        appendColor(colors, "bullet", s.bulletColor);
+        appendColor(colors, "scan", s.scanColor);
+        if (colors.length() > 0) {
+            sb.append(",\"colors\":{").append(colors).append('}');
+        }
+    }
+
+    private static void appendColor(StringBuilder sb, String key,
+                                    java.awt.Color color) {
+        String hex = CapturingGraphics2D.colorJson(color);
+        if (hex == null) {
+            return;
+        }
+        if (sb.length() > 0) {
+            sb.append(',');
+        }
+        sb.append(Json.string(key)).append(':').append(Json.string(hex));
+    }
+
+    /** Schema v2 console event (bounded in RobotHost). */
+    void recordConsole(RobotHost host, String text) {
+        try {
+            recording.writeEvent("{\"type\":\"console\",\"battleId\":"
+                    + Json.string(battleId.toString())
+                    + ",\"round\":" + Math.max(1, round)
+                    + ",\"turn\":" + turn
+                    + ",\"robot\":" + Json.string(host.name)
+                    + ",\"text\":" + Json.string(text) + "}");
+        } catch (IOException e) {
+            // Console capture is best-effort.
+        }
+    }
+
+    /** Schema v2 paint event (bounded ops in CapturingGraphics2D). */
+    void recordPaint(RobotHost host, java.util.List<String> ops) {
+        try {
+            recording.writeEvent("{\"type\":\"paint\",\"battleId\":"
+                    + Json.string(battleId.toString())
+                    + ",\"round\":" + Math.max(1, round)
+                    + ",\"turn\":" + turn
+                    + ",\"robot\":" + Json.string(host.name)
+                    + ",\"ops\":[" + String.join(",", ops) + "]}");
+        } catch (IOException e) {
+            // Paint capture is best-effort.
+        }
+    }
+
+    /** Schema v2 debug properties snapshot at round end (bounded). */
+    private void recordDebugProperties(RobotHost host) {
+        java.util.Map<String, String> props =
+                host.debugPropertiesSnapshot();
+        if (props.isEmpty()) {
+            return;
+        }
+        StringBuilder sb = new StringBuilder();
+        int count = 0;
+        for (java.util.Map.Entry<String, String> entry
+                : new java.util.TreeMap<>(props).entrySet()) {
+            if (count++ >= 32) {
+                break;
+            }
+            if (sb.length() > 0) {
+                sb.append(',');
+            }
+            sb.append(Json.string(clip(entry.getKey(), 128))).append(':')
+                    .append(Json.string(clip(
+                            String.valueOf(entry.getValue()), 128)));
+        }
+        writeEventOrThrow("{\"type\":\"debug_properties\",\"battleId\":"
+                + Json.string(battleId.toString())
+                + ",\"round\":" + round + ",\"turn\":" + turn
+                + ",\"robot\":" + Json.string(host.name)
+                + ",\"properties\":{" + sb + "}}");
+    }
+
+    private static String clip(String text, int max) {
+        return text.length() > max ? text.substring(0, max) : text;
+    }
+
     private void writeBattleStarted() throws IOException {
         StringBuilder sb = new StringBuilder();
-        sb.append("{\"type\":\"battle_started\",\"battleId\":").append(Json.string(battleId.toString()));
+        sb.append("{\"type\":\"battle_started\",\"schemaVersion\":2,\"battleId\":").append(Json.string(battleId.toString()));
         sb.append(",\"config\":").append(config.toJson());
         sb.append(",\"participants\":[");
         for (int i = 0; i < hosts.size(); i++) {
@@ -1672,6 +1768,7 @@ public final class BattleEngine {
                 sb.append(",\"energy\":").append(Json.number(s.energy));
                 sb.append(",\"gunHeat\":").append(Json.number(s.gunHeat));
                 sb.append(",\"score\":").append(Json.number(host.score.totalScore()));
+                appendColors(sb, s);
                 sb.append('}');
             }
             sb.append("],\"bullets\":[");

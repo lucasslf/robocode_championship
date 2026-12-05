@@ -36,7 +36,7 @@ import java.util.stream.Stream;
  * uncompressed, so this endpoint streams the recording line by
  * line and returns one round at a time, downsampled by
  * {@code stride} turns. Only battle_started / round_started /
- * requested-round turn/timeline lines are JSON-parsed; scan and
+ * requested-round turn/timeline/capture lines are JSON-parsed; scan and
  * other rounds are skipped by their fixed-order type prefix. The web server calls
  * it only after championship-service has authorized the battle
  * result for the viewer (private ladders stay private);
@@ -159,8 +159,9 @@ public class RecordingController {
     /**
      * Build the visualizer payload from a stream of recording event
      * JSON lines: battle metadata, the requested round's turn
-     * frames (every {@code stride}-th turn, always the last), and
-     * the round's non-scan timeline events. Returns null when
+     * frames (every {@code stride}-th turn, always the last), the
+     * round's non-scan timeline events, and its capture events.
+     * Returns null when
      * there is no battle_started event or the requested round was
      * never started. Consumes the stream; the caller closes it.
      */
@@ -176,16 +177,22 @@ public class RecordingController {
         // dedupe on their full content for the same reason.
         TreeMap<Integer, JsonNode> byTurn = new TreeMap<>();
         Map<String, JsonNode> timeline = new LinkedHashMap<>();
+        ArrayNode captureEvents = MAPPER.createArrayNode();
         events.forEach(event -> {
             // Prefix filter before JSON parsing: most lines are
             // scans/other rounds the visualizer drops.
             String type = MongoRecordingStore.eventType(event);
             Integer eventRound = MongoRecordingStore.eventRound(event);
+            boolean capture = "console".equals(type)
+                    || "paint".equals(type)
+                    || "robot_error".equals(type)
+                    || "debug_properties".equals(type);
             boolean wanted = "battle_started".equals(type)
                     || "round_started".equals(type)
                     || (eventRound != null && eventRound == round
                             && ("turn".equals(type)
-                                    || TIMELINE_TYPES.contains(type)));
+                                    || TIMELINE_TYPES.contains(type)
+                                    || capture));
             if (!wanted) {
                 return;
             }
@@ -206,6 +213,16 @@ public class RecordingController {
                 case "turn" -> {
                     rounds[0] = Math.max(rounds[0], round);
                     byTurn.putIfAbsent(node.path("turn").asInt(0), node);
+                }
+                case "console", "paint", "debug_properties" ->
+                        captureEvents.add(node);
+                case "robot_error" -> {
+                    // Both a capture event (console panel) and a
+                    // timeline event (marker/list).
+                    captureEvents.add(node);
+                    if (timeline.size() < MAX_TIMELINE_EVENTS) {
+                        timeline.putIfAbsent(node.toString(), node);
+                    }
                 }
                 default -> {
                     if (timeline.size() < MAX_TIMELINE_EVENTS) {
@@ -245,6 +262,9 @@ public class RecordingController {
         replay.put("stride", stride);
         replay.set("frames", frames);
         replay.set("timelineEvents", timelineEvents);
+        replay.put("schemaVersion",
+                started[0].path("schemaVersion").asInt(1));
+        replay.set("events", captureEvents);
         return replay;
     }
 

@@ -108,6 +108,51 @@ function draw(
   const canvasAngle = (heading: number) =>
     ((heading - 90) * Math.PI) / 180;
 
+  // Schema v2 paint ops: latest paint event per robot at or
+  // before this frame, battlefield coords (y up).
+  const paintByRobot = new Map<string, NonNullable<BattleReplay["events"]>[number]>();
+  for (const event of replay.events ?? []) {
+    if (event.type === "paint" && event.turn <= frame.turn + 1) {
+      paintByRobot.set(event.robot, event);
+    }
+  }
+  for (const event of paintByRobot.values()) {
+    for (const op of event.ops ?? []) {
+      ctx.strokeStyle = op.color ?? colorFor(event.robot);
+      ctx.fillStyle = op.color ?? colorFor(event.robot);
+      ctx.lineWidth = op.width ?? 1;
+      ctx.beginPath();
+      if (op.op === "line") {
+        ctx.moveTo(px(op.x1 ?? 0), py(op.y1 ?? 0));
+        ctx.lineTo(px(op.x2 ?? 0), py(op.y2 ?? 0));
+        ctx.stroke();
+      } else if (op.op === "rect") {
+        const x = px(op.x ?? 0); const y = py((op.y ?? 0) + (op.h ?? 0));
+        const w = (op.w ?? 0) * scale; const h = (op.h ?? 0) * scale;
+        if (op.fill) ctx.fillRect(x, y, w, h); else ctx.strokeRect(x, y, w, h);
+      } else if (op.op === "oval" || op.op === "arc") {
+        ctx.ellipse(px((op.x ?? 0) + (op.w ?? 0) / 2),
+          py((op.y ?? 0) + (op.h ?? 0) / 2),
+          Math.abs((op.w ?? 0) * scale) / 2,
+          Math.abs((op.h ?? 0) * scale) / 2, 0,
+          op.op === "arc" ? -(((op.start ?? 0) + (op.extent ?? 0)) * Math.PI) / 180 : 0,
+          op.op === "arc" ? -((op.start ?? 0) * Math.PI) / 180 : Math.PI * 2);
+        if (op.fill) ctx.fill(); else ctx.stroke();
+      } else if (op.op === "polygon" || op.op === "polyline") {
+        (op.points ?? []).forEach(([x, y], i) => {
+          if (i === 0) ctx.moveTo(px(x), py(y)); else ctx.lineTo(px(x), py(y));
+        });
+        if (op.op === "polygon") ctx.closePath();
+        if (op.fill) ctx.fill(); else ctx.stroke();
+      } else if (op.op === "text" && op.text) {
+        ctx.font = "12px system-ui, sans-serif";
+        ctx.textAlign = "left";
+        ctx.fillText(op.text, px(op.x ?? 0), py(op.y ?? 0));
+      }
+    }
+  }
+  ctx.lineWidth = 1;
+
   // Scan arcs: the area swept this turn, prevRadarHeading ->
   // radarHeading, out to scan range.
   for (const robot of frame.robots) {
@@ -116,7 +161,7 @@ function draw(
     while (sweep > 180) sweep -= 360;
     while (sweep < -180) sweep += 360;
     if (Math.abs(sweep) < 0.01) continue;
-    ctx.fillStyle = colorFor(robot.name) + "33";
+    ctx.fillStyle = (robot.colors?.scan ?? colorFor(robot.name)) + "33";
     ctx.beginPath();
     ctx.moveTo(px(robot.x), py(robot.y));
     ctx.arc(
@@ -131,15 +176,19 @@ function draw(
     ctx.fill();
   }
 
+  const bulletColor = (owner: string) =>
+    frame.robots.find((r) => r.name === owner)?.colors?.bullet
+    ?? colorFor(owner);
+
   // Bullet trails (prev -> current segment) and bullets.
   for (const bullet of frame.bullets) {
-    ctx.strokeStyle = colorFor(bullet.owner);
+    ctx.strokeStyle = bulletColor(bullet.owner);
     ctx.lineWidth = Math.max(1, bullet.power * scale);
     ctx.beginPath();
     ctx.moveTo(px(bullet.prevX ?? bullet.x), py(bullet.prevY ?? bullet.y));
     ctx.lineTo(px(bullet.x), py(bullet.y));
     ctx.stroke();
-    ctx.fillStyle = colorFor(bullet.owner);
+    ctx.fillStyle = bulletColor(bullet.owner);
     ctx.beginPath();
     ctx.arc(
       px(bullet.x),
@@ -173,15 +222,16 @@ function draw(
 
   const robotSize = (replay.config.robotSize || 36) * scale;
   for (const robot of frame.robots) {
-    const color = colorFor(robot.name);
+    const color = robot.colors?.body ?? colorFor(robot.name);
     const x = px(robot.x);
     const y = py(robot.y);
     ctx.save();
     ctx.globalAlpha = robot.alive ? 1 : 0.3;
     if (robot.alive) {
-      // Radar line.
+      // Radar sweep line.
       const radar = dir(robot.radarHeading);
-      ctx.strokeStyle = "rgba(255,255,255,0.35)";
+      ctx.strokeStyle = robot.colors?.radar ?? robot.colors?.scan
+        ?? "rgba(255,255,255,0.35)";
       ctx.beginPath();
       ctx.moveTo(x, y);
       ctx.lineTo(x + radar.dx * robotSize * 1.6, y + radar.dy * robotSize * 1.6);
@@ -199,7 +249,7 @@ function draw(
     if (robot.alive) {
       // Gun.
       const gun = dir(robot.gunHeading);
-      ctx.strokeStyle = "#fff";
+      ctx.strokeStyle = robot.colors?.gun ?? "#fff";
       ctx.lineWidth = 3 * scale;
       ctx.beginPath();
       ctx.moveTo(x, y);
@@ -560,6 +610,23 @@ export function BattleVisualizer({ replay }: { replay: BattleReplay }) {
               </div>
             ))}
           </div>
+        </div>
+      ) : null}
+      {current && (replay.events ?? []).some(
+        (e) => e.type !== "paint" && e.turn <= current.turn + 1) ? (
+        <div className="stack">
+          <h3>Robot console</h3>
+          <pre style={{ maxHeight: 240, overflow: "auto", whiteSpace: "pre-wrap" }}>
+            {(replay.events ?? [])
+              .filter((e) => e.type !== "paint" && e.turn <= current.turn + 1)
+              .map((e) => e.type === "console"
+                ? `[${e.robot}] ${e.text ?? ""}`
+                : e.type === "robot_error"
+                  ? `[${e.robot}] ERROR ${e.error ?? ""}\n${e.stackTrace ?? ""}`
+                  : `[${e.robot}] ${Object.entries(e.properties ?? {})
+                      .map(([k, v]) => `${k}=${v}`).join(" ")}`)
+              .join("\n")}
+          </pre>
         </div>
       ) : null}
     </div>

@@ -540,6 +540,32 @@ export type ReplayRobot = {
   energy: number;
   gunHeat: number;
   score: number;
+  colors?: Partial<Record<"body" | "gun" | "radar" | "bullet" | "scan", string>>;
+};
+
+export type PaintOp = {
+  op: "line" | "rect" | "oval" | "arc" | "polygon" | "polyline" | "text";
+  x?: number; y?: number; w?: number; h?: number;
+  x1?: number; y1?: number; x2?: number; y2?: number;
+  points?: [number, number][];
+  text?: string;
+  color?: string;
+  width?: number;
+  fill?: boolean;
+  start?: number;
+  extent?: number;
+};
+
+export type ReplayCaptureEvent = {
+  type: "console" | "paint" | "robot_error" | "debug_properties";
+  round: number;
+  turn: number;
+  robot: string;
+  text?: string;
+  error?: string;
+  stackTrace?: string;
+  ops?: PaintOp[];
+  properties?: Record<string, string>;
 };
 
 export type ReplayBullet = {
@@ -606,6 +632,8 @@ export type BattleReplay = {
   stride: number;
   frames: ReplayFrame[];
   timelineEvents?: ReplayTimelineEvent[];
+  schemaVersion?: number;
+  events?: ReplayCaptureEvent[];
 };
 
 export function getBattleResult(
