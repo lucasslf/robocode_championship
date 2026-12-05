@@ -31,9 +31,20 @@ public class GraphicsProbeRobot extends AdvancedRobot {
             g.dispose();
             paintedOk = true;
         }
+        setBodyColor(Color.BLUE);
+        setGunColor(Color.GREEN);
+        out.println("probe-console-line");
+        setDebugProperty("probe-key", "probe-value");
         while (true) {
             execute();
         }
+    }
+
+    @Override
+    public void onPaint(Graphics2D g) {
+        g.setColor(Color.MAGENTA);
+        g.drawLine(0, 0, 100, 100);
+        g.drawString("paint-text", 10, 10);
     }
 
     /** True if getGraphics() returned a non-null Graphics2D. */

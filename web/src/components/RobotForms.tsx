@@ -91,6 +91,11 @@ export function NewRobotForm({ initialError }: { initialError?: string }) {
           />
           Yes — AI-built
         </label>
+        <p className="alert">
+          This choice is permanent for you: it decides whether the robot
+          competes on the human or the AI ladder (every robot also
+          enters mega), and only an admin can correct it later.
+        </p>
       </fieldset>
       <div className="checkbox-row">
         <label className="checkbox">
@@ -120,6 +125,11 @@ export function NewRobotForm({ initialError }: { initialError?: string }) {
           text="Other players can snapshot this robot into private ladders."
         />
       </div>
+      <p className="muted">
+        After upload, a ladder robot starts in the access division with
+        a provisional ranking; battles are scheduled automatically and
+        its division, rank and battle progress show on its page.
+      </p>
       <SubmitButton pendingLabel="Creating robot…">Create robot</SubmitButton>
     </form>
   );
@@ -141,6 +151,12 @@ export function VersionForm({ robotId }: { robotId: string }) {
       }}
     >
       <FormError error={state.error} focus={(state.attempt ?? 0) > 0} />
+      <p className="alert">
+        Warning: activating a new version vacates any main-division
+        spot and resets the robot to the access division with a
+        fresh record. Upload without activating to keep the current
+        version competing.
+      </p>
       <JarField fileName={state.fileName} />
       <label className="checkbox">
         <input
@@ -158,11 +174,13 @@ export function VersionForm({ robotId }: { robotId: string }) {
 }
 
 export function SettingsForm({
+  aiBuilt,
   robotId,
   name,
   ladderParticipation,
   privateLadderAllowed,
 }: {
+  aiBuilt: boolean;
   robotId: string;
   name: string;
   ladderParticipation: boolean;
@@ -201,6 +219,12 @@ export function SettingsForm({
         />
         Participate in the public ladder system
       </label>
+      <p className="muted">
+        Turning this off removes the robot from the public
+        ladders; turning it back on starts again from the access
+        division. The AI-built declaration ({aiBuilt ? "AI-built" : "human-built"})
+        cannot be changed here — only an admin can correct it.
+      </p>
       <label className="checkbox">
         <input
           defaultChecked={state.privateLadderAllowed ?? privateLadderAllowed}

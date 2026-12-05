@@ -186,8 +186,19 @@ class TestBattleTopicRouting:
 
 
 class _Msg:
-    def __init__(self, value):
+    def __init__(self, value, headers=None):
         self.value = value
+        self.headers = headers or []
+
+
+def _signed_msg(payload, key_id):
+    # Issue #83: the live listener verifies HMAC headers over the
+    # raw payload bytes before trusting it, so supervision tests
+    # feed it signed byte messages like real producers emit.
+    from championship_service.infra.event_signing import sign_headers
+    from championship_service.utils.serializer import dumps
+    raw = dumps(payload).encode('utf-8')
+    return _Msg(raw, sign_headers(raw, key_id=key_id))
 
 
 class TestSupervision:
@@ -225,7 +236,9 @@ class TestSupervision:
                 raise RuntimeError('poison')
 
         listener = self._supervised_listener(
-            [_Msg(good), _Msg(good)], recorder=recorder)
+            [_signed_msg(good, 'battle-service'),
+             _signed_msg(good, 'battle-service')],
+            recorder=recorder)
         listener.run()
 
         health = listener.health_snapshot()
@@ -254,7 +267,8 @@ class TestSupervision:
         app.app_context.return_value.__exit__ = MagicMock(return_value=False)
         listener = ChampionshipKafkaListener(
             FlakyConsumer(), MagicMock(), app,
-            consumer_factory=lambda: [_Msg(good)],
+            consumer_factory=lambda: [
+                _signed_msg(good, 'championship-service')],
             sleep_fn=sleeps.append)
         # Second iteration uses the factory consumer; stop after it
         # exhausts by clearing the factory via recorder side effect.

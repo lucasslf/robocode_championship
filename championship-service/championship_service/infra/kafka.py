@@ -1,20 +1,33 @@
 import logging
+import os
 from uuid import uuid4
 
 from kafka import KafkaProducer, KafkaConsumer, TopicPartition
 from lazy_object_proxy.simple import Proxy
 
 
+from championship_service.infra.event_signing import verify_event, sign_headers
 from championship_service.utils.serializer import dumps, loads
 
 
 logger = logging.getLogger(__name__)
 
+# Pre-signing Championship* lifecycle events already in the topic
+# are still accepted by the replay path only (never the live
+# listener), so existing private ladders keep working after this
+# deploy. Battle* events are never accepted unsigned. Set
+# EVENT_SIGNING_LEGACY_REPLAY=false once pre-signing ladders are
+# gone to close even that.
+_LEGACY_REPLAY_EVENTS = {
+    'ChampionshipCreated', 'ChampionshipStarted',
+    'ChampionshipFinished', 'ChampionshipDeleted',
+    'ChampionshipValidated', 'ChampionshipInvalidated',
+}
+
 
 class ChampionshipKafkaProducer(KafkaProducer):
     def __init__(self):
         super().__init__(
-            value_serializer=lambda m: dumps(m).encode('utf-8'),
             bootstrap_servers='robot-championship-kafka:9092'
         )
 
@@ -28,13 +41,16 @@ class ChampionshipKafkaProducer(KafkaProducer):
         topic = ('robot-championship.battles'
                  if getattr(value, 'event', None) == 'BattleCreated'
                  else 'robot-championship.championships')
-        return super().send(topic, value)
+        # Sign the exact payload bytes (issue #83); consumers
+        # verify the headers before acting on the event.
+        payload = dumps(value).encode('utf-8')
+        return super().send(topic, value=payload,
+                            headers=sign_headers(payload))
 
 
 class ChampionshipKafkaConsumer(KafkaConsumer):
     def __init__(self):
         super().__init__(
-            value_deserializer=lambda m: loads(m.decode('utf-8')),
             bootstrap_servers='robot-championship-kafka:9092',
             auto_offset_reset='earliest',
             group_id=str(uuid4()),
@@ -51,10 +67,31 @@ class ChampionshipKafkaConsumer(KafkaConsumer):
             msg_pack = self.poll(timeout_ms=0.05)
             for tp, messages in msg_pack.items():
                 for message in messages:
-                    events.append(message.value)
+                    event = _verified_replay_event(message)
+                    if event is not None:
+                        events.append(event)
         return events
-        
-        
+
+
+def _verified_replay_event(message):
+    try:
+        event = loads(message.value.decode('utf-8'))
+    except Exception:
+        logger.warning('REJECTED replay event: undecodable payload')
+        return None
+    if verify_event(event.get('event'), message.value,
+                    message.headers):
+        return event
+    if (event.get('event') in _LEGACY_REPLAY_EVENTS
+            and os.environ.get(
+                'EVENT_SIGNING_LEGACY_REPLAY', 'true') != 'false'):
+        logger.warning(
+            'Accepting unsigned legacy %s in replay only',
+            event.get('event'))
+        return event
+    return None
+
+
 championship_message_sender = Proxy(ChampionshipKafkaProducer)
 
 
@@ -69,7 +106,6 @@ active_listener = None
 def _make_championship_consumer():
     return KafkaConsumer(
         'robot-championship.championships',
-        value_deserializer=lambda m: loads(m.decode('utf-8')),
         bootstrap_servers='robot-championship-kafka:9092',
         group_id='championship-service'
     )

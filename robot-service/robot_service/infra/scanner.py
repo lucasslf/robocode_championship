@@ -24,8 +24,10 @@ matters for what comes next):
   that only sees literal references, like everything else here.
 - Logic-level cheating that stays inside the public Robocode API is
   out of scope.
-Runtime sandboxing is a separate, later slice before the public ladder;
-do not let this check's existence delay it.
+The runtime backstop is the engine's allowlist classloader
+(AllowlistClassLoader, issue #86): classes this scan never named
+still cannot load in a battle. Neither layer makes Phase 1
+strictly anti-cheating; that needs Phase 2 out-of-process robots.
 """
 
 import io
@@ -346,14 +348,23 @@ class RejectedJarError(ValueError):
 class _ClassInfo:
     """What one .class file references, from its constant pool."""
 
-    __slots__ = ('name', 'super_name', 'classes', 'members', 'native_methods')
+    __slots__ = ('name', 'super_name', 'classes', 'members',
+                 'native_methods', 'major', 'minor', 'access_flags',
+                 'methods')
 
-    def __init__(self, name, super_name, classes, members, native_methods):
+    def __init__(self, name, super_name, classes, members,
+                 native_methods, major=0, minor=0, access_flags=0,
+                 methods=()):
         self.name = name
         self.super_name = super_name
         self.classes = classes
         self.members = members
         self.native_methods = native_methods
+        self.major = major
+        self.minor = minor
+        self.access_flags = access_flags
+        # (access_flags, name, descriptor) per declared method.
+        self.methods = methods
 
 
 def _skip_members(data, pos):
@@ -418,7 +429,7 @@ def _parse_class_unsafe(data):
     if len(data) < 10 or data[:4] != b'\xca\xfe\xba\xbe':
         raise ValueError('invalid class file (bad magic)')
     pos = 4
-    _minor, _major, cp_count = struct.unpack_from('>HHH', data, pos)
+    minor, major, cp_count = struct.unpack_from('>HHH', data, pos)
     pos += 6
 
     utf8 = {}
@@ -475,7 +486,7 @@ def _parse_class_unsafe(data):
         name_index = classes.get(index)
         return utf8.get(name_index, '') if name_index else ''
 
-    _access, this_class, super_class = struct.unpack_from('>HHH', data, pos)
+    access_flags, this_class, super_class = struct.unpack_from('>HHH', data, pos)
     pos += 6
     class_name = _class_name(this_class)
     super_name = _class_name(super_class) if super_class else None
@@ -488,10 +499,12 @@ def _parse_class_unsafe(data):
     (method_count,) = struct.unpack_from('>H', data, pos)
     pos += 2
     native_methods = []
+    methods = []
     for _ in range(method_count):
         (m_access, m_name_index, m_desc_index) = struct.unpack_from('>HHH', data, pos)
         pos += 6
         declared_descriptors.append(m_desc_index)
+        methods.append((m_access, _utf(m_name_index), _utf(m_desc_index)))
         if m_access & _NATIVE_FLAG:
             native_methods.append(_utf(m_name_index) + _utf(m_desc_index))
         (attr_count,) = struct.unpack_from('>H', data, pos)
@@ -525,7 +538,9 @@ def _parse_class_unsafe(data):
                 _utf(nt[1]),
             ))
 
-    return _ClassInfo(class_name, super_name, referenced_classes, members, native_methods)
+    return _ClassInfo(class_name, super_name, referenced_classes,
+                      members, native_methods, major, minor,
+                      access_flags, methods)
 
 
 class _OverBudget(Exception):
@@ -732,7 +747,8 @@ def _manifest_has_class_path(data):
     return False
 
 
-def _find_robot_properties(zf, infos_by_name=None, budget=None):
+def _find_robot_properties(zf, infos_by_name=None, budget=None,
+                           contents=None):
     """(name, props, bytes_read) of the one .properties declaring
     robot.classname, else (None, count, bytes_read).
 
@@ -750,7 +766,9 @@ def _find_robot_properties(zf, infos_by_name=None, budget=None):
     for name in zf.namelist():
         if not name.endswith('.properties'):
             continue
-        if infos_by_name is not None:
+        if contents is not None:
+            data = contents[name]
+        elif infos_by_name is not None:
             data, used = _read_entry_capped(
                 zf, infos_by_name[name], budget - used_total)
             used_total += used
@@ -768,11 +786,28 @@ def _find_robot_properties(zf, infos_by_name=None, budget=None):
     return found[0][0], found[0][1], used_total
 
 
+MAX_FINDINGS = 50
+# The engine runs Java 21; a newer (or preview) class file passes
+# upload only to fail at battle time.
+MAX_CLASS_MAJOR = 65
+_NATIVE_EXTENSIONS = ('.so', '.dll', '.dylib', '.jnilib')
+
+
 def scan_jar_bytes(data, legacy_import=False):
     """Scan jar bytes; return a list of rejection reasons (empty = pass).
 
-    Never executes jar code. Only reads the bytes given.
+    Never executes jar code. Only reads the bytes given. Findings
+    are capped: entry names flow into logs and error responses, and
+    a 5000-class jar must not produce an unbounded list.
     """
+    findings = _scan_jar_bytes(data, legacy_import=legacy_import)
+    if len(findings) > MAX_FINDINGS:
+        findings = findings[:MAX_FINDINGS] + [
+            f'... and {len(findings) - MAX_FINDINGS} more findings']
+    return findings
+
+
+def _scan_jar_bytes(data, legacy_import=False):
     if len(data) > MAX_JAR_BYTES:
         return [f'jar size {len(data)} exceeds the {MAX_JAR_BYTES} byte limit']
     try:
@@ -790,9 +825,14 @@ def scan_jar_bytes(data, legacy_import=False):
             return [f'jar has {len(infos)} entries, over the {max_entries} limit']
 
         names = [info.filename for info in infos]
-        if len(set(names)) != len(names):
-            dupes = sorted({name for name in names if names.count(name) > 1})
-            return [f'duplicate entries: {", ".join(dupes)}']
+        seen_names = set()
+        dupes = set()
+        for name in names:
+            if name in seen_names:
+                dupes.add(name)
+            seen_names.add(name)
+        if dupes:
+            return [f'duplicate entries: {", ".join(sorted(dupes))}']
 
         findings = []
         for name in names:
@@ -800,6 +840,13 @@ def scan_jar_bytes(data, legacy_import=False):
                 findings.append(f"entry {name!r} is an absolute or parent path")
             if name.lower().endswith('.jar'):
                 findings.append(f'nested jar entry {name!r}')
+            if name.startswith('META-INF/services/') \
+                    and not name.endswith('/'):
+                # JDK SPI: trusted code (ServiceLoader, charset /
+                # image providers) instantiates providers by name.
+                findings.append(f'SPI service entry {name!r}')
+            if name.lower().endswith(_NATIVE_EXTENSIONS):
+                findings.append(f'native library entry {name!r}')
             if name.startswith((
                 'java/', 'javax/', 'jdk/', 'sun/', 'com/sun/',
                 'robocode/', 'lucasslf/battle_engine/',
@@ -817,7 +864,24 @@ def scan_jar_bytes(data, legacy_import=False):
             ]
 
         budget = MAX_TOTAL_UNCOMPRESSED_BYTES
-        infos_by_name = {info.filename: info for info in infos}
+        # Stream-verify EVERY entry against the uncompressed
+        # budget, not just classes/properties/manifest: the
+        # central-directory file_size header can lie, and a data
+        # entry that inflates huge is a runtime zip bomb when the
+        # robot reads it as a resource. Contents are kept (the
+        # budget bounds them at 10 MiB) and reused below.
+        contents = {}
+        for info in infos:
+            if info.filename.endswith('/'):
+                continue
+            try:
+                entry_data, used = _read_entry_capped(
+                    zf, info, budget)
+            except _OverBudget:
+                return ['total uncompressed size exceeds the '
+                        f'{MAX_TOTAL_UNCOMPRESSED_BYTES} byte limit']
+            budget -= used
+            contents[info.filename] = entry_data
 
         # Manifest Class-Path would make URLClassLoader load
         # unscanned code (https: URLs, other jars on disk). The
@@ -825,14 +889,7 @@ def scan_jar_bytes(data, legacy_import=False):
         for name in names:
             if name.lower() != 'meta-inf/manifest.mf':
                 continue
-            try:
-                manifest_data, used = _read_entry_capped(
-                    zf, infos_by_name[name], budget)
-            except _OverBudget:
-                return ['total uncompressed size exceeds the '
-                        f'{MAX_TOTAL_UNCOMPRESSED_BYTES} byte limit']
-            budget -= used
-            if _manifest_has_class_path(manifest_data):
+            if _manifest_has_class_path(contents[name]):
                 findings.append(
                     f'manifest {name} declares Class-Path, which '
                     'would load unscanned code')
@@ -840,14 +897,10 @@ def scan_jar_bytes(data, legacy_import=False):
             return findings
 
         try:
-            _, props, used = _find_robot_properties(
-                zf, infos_by_name, budget)
-        except _OverBudget:
-            return ['total uncompressed size exceeds the '
-                    f'{MAX_TOTAL_UNCOMPRESSED_BYTES} byte limit']
+            _, props, _used = _find_robot_properties(
+                zf, contents=contents)
         except ValueError as err:
             return [str(err)]
-        budget -= used
         if props is None or isinstance(props, int):
             return [
                 'jar must contain exactly one .properties file with '
@@ -873,15 +926,7 @@ def scan_jar_bytes(data, legacy_import=False):
         parsed = {}
         for entry in sorted(class_names):
             try:
-                entry_data, used = _read_entry_capped(
-                    zf, infos_by_name[entry], budget
-                )
-            except _OverBudget:
-                return ['total uncompressed size exceeds the '
-                        f'{MAX_TOTAL_UNCOMPRESSED_BYTES} byte limit']
-            budget -= used
-            try:
-                parsed[entry] = _parse_class(entry_data)
+                parsed[entry] = _parse_class(contents[entry])
             except ValueError as err:
                 findings.append(f'invalid class file {entry}: {err}')
         if findings:
@@ -893,6 +938,29 @@ def scan_jar_bytes(data, legacy_import=False):
                 findings.append(
                     f'class file {entry} declares class {info.name}'
                 )
+            if info.major > MAX_CLASS_MAJOR or info.minor == 0xFFFF:
+                findings.append(
+                    f'class file {entry} has class-file version '
+                    f'{info.major}.{info.minor}, over the Java 21 '
+                    f'({MAX_CLASS_MAJOR}) limit or a preview class')
+        if findings:
+            return findings
+
+        # The engine instantiates the robot reflectively with no
+        # setAccessible: it must be a public, concrete class with
+        # a public no-arg constructor, or it passes upload and
+        # fails at battle time.
+        robot_info = parsed[robot_path]
+        if robot_info.access_flags & 0x0400:  # ACC_ABSTRACT
+            findings.append(f'robot class {classname} is abstract')
+        if not robot_info.access_flags & 0x0001:  # ACC_PUBLIC
+            findings.append(f'robot class {classname} is not public')
+        if not any(name == '<init>' and descriptor == '()V'
+                   and access & 0x0001
+                   for access, name, descriptor in robot_info.methods):
+            findings.append(
+                f'robot class {classname} has no public '
+                'no-arg constructor')
         if findings:
             return findings
 
