@@ -53,8 +53,16 @@ SHA being deployed):
    answering inside the compose network; battle API accepting
    HTTP; MySQL ping; Kafka listing the battles topic; Mongo
    ping; battle-runner logs showing `SANDBOX ISOLATION: uid=10001-10064 ... required-controls=ok`
-   and the sandbox firewall `OUTPUT DROP installed`. The
-   workflow then also checks the public HTTPS root.
+   and the sandbox firewall `OUTPUT DROP installed`, plus a
+   live `iptables -C OUTPUT -m owner --uid-owner 10001-10064
+   -j DROP` check inside the runner (the log tail is wide —
+   20000 lines — so a no-change redeploy cannot scroll the
+   startup lines out and false-fail into rollback). The
+   workflow then also checks the public HTTPS root. After a
+   successful deploy, per-SHA images older than the current
+   and previous SHA are pruned (previous stays for rollback
+   without a rebuild), so merge bursts cannot fill the disk
+   with stale images.
 5. **Automatic rollback**: any failure after checkout rolls back
    to the previous SHA and the workflow run fails. If the failed
    deploy ran a DB migration (either alembic revision differs
@@ -74,9 +82,12 @@ SHA being deployed):
    (`gunzip -c mysql.sql.gz | docker compose ... exec -T database sh -c 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD" "$MYSQL_DATABASE"'`
    after dropping existing tables; copy `championship.db` over
    the `championship-data` volume file and delete any
-   `-wal`/`-shm` sidecars; `mongorestore --archive --gzip --drop`
-   into `battle-service-mongo` after dropping the `battle-service`
-   database; untar `robot-files.tar.gz` / `recordings.tar.gz`
+   `-wal`/`-shm` sidecars; drop every Mongo collection
+   **except** `battle_recordings` (it is not in the archive —
+   dropping the whole database would destroy the Mongo
+   fallback recordings), then `mongorestore --archive --gzip
+   --drop` into `battle-service-mongo`; untar
+   `robot-files.tar.gz` / `recordings.tar.gz`
    into their volumes), then `git checkout -f <last-good-sha>`
    and compose up as above.
 

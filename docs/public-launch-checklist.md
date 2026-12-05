@@ -1,6 +1,8 @@
 # Public-launch checklist
 
-Status: prep document, 2026-12-05. The system is live but unlisted
+Status: prep document, 2026-12-05 (truth-up same day against
+`master` acb4951: quarantine pruning, custom seccomp,
+hostile-bot CI, and backup keep-count below). The system is live but unlisted
 (friends/family, invite-only). This is the gate list for announcing
 it publicly and accepting untrusted submissions. It records current
 state as of `master` on that date; re-verify each item at launch,
@@ -173,11 +175,12 @@ limit beyond the recording endpoint's concurrency cap.
 - [ ] **Gap:** no per-user battle budget counting all sources
   (public + private + agent-requested) at enqueue time, as
   `docs/battle-runner-service.md` and `docs/agentic-cli.md`
-  require before agent access opens. Public-ladder compute is
-  bounded by the scheduler caps and private ladders by the
-  500-battle cap, but one account can still multiply cost
-  across ladders/robots. Check the agentic API/CLI work
-  (PR #170 at time of writing) before building a second system.
+  require before agent access opens. Agent-requested battles
+  have a per-account daily battle/round budget (PR #170);
+  public-ladder compute is bounded by the scheduler caps and
+  private ladders by the 500-battle cap, but no single meter
+  counts all sources, so one account can still multiply cost
+  across ladders/robots/agent battles.
 - [ ] Cost model on record: runner CPU per 35-round main battle,
   recording size (~42 MB per 35-round recording before gzip),
   storage growth at expected ladder size, and the host size
@@ -204,8 +207,6 @@ pool, firewall `OUTPUT DROP` required, prlimit, tmpfs caps,
 fail-closed `BATTLE_SANDBOX_ISOLATION=required`), recordings to
 object storage with quarantine for rejected recordings. The
 upload scanner and allowlist classloader are layer one.
-README's security section predates this and should be refreshed
-at launch.
 
 The hard gate in `docs/battle-runner-service.md` still stands:
 while engine and robots share a JVM (Phase 1), results are
@@ -224,16 +225,17 @@ trusted side, each robot its own process).
   (`docs/aws-auto-deploy.md`); confirm on the live host at
   launch, not just in CI.
 - [ ] Close or explicitly accept the documented residuals:
-  broad container seccomp profile instead of a custom allowlist
-  (PR #167 at time of writing), no hidepid (process metadata
-  visible to sandbox), netns `auto` with the UID firewall as
-  the network control, opponent-class visibility inside the
-  shared sandbox JVM (code-theft exposure), quarantine storage
-  not retention-pruned (section 6), Mongo without auth on its
-  isolated network (`docs/security-hardening.md`).
-- [ ] Hostile-bot regression coverage in CI (malicious-robot
-  smoke / sandbox escape probes) so a future change cannot
-  silently reopen a hole; see issue #159.
+  no hidepid (process metadata visible to sandbox), netns
+  `auto` with the UID firewall as the network control,
+  opponent-class visibility inside the shared sandbox JVM
+  (code-theft exposure), Mongo without auth on its isolated
+  network (`docs/security-hardening.md`). (Custom seccomp
+  allowlist profile is in place and deploy health asserts
+  `seccomp=custom-profile`; quarantine storage is
+  retention-pruned, section 6.)
+- [x] Hostile-bot regression coverage in CI (malicious-robot
+  smoke / sandbox escape probes, issue #159, PR #188) so a
+  future change cannot silently reopen a hole.
 - [ ] Scanner posture confirmed: public uploads strict,
   data-file waiver admin-legacy only (section 1), stored-jar
   backfill clean.
@@ -248,8 +250,11 @@ Current state: recordings are pruned hourly — older than
 `RECORDING_RETENTION_KEEP_DAYS` (30) or beyond the newest
 `RECORDING_RETENTION_MAX_RECORDINGS` (500); results/standings
 are never pruned. Quarantined (validator-rejected) recordings
-are explicitly *not* pruned. Pre-deploy database dumps are
-kept 14 days on the host (optional S3 copy). Robot/user
+are pruned past 90 days / 100 recordings (#162). Pre-deploy
+backups are pruned to the newest 3 on the host
+(`DEPLOY_BACKUP_KEEP`, optional best-effort S3 bundle copy) —
+there is no scheduled backup, so backup freshness depends on
+deploy frequency. Robot/user
 deletion is soft: history and standings stay, listings hide
 the robot, deactivated accounts keep their row. Container logs
 rotate at 10 MB × 3.
@@ -259,9 +264,9 @@ rotate at 10 MB × 3.
   robot jars/versions, account data, logs, backups. The web UI
   already tells viewers replays are pruned; make the numbers
   match production settings.
-- [ ] Quarantine bound: cap or age out quarantined recordings
-  once anti-cheat review has had its window, or accept
-  unbounded growth bounded only by battle budgets.
+- [x] Quarantine bound: quarantined recordings age out past
+  90 days / 100 recordings (#162); confirm those numbers give
+  anti-cheat review its window.
 - [ ] Account/robot deletion requests: define what a user can
   delete themselves (soft delete today), what an admin does on
   request, and whether hard deletion/anonymization is offered
@@ -269,8 +274,18 @@ rotate at 10 MB × 3.
   records that reference the robot.
 - [ ] Object-storage lifecycle vs app prune: recordings in S3
   are pruned by the app policy; decide whether bucket lifecycle
-  rules are a backstop, and confirm backup retention (14-day
-  pre-deploy dumps) matches the published policy.
+  rules are a backstop, and confirm backup retention (newest
+  3 pre-deploy backups) matches the published policy.
+- [ ] **Gate:** backup RPO/off-host copy. Backups are
+  pre-deploy only and host-local unless
+  `DEPLOY_BACKUP_S3_BUCKET` is set (best-effort copy, S3
+  bundles have no lifecycle expiry). Decide the acceptable
+  data-loss window, verify the S3 copy actually lands, and
+  add a scheduled backup if deploys can gap for weeks.
+- [ ] **Gate:** production monitoring/alerting beyond deploy
+  health: scheduler stall (standings stop updating), disk
+  fill, container restart loops, and deploy failure must
+  reach the owner without someone loading the site.
 - [ ] Growth check: MySQL (accounts/robots), SQLite read model
   (results), Kafka topics, and jar volume at public scale;
   name the first thing that fills and its alarm.
