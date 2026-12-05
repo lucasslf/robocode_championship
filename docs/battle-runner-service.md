@@ -306,8 +306,8 @@ enforced at enqueue time, not in the runner.
      into the runtime image); missing jar falls back to in-process
      with a loud log (dev/tests only). Still missing from the
      design: separate runner service/queue, network namespace,
-     distinct UID/seccomp, jar hash verification, recording to
-     object storage, forfeit semantics (timeout/crash currently
+     distinct UID/seccomp, recording to object storage, forfeit
+     semantics (timeout/crash currently
      just fails the battle, no BattleFinished).
 2. Recording validator in supervisor; score recomputed from events.
    - Slice 2 (done 2026-12-04, in battle-service):
@@ -333,6 +333,19 @@ enforced at enqueue time, not in the runner.
      (hard gate above). Invalid recordings are not yet
      quarantined (temp dir deleted as before); that comes with
      object-storage recordings.
+   - Slice 3 (done 2026-12-04): jar hash verification.
+     robot-service records each version's SHA-256 at upload
+     (`robot_version.jar_sha256`, exposed in API + RobotCreated;
+     pre-existing versions backfilled from the stored jar on
+     startup). championship-service carries both hashes on
+     BattleCreated (public-ladder entries sync them; private
+     entries snapshot them). battle-service verifies the jar
+     bytes against the recorded hash before execution (sandbox
+     and in-process fallback alike); mismatch or malformed hash
+     fails the battle loudly with no BattleFinished. A missing
+     hash (legacy event/robot whose jar could not be re-hashed)
+     warns and proceeds for now. Jars are still fetched by URL,
+     not yet by content hash from object storage.
 3. Signing: platform signs requests, supervisor signs results
    (keys in SSM/KMS; sandbox never sees them).
 4. Re-run audit job: sample + suspicious results.

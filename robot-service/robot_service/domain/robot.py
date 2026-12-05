@@ -73,6 +73,10 @@ class RobotVersion(db.Model):
     version_label = db.Column(db.VARCHAR(64), nullable=True)
     classname = db.Column(db.VARCHAR(255), nullable=True)
     file_name = db.Column(db.VARCHAR(128), nullable=False)
+    # SHA-256 of the stored jar, recorded at upload (battle-runner
+    # slice 3). Nullable: versions uploaded before this column
+    # existed are backfilled from the stored jar on startup.
+    jar_sha256 = db.Column(db.VARCHAR(64), nullable=True)
     # Exactly one active version per robot (enforced in the service).
     is_active = db.Column(db.Boolean, nullable=False, default=False)
     created_at = db.Column(db.DateTime, nullable=False, default=_utcnow)
@@ -86,6 +90,7 @@ class RobotVersion(db.Model):
             'version_label': self.version_label,
             'classname': self.classname,
             'file_name': self.file_name,
+            'jar_sha256': self.jar_sha256,
             'url': robot_file_url(self.file_name),
             'is_active': bool(self.is_active),
             'created_at': self.created_at.isoformat() if self.created_at else None,

@@ -7,12 +7,20 @@ public class Robot {
     private UUID id;
     private String name;
     private String url;
+    // Slice 3: SHA-256 recorded by robot-service at upload; null
+    // for legacy robots/events without a recorded hash.
+    private String jarSha256;
 
 
     public Robot(UUID id, String name, String url) {
+        this(id, name, url, null);
+    }
+
+    public Robot(UUID id, String name, String url, String jarSha256) {
         this.id = id;
         this.name = name;
         this.url = url;
+        this.jarSha256 = jarSha256;
     }
 
     public UUID getId() {
@@ -25,6 +33,10 @@ public class Robot {
 
     public String getUrl() {
         return url;
+    }
+
+    public String getJarSha256() {
+        return jarSha256;
     }
 
     public String getFileName(){

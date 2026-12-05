@@ -30,10 +30,14 @@ with app.app_context():
     from robot_service.infra.db import db
     from robot_service.infra.migrations import ensure_robot_columns
     from robot_service.service.auth import seed_admin_from_env
+    from robot_service.service.robot import backfill_missing_jar_hashes
     for attempt in range(30):
         try:
             db.create_all()
             ensure_robot_columns(db.engine)
+            # Slice 3: re-hash pre-existing jars so every version
+            # carries a recorded SHA-256 for battle verification.
+            backfill_missing_jar_hashes()
             seed_admin_from_env()
             break
         except Exception:

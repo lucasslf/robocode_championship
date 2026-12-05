@@ -46,7 +46,9 @@ public class KafkaConsumer {
                     (String) map.get("robot_1_name"),
                     (String) map.get("robot_2_name"),
                     map.get("rounds") instanceof Number
-                            ? ((Number) map.get("rounds")).intValue() : null
+                            ? ((Number) map.get("rounds")).intValue() : null,
+                    (String) map.get("robot_1_jar_sha256"),
+                    (String) map.get("robot_2_jar_sha256")
             );
             battleService.handle(battleCreatedEvent);
         }
@@ -62,7 +64,8 @@ public class KafkaConsumer {
                     UUID.fromString(map.get("id")),
                     UUID.fromString(map.get("robot_id")),
                     map.get("robot_name"),
-                    map.get("robot_url")
+                    map.get("robot_url"),
+                    map.get("jar_sha256")
             );
             robotService.handle(robotCreatedEvent);
         }

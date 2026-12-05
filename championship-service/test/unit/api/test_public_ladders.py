@@ -58,6 +58,7 @@ def _robot(name, ai=False, participation=True, version_id=None):
         'active_version_id': version_id,
         'active_version': {
             'id': version_id, 'version_label': '1.0',
+            'jar_sha256': hashlib.sha256(name.encode()).hexdigest(),
             'url': f'http://robot-service:8080/_uploads/robots/{name}.jar',
             'is_active': True,
         },
@@ -173,6 +174,13 @@ class TestScheduler:
         assert contexts == [('human', 'mega'), ('mega',), ('mega',)]
         assert all(b['rounds'] == 10 for b in summary['battles'])
         assert all(e.rounds == 10 for e in producer.events)
+        # Slice 3: recorded jar hashes travel with BattleCreated.
+        hashes = {hashlib.sha256(r['name'].encode()).hexdigest()
+                  for r in robots}
+        for e in producer.events:
+            assert e.robot_1_jar_sha256 in hashes
+            assert e.robot_2_jar_sha256 in hashes
+            assert e.robot_1_jar_sha256 != e.robot_2_jar_sha256
         # Nothing left to schedule at target 1 (pending counts).
         again = public_ladders.schedule_battles(
             producer, config=config, sync=False)
