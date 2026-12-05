@@ -23,17 +23,23 @@ SHA being deployed):
 
 1. Records the previous SHA.
 2. **Pre-deploy backup of all state** into
-   `/opt/robocode/backups/predeploy-<utc>-<prev-sha>-<pid>/`,
-   pruned after 14 days: `mysql.sql.gz` (single-transaction
+   `/opt/robocode/backups/predeploy-<utc>-<prev-sha>-<pid>/`.
+   Old backups are pruned before each new one so at most
+   `DEPLOY_BACKUP_KEEP` (default 3) exist on disk — a merge
+   burst must not stack snapshots until the disk fills: `mysql.sql.gz` (single-transaction
    `mysqldump` from inside the database container),
    `championship.db` (SQLite online-backup API against the
    `championship-data` volume, integrity-checked),
-   `mongo.archive.gz` (`mongodump --db battle-service --archive
-   --gzip`), `robot-files.tar.gz` (uploaded jars volume),
+   `mongo.archive.gz` (`mongodump --db battle-service
+   --excludeCollection=battle_recordings --archive --gzip`;
+   recordings live in S3 and that collection dwarfs the rest,
+   and rollback drops every Mongo collection except it), `robot-files.tar.gz` (uploaded jars volume),
    `recordings.tar.gz` (recordings volume), and `manifest.txt`
    (previous/target SHA, both alembic revisions, sha256 of every
    file). Any backup failure aborts the deploy before anything
-   changes. Set `DEPLOY_BACKUP_S3_BUCKET=<bucket>` in the host
+   changes, after a best-effort `compose up` so a previously
+   stopped stack is restarted; a failed rollback likewise
+   attempts `compose up` rather than leaving containers stopped. Set `DEPLOY_BACKUP_S3_BUCKET=<bucket>` in the host
    `.env` (the existing backups bucket) to also copy a bundle
    tarball to `s3://<bucket>/predeploy/`; that copy is best-effort
    and the host directory is authoritative. Not backed up: Kafka
