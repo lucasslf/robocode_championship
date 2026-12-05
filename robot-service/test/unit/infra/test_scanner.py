@@ -423,6 +423,9 @@ class TestDeniedClasses:
         'java/util/Timer', 'java/util/TimerTask',
         'java/lang/Process', 'java/lang/ProcessHandle',
         'java/lang/ProcessHandle$Info',
+        # common-pool / AWT dispatch thread escapes (#148)
+        'java/util/stream/StreamSupport',
+        'java/awt/EventQueue',
         # concurrent work-starters
         'java/util/concurrent/Executor',
         'java/util/concurrent/ExecutorService',
@@ -550,6 +553,108 @@ class TestDeniedMembers:
         findings = _scan_refs(members=[(owner, member, '()V')])
         assert any(f'references {owner}.{member}' in f
                    for f in findings), findings
+
+    @pytest.mark.parametrize('member,descriptor', [
+        # StreamSupport factories: parallel flag in the descriptor
+        # position, value invisible statically (#148).
+        ('stream', '(Ljava/util/Spliterator;Z)'
+                   'Ljava/util/stream/Stream;'),
+        ('stream', '(Ljava/util/function/Supplier;IZ)'
+                   'Ljava/util/stream/Stream;'),
+        ('intStream', '(Ljava/util/Spliterator$OfInt;Z)'
+                      'Ljava/util/stream/IntStream;'),
+        ('longStream', '(Ljava/util/Spliterator$OfLong;Z)'
+                       'Ljava/util/stream/LongStream;'),
+        ('doubleStream', '(Ljava/util/Spliterator$OfDouble;Z)'
+                         'Ljava/util/stream/DoubleStream;'),
+    ])
+    def test_stream_support_factory_rejected(self, member, descriptor):
+        findings = _scan_refs(members=[
+            ('java/util/stream/StreamSupport', member, descriptor)])
+        assert any('java/util/stream/StreamSupport' in f
+                   for f in findings), findings
+
+    def test_event_queue_invoke_later_rejected(self):
+        findings = _scan_refs(members=[
+            ('java/awt/EventQueue', 'invokeLater',
+             '(Ljava/lang/Runnable;)V')])
+        assert any('java/awt/EventQueue' in f for f in findings), findings
+
+    @pytest.mark.parametrize('member,descriptor', [
+        # ConcurrentHashMap bulk operations: threshold-first
+        # descriptors run on the ForkJoin common pool (#148).
+        ('forEach', '(JLjava/util/function/BiConsumer;)V'),
+        ('forEach', '(JLjava/util/function/BiFunction;'
+                    'Ljava/util/function/Consumer;)V'),
+        ('search', '(JLjava/util/function/BiFunction;)'
+                   'Ljava/lang/Object;'),
+        ('reduce', '(JLjava/util/function/BiFunction;'
+                   'Ljava/util/function/BiFunction;)Ljava/lang/Object;'),
+        ('reduceToDouble', '(JLjava/util/function/ToDoubleBiFunction;D'
+                           'Ljava/util/function/DoubleBinaryOperator;)D'),
+        ('reduceToLong', '(JLjava/util/function/ToLongBiFunction;J'
+                         'Ljava/util/function/LongBinaryOperator;)J'),
+        ('reduceToInt', '(JLjava/util/function/ToIntBiFunction;I'
+                        'Ljava/util/function/IntBinaryOperator;)I'),
+        ('forEachKey', '(JLjava/util/function/Consumer;)V'),
+        ('searchKeys', '(JLjava/util/function/Function;)'
+                       'Ljava/lang/Object;'),
+        ('reduceKeys', '(JLjava/util/function/BiFunction;)'
+                       'Ljava/lang/Object;'),
+        ('reduceKeysToDouble',
+         '(JLjava/util/function/ToDoubleFunction;D'
+         'Ljava/util/function/DoubleBinaryOperator;)D'),
+        ('forEachValue', '(JLjava/util/function/Consumer;)V'),
+        ('searchValues', '(JLjava/util/function/Function;)'
+                         'Ljava/lang/Object;'),
+        ('reduceValues', '(JLjava/util/function/Function;'
+                         'Ljava/util/function/BiFunction;)'
+                         'Ljava/lang/Object;'),
+        ('forEachEntry', '(JLjava/util/function/Consumer;)V'),
+        ('searchEntries', '(JLjava/util/function/Function;)'
+                          'Ljava/lang/Object;'),
+        ('reduceEntries', '(JLjava/util/function/BiFunction;)'
+                          'Ljava/util/Map$Entry;'),
+        ('reduceEntriesToInt',
+         '(JLjava/util/function/ToIntFunction;I'
+         'Ljava/util/function/IntBinaryOperator;)I'),
+    ])
+    def test_concurrent_hash_map_bulk_rejected(self, member, descriptor):
+        owner = 'java/util/concurrent/ConcurrentHashMap'
+        findings = _scan_refs(members=[(owner, member, descriptor)])
+        assert any(f'references {owner}.{member}' in f
+                   for f in findings), findings
+
+    @pytest.mark.parametrize('member,descriptor', [
+        # Sequential Map operations on the same class stay allowed.
+        ('forEach', '(Ljava/util/function/BiConsumer;)V'),
+        ('replaceAll', '(Ljava/util/function/BiFunction;)V'),
+        ('computeIfAbsent', '(Ljava/lang/Object;'
+                            'Ljava/util/function/Function;)'
+                            'Ljava/lang/Object;'),
+        ('put', '(Ljava/lang/Object;Ljava/lang/Object;)'
+                'Ljava/lang/Object;'),
+        ('get', '(Ljava/lang/Object;)Ljava/lang/Object;'),
+    ])
+    def test_concurrent_hash_map_sequential_passes(self, member,
+                                                   descriptor):
+        owner = 'java/util/concurrent/ConcurrentHashMap'
+        assert _scan_refs(members=[(owner, member, descriptor)]) == []
+
+    def test_concurrent_hash_map_subclass_bulk_rejected(self):
+        # this.forEach(1, ...) in a subclass names the subclass as
+        # the member owner; the superclass chain gives it away.
+        findings = _scan_refs(
+            super_name='java/util/concurrent/ConcurrentHashMap',
+            members=[('fixtures/Evil', 'forEach',
+                      '(JLjava/util/function/BiConsumer;)V')])
+        assert any('references fixtures/Evil.forEach' in f
+                   for f in findings), findings
+        # The sequential operation through the subclass passes.
+        assert _scan_refs(
+            super_name='java/util/concurrent/ConcurrentHashMap',
+            members=[('fixtures/Evil', 'forEach',
+                      '(Ljava/util/function/BiConsumer;)V')]) == []
 
     def test_system_out_passes(self):
         # Printing stays allowed: the out field and PrintStream
@@ -746,6 +851,51 @@ class TestManifestClassPath:
             b'X-Custom: Class-Path: not-an-attribute\n')) == []
 
 
+class TestFinalizeAndJarIndex:
+    """Issue #148: finalize() runs on the Finalizer thread;
+    META-INF/INDEX.LIST would pull in unscanned jars."""
+
+    def test_declared_finalize_rejected(self):
+        findings = _scan_refs(declared_methods=[('finalize', '()V')])
+        assert any('declares finalize()' in f for f in findings), findings
+
+    def test_finalize_overload_passes(self):
+        # Only the no-arg override is invoked by the JVM.
+        assert _scan_refs(
+            declared_methods=[('finalize', '(I)V')]) == []
+
+    def test_finalize_never_waived_for_legacy_import(self):
+        data = _jar_with_evil(_class_bytes(
+            declared_methods=[('finalize', '()V')]))
+        findings = scan_jar_bytes(data, legacy_import=True)
+        assert any('declares finalize()' in f for f in findings), findings
+
+    @pytest.mark.parametrize('entry', [
+        'META-INF/INDEX.LIST',
+        'meta-inf/index.list',
+        'Meta-Inf/Index.List',
+    ])
+    def test_jar_index_rejected(self, entry):
+        cls, props = _benign_class_and_props()
+        data = _build_jar([
+            (entry, b'JarIndex-Version: 1.0\n\nsibling.jar\nfixtures\n'),
+            ('fixtures/BenignUtilRobot.class', cls),
+            ('fixtures/BenignUtilRobot.properties', props),
+        ])
+        findings = scan_jar_bytes(data)
+        assert any('jar index entry' in f for f in findings), findings
+
+    def test_nested_index_list_passes(self):
+        # Only the root META-INF/INDEX.LIST is a jar index.
+        cls, props = _benign_class_and_props()
+        data = _build_jar([
+            ('fixtures/META-INF/INDEX.LIST', b'not an index\n'),
+            ('fixtures/BenignUtilRobot.class', cls),
+            ('fixtures/BenignUtilRobot.properties', props),
+        ])
+        assert scan_jar_bytes(data) == []
+
+
 class TestPropertiesParsing:
     """Scanner and engine must read .properties identically
     (java.util.Properties.load(InputStream) semantics)."""
@@ -878,6 +1028,8 @@ class TestLegacyImportWaivers:
         'java/util/jar/JarFile',
         'java/io/Console',
         'java/io/FileDescriptor',
+        'java/util/stream/StreamSupport',
+        'java/awt/EventQueue',
         'lucasslf/battle_engine/BattleEngine',
     ])
     def test_never_waived_class(self, cls):

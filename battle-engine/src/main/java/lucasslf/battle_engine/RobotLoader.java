@@ -97,8 +97,12 @@ public final class RobotLoader implements AutoCloseable {
      * the engine instantiate a different class). A declaration is a
      * robot.classname whose trimmed value is non-empty; other
      * .properties files are ignored. Also rejects a manifest
-     * {@code Class-Path} (any section), which URLClassLoader would
-     * honour by loading unscanned code from other jars or URLs.
+     * {@code Class-Path} (any section) and a jar index
+     * ({@code META-INF/INDEX.LIST}), which URLClassLoader would
+     * honour by loading unscanned code from other jars or URLs
+     * (the index is ignored at runtime since JDK 18, but the
+     * jar-only invariant should not depend on that; issue #148).
+     * The upload scanner applies the same rejections.
      */
     static Properties findRobotProperties(Path jarPath) throws IOException {
         Properties found = null;
@@ -108,6 +112,11 @@ public final class RobotLoader implements AutoCloseable {
             while (entries.hasMoreElements()) {
                 JarEntry entry = entries.nextElement();
                 String name = entry.getName();
+                if (name.equalsIgnoreCase("META-INF/INDEX.LIST")) {
+                    throw new IOException(
+                            "jar index " + name + " in " + jarPath
+                                    + " would load unscanned code");
+                }
                 if (name.equalsIgnoreCase("META-INF/MANIFEST.MF")) {
                     rejectManifestClassPath(jar, entry, jarPath);
                     continue;
