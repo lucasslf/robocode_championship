@@ -13,7 +13,8 @@ from cryptography.hazmat.primitives.serialization import (
 from flask import Flask
 
 from championship_service.api import championship_api
-from championship_service.data.events import BattleEvent
+from championship_service.data.events import (
+    BattleEvent, ChampionshipEvent)
 from championship_service.domain import results
 from championship_service.infra.db import init_db
 from championship_service.infra.web import init_web
@@ -377,10 +378,16 @@ class TestPrivateLadderQuotas:
         entries = self._two_robots(robots, creator)
         response = _create_private(client, creator, entries, battles=2)
         assert response.status_code == 200
-        # Validation normally arrives from robot-service; the fake
-        # repo hands back this aggregate on start.
-        saved[-1].current_state.status = 'ready'
-        return response.get_json()['id']
+        championship_id = response.get_json()['id']
+        # Validation normally arrives from robot-service; start is
+        # projection-driven (#157), so record it on the projection.
+        results.record_event(ChampionshipEvent.decode({
+            'id': str(uuid4()),
+            'championship_id': str(championship_id),
+            'created_at': datetime.now(timezone.utc).isoformat(),
+            'event': 'ChampionshipValidated',
+        }))
+        return championship_id
 
     def test_start_within_compute_budgets(
             self, app, client, fake_stack):
