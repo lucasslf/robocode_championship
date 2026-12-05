@@ -190,6 +190,15 @@ class SandboxBattleRunnerTest {
         assertTrue(command.contains("-Xmx512m"), command.toString());
         assertTrue(command.contains("-XX:TieredStopAtLevel=1"),
                 command.toString());
+        // Non-heap memory caps (#156) are hardcoded like the
+        // security properties, not tuning flags.
+        for (String cap : List.of("-XX:MaxMetaspaceSize=128m",
+                "-XX:MaxDirectMemorySize=64m",
+                "-XX:ReservedCodeCacheSize=64m", "-Xss1m")) {
+            assertTrue(command.contains(cap), command.toString());
+            assertTrue(command.indexOf(cap) < command.indexOf("-jar"),
+                    command.toString());
+        }
         // Security properties (#148) are hardcoded, not tuning
         // flags: common-pool parallelism 1 and headless AWT.
         assertTrue(command.contains(
@@ -898,6 +907,25 @@ class SandboxBattleRunnerTest {
         }
         assertEquals(List.of("test.Mirror#1", "test.Mirror#2"),
                 SandboxBattleRunner.expectedParticipants(jar1, jar2));
+    }
+
+    /** Issue #156: supervisor reads never follow symlinks. */
+    @Test
+    void supervisorReadsDoNotFollowSymlinks(@TempDir Path tempDir)
+            throws Exception {
+        Path secret = tempDir.resolve("secret.txt");
+        Files.writeString(secret,
+                "ROBOT_FAULT index=1 reason=instantiate\n");
+        Path stderr = tempDir.resolve("stderr.log");
+        Files.createSymbolicLink(stderr, secret);
+        Path recording = tempDir.resolve("recording.jsonl");
+        Files.createSymbolicLink(recording, secret);
+        assertEquals(-1, SandboxBattleRunner.faultRobotIndex(
+                stderr, recording, List.of("test.A", "test.B")));
+        assertThrows(IOException.class,
+                () -> SandboxBattleRunner.readStdoutLines(stderr));
+        assertFalse(SandboxBattleRunner.isRegularNoFollow(stderr));
+        assertTrue(SandboxBattleRunner.isRegularNoFollow(secret));
     }
 
     /** An unloadable jar forfeits its robot, not the battle. */

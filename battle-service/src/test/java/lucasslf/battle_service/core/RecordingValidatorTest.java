@@ -76,8 +76,8 @@ class RecordingValidatorTest {
                         + "\"y\":100,\"heading\":0,\"gunHeading\":0,"
                         + "\"radarHeading\":0,\"velocity\":0,"
                         + "\"energy\":%.4f,\"gunHeat\":%.4f,\"score\":%.4f},"
-                        + "{\"name\":\"test.B\",\"alive\":%s,\"x\":200,"
-                        + "\"y\":200,\"heading\":0,\"gunHeading\":0,"
+                        + "{\"name\":\"test.B\",\"alive\":%s,\"x\":100,"
+                        + "\"y\":140,\"heading\":0,\"gunHeading\":0,"
                         + "\"radarHeading\":0,\"velocity\":0,"
                         + "\"energy\":%.4f,\"gunHeat\":%.4f,\"score\":%.4f}],"
                         + "\"bullets\":[]}",
@@ -88,8 +88,10 @@ class RecordingValidatorTest {
     /**
      * One legal round: both idle while the guns cool (heat 3.0
      * cooling 0.1/turn reaches 0 at the turn-29 snapshot), A fires
-     * power 2 on turn 30 (energy 10 -&gt; 8, hit bonus +6 -&gt; 14),
-     * B takes the full 10 damage and dies by bullet. A: survival
+     * power 2 on turn 30 (energy 10 -&gt; 8); the bullet (speed
+     * 14) flies north from (100,100) and reaches B's box at
+     * (100,140) on turn 31 (hit bonus +6 -&gt; 14), B takes the
+     * full 10 damage and dies by bullet. A: survival
      * 50 + bonus 10 + bullet 10 + bullet kill bonus 2 = 72,
      * firsts 1. B: 0, seconds 1.
      */
@@ -106,16 +108,22 @@ class RecordingValidatorTest {
         lines.add("{\"type\":\"shot\",\"battleId\":\"" + id
                 + "\",\"round\":1,\"turn\":30,\"robot\":\"test.A\","
                 + "\"power\":2,\"x\":100,\"y\":100,\"heading\":0}");
+        // Turn-30 snapshot: bullet in flight at (100,114).
+        lines.add(turnLine(1, 30, 1.3, 0, 8, 10, 0, 0, true)
+                .replace("\"bullets\":[]",
+                        "\"bullets\":[{\"owner\":\"test.A\",\"x\":100,"
+                                + "\"y\":114,\"prevX\":100,\"prevY\":100,"
+                                + "\"heading\":0,\"power\":2}]"));
         lines.add("{\"type\":\"death\",\"battleId\":\"" + id
-                + "\",\"round\":1,\"turn\":30,\"robot\":\"test.B\","
+                + "\",\"round\":1,\"turn\":31,\"robot\":\"test.B\","
                 + "\"killer\":\"test.A\",\"cause\":\"bullet\"}");
         lines.add("{\"type\":\"bullet_hit\",\"battleId\":\"" + id
-                + "\",\"round\":1,\"turn\":30,\"shooter\":\"test.A\","
+                + "\",\"round\":1,\"turn\":31,\"shooter\":\"test.A\","
                 + "\"victim\":\"test.B\",\"power\":2,\"damage\":10,"
                 + "\"victimEnergy\":0}");
-        lines.add(turnLine(1, 30, 1.3, 0, 14, 0, 12, 0, false));
+        lines.add(turnLine(1, 31, 1.2, 0, 14, 0, 12, 0, false));
         lines.add("{\"type\":\"round_ended\",\"battleId\":\"" + id
-                + "\",\"round\":1,\"turns\":31,\"winner\":\"test.A\"}");
+                + "\",\"round\":1,\"turns\":32,\"winner\":\"test.A\"}");
         lines.add("{\"type\":\"battle_ended\",\"battleId\":\"" + id
                 + "\",\"endReason\":\"completed\",\"results\":["
                 + resultJson("test.A", 72, 50, 10, 10, 0, 0, 1, 0)
@@ -363,7 +371,8 @@ class RecordingValidatorTest {
                         + "\"y\":200,\"heading\":0,\"gunHeading\":0,"
                         + "\"radarHeading\":0,\"velocity\":0,\"energy\":0,"
                         + "\"gunHeat\":0,\"score\":0}],\"bullets\":["
-                        + "{\"owner\":\"test.A\",\"x\":100,\"y\":100,"
+                        + "{\"owner\":\"test.A\",\"x\":100,\"y\":120,"
+                        + "\"prevX\":100,\"prevY\":100,"
                         + "\"heading\":0,\"power\":0}]}",
                 "{\"type\":\"round_ended\",\"battleId\":\"" + id
                         + "\",\"round\":1,\"turns\":1,\"winner\":null}",
@@ -549,7 +558,7 @@ class RecordingValidatorTest {
         List<String> lines = validRecording();
         lines.add(lines.size() - 1,
                 "{\"type\":\"match_killed\",\"battleId\":\"" + BATTLE_ID
-                        + "\",\"round\":1,\"turn\":30,"
+                        + "\",\"round\":1,\"turn\":31,"
                         + "\"reason\":\"inconclusive\"}");
         assertRejected(dir, lines, "match_killed");
     }
@@ -587,6 +596,73 @@ class RecordingValidatorTest {
         lines.set(turn5, lines.get(turn5).replaceFirst(
                 "\"energy\":10.0000", "\"energy\":15.0000"));
         assertRejected(dir, lines, "energy");
+    }
+
+    // --- Issue #156 validator residuals ---
+
+    @Test
+    void residuals156FabricationsRejected(@TempDir Path dir)
+            throws Exception {
+        // Bullet heading east cannot hit the victim to the north.
+        List<String> lines = validRecording();
+        lines.replaceAll(line -> line.contains("\"type\":\"shot\"")
+                ? line.replace("\"heading\":0", "\"heading\":90") : line);
+        assertRejected(dir, lines, "trajectory");
+
+        // Unknown fields are rejected, not ignored.
+        lines = validRecording();
+        lines.replaceAll(line -> line.contains("\"type\":\"shot\"")
+                ? line.replace("\"heading\":0}",
+                        "\"heading\":0,\"evil\":1}") : line);
+        assertRejected(dir, lines, "unknown field");
+
+        // Wall hit in mid-arena.
+        lines = validRecording();
+        lines.add(2, "{\"type\":\"wall_hit\",\"battleId\":\"" + BATTLE_ID
+                + "\",\"round\":1,\"turn\":0,\"robot\":\"test.A\","
+                + "\"damage\":0}");
+        assertRejected(dir, lines, "not on a wall");
+
+        // Spawn inside the spawn margin.
+        lines = validRecording();
+        lines.set(2, lines.get(2).replaceFirst(
+                "\"x\":100", "\"x\":20"));
+        assertRejected(dir, lines, "spawn");
+
+        // Scan outside the radar sweep arc (radar pointing south,
+        // target due north).
+        lines = validRecording();
+        lines.add(2, "{\"type\":\"scan\",\"battleId\":\"" + BATTLE_ID
+                + "\",\"round\":1,\"turn\":0,\"scanner\":\"test.A\","
+                + "\"target\":\"test.B\",\"distance\":40}");
+        lines.set(3, lines.get(3).replaceFirst(
+                "\"radarHeading\":0",
+                "\"radarHeading\":180,\"prevRadarHeading\":180"));
+        assertRejected(dir, lines, "outside radar sweep");
+
+        // participantDetails must bind to the participants.
+        lines = validRecording();
+        lines.set(0, lines.get(0).replace("\"participants\":",
+                "\"participantDetails\":[{\"name\":\"test.A\","
+                        + "\"version\":\"9\",\"displayName\":\"test.A\"},"
+                        + "{\"name\":\"test.B\",\"version\":null,"
+                        + "\"displayName\":\"test.B\"}],"
+                        + "\"participants\":"));
+        assertRejected(dir, lines, "displayName");
+
+        // Empty paint / second debug_properties in one round.
+        lines = schemaV2Recording();
+        lines.add(2, "{\"type\":\"paint\",\"battleId\":\"" + BATTLE_ID
+                + "\",\"round\":1,\"turn\":0,\"robot\":\"test.A\","
+                + "\"ops\":[]}");
+        assertRejected(dir, lines, "empty");
+        lines = schemaV2Recording();
+        String debug = "{\"type\":\"debug_properties\",\"battleId\":\""
+                + BATTLE_ID + "\",\"round\":1,\"turn\":0,"
+                + "\"robot\":\"test.A\",\"properties\":{\"k\":\"v\"}}";
+        lines.add(2, debug);
+        lines.add(2, debug);
+        assertRejected(dir, lines, "debug_properties events over");
     }
 
     // --- Real engine recordings ---

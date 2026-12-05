@@ -67,6 +67,12 @@ public final class DemoBattle {
         RobotOutputGuard guard = RobotOutputGuard.install(true);
         try {
             run(args, guard);
+            // Exit explicitly (issue #156): a non-daemon thread a
+            // robot managed to start (waived Thread, AWT EDT) must
+            // not hang a completed, recorded battle until the
+            // supervisor deadline kills it into a double forfeit.
+            guard.realOut.flush();
+            System.exit(0);
         } catch (IllegalArgumentException e) {
             guard.realErr.println("usage: DemoBattle <battleId> <robotJar1> [<robotJar2> ...] "
                     + "[--seed-stdin] [--rounds N] [--width N] [--height N] "

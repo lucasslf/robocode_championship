@@ -1,6 +1,8 @@
 package robocode.util;
 
+import java.util.Map;
 import java.util.Random;
+import java.util.WeakHashMap;
 
 /**
  * Angle utilities, exactly as in Robocode 1.9.3.9. All angles here
@@ -10,7 +12,14 @@ public class Utils {
 
     public static final double NEAR_DELTA = 0.00001;
 
-    private static final Random random = new Random();
+    /**
+     * One Random per calling robot classloader (issue #156): the
+     * old single shared instance let either robot setSeed/drain
+     * the sequence an opponent was using. Weak keys so a finished
+     * battle's loaders (and Randoms) are collectable.
+     */
+    private static final Map<ClassLoader, Random> RANDOMS =
+            new WeakHashMap<>();
 
     private Utils() {
     }
@@ -64,11 +73,17 @@ public class Utils {
     }
 
     /**
-     * A shared Random for robots that need one. Robots using this are
+     * A Random for robots that need one, private to the calling
+     * robot's classloader. Robots using this are
      * non-deterministic, exactly as in Robocode — the engine's own
      * determinism covers its seeded RNG, not robot code.
      */
     public static Random getRandom() {
-        return random;
+        ClassLoader caller = StackWalker
+                .getInstance(StackWalker.Option.RETAIN_CLASS_REFERENCE)
+                .getCallerClass().getClassLoader();
+        synchronized (RANDOMS) {
+            return RANDOMS.computeIfAbsent(caller, k -> new Random());
+        }
     }
 }

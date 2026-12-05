@@ -14,13 +14,18 @@ import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.io.RandomAccessFile;
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.nio.ByteBuffer;
+import java.nio.channels.Channels;
+import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileStore;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.PosixFilePermission;
 import java.time.Duration;
@@ -291,8 +296,16 @@ final class SandboxBattleRunner {
         // scanner/loader denies are the primary guard — one
         // common-pool worker still runs uncharged), and headless
         // keeps AWT from reaching a display. Neither is a tuning
-        // knob.
+        // knob. Non-heap memory caps are hardcoded the same way
+        // (issue #156): -Xmx alone left metaspace, direct buffers
+        // (allowlisted java.nio), code cache and thread stacks
+        // bounded only by the container cap shared with the
+        // supervisor and the other concurrent battle.
         command.addAll(List.of(
+                "-XX:MaxMetaspaceSize=128m",
+                "-XX:MaxDirectMemorySize=64m",
+                "-XX:ReservedCodeCacheSize=64m",
+                "-Xss1m",
                 "-Djava.util.concurrent.ForkJoinPool.common.parallelism=1",
                 "-Djava.awt.headless=true",
                 "-Djava.io.tmpdir=" + tempDir,
@@ -1064,6 +1077,10 @@ final class SandboxBattleRunner {
         if (found == null) {
             throw new IOException("no robot.classname found in " + jarPath);
         }
+        if (found.length() > 128) {
+            throw new IOException("robot.classname over 128 chars in "
+                    + jarPath);
+        }
         return found;
     }
 
@@ -1306,8 +1323,7 @@ final class SandboxBattleRunner {
             List<BattleResult> stdoutResults;
             try {
                 stdoutResults = parseResults(
-                        readLinesCapped(stdoutFile, MAX_STDOUT_BYTES),
-                        battleId);
+                        readStdoutLines(stdoutFile), battleId);
             } catch (IOException e) {
                 // Extra/missing/garbled result lines after start:
                 // a losing robot printing a fake line must not void
@@ -1603,51 +1619,123 @@ final class SandboxBattleRunner {
     }
 
     /**
+     * Supervisor reads of sandbox-writable files (issue #156):
+     * stdout/stderr/recording live in the temp dir a waived robot
+     * can write, so every read is NOFOLLOW (a symlink swap must
+     * not turn the root supervisor into a read-as-root oracle)
+     * and bounded (whole-file reads of a 256 MiB output into
+     * supervisor memory are not acceptable in the failure path).
+     */
+    static boolean isRegularNoFollow(Path file) {
+        return file != null && Files.isRegularFile(
+                file, LinkOption.NOFOLLOW_LINKS);
+    }
+
+    static long sizeNoFollow(Path file) {
+        try {
+            if (!isRegularNoFollow(file)) {
+                return -1;
+            }
+            return Files.readAttributes(file,
+                    BasicFileAttributes.class,
+                    LinkOption.NOFOLLOW_LINKS).size();
+        } catch (IOException e) {
+            return -1;
+        }
+    }
+
+    static InputStream openNoFollow(Path file) throws IOException {
+        if (!isRegularNoFollow(file)) {
+            throw new IOException(file + " is not a regular file");
+        }
+        return Channels.newInputStream(FileChannel.open(file,
+                StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS));
+    }
+
+    /** Bounded stdout read for result parsing. */
+    static List<String> readStdoutLines(Path stdoutFile)
+            throws IOException {
+        long size = sizeNoFollow(stdoutFile);
+        if (size < 0) {
+            throw new IOException("sandbox stdout is not a regular file");
+        }
+        if (size > MAX_STDOUT_BYTES) {
+            throw new IOException("sandbox stdout of " + size
+                    + " bytes exceeds cap " + MAX_STDOUT_BYTES);
+        }
+        try (BufferedReader reader = new BufferedReader(
+                new InputStreamReader(openNoFollow(stdoutFile),
+                        StandardCharsets.UTF_8))) {
+            return reader.lines().toList();
+        }
+    }
+
+    /**
      * Last {@code maxBytes} of a file, seek-read (#162): poll caps
      * are 16 MiB but prlimit fsize is 256 MiB, so a flood between
      * polls must not land whole in supervisor heap.
      */
     static String readTail(Path file, int maxBytes) {
         try {
-            if (file == null || !Files.exists(file)) {
+            long size = sizeNoFollow(file);
+            if (size < 0) {
                 return "";
             }
-            long size = Files.size(file);
             int length = (int) Math.min(size, maxBytes);
-            byte[] bytes = new byte[length];
-            try (RandomAccessFile raf =
-                    new RandomAccessFile(file.toFile(), "r")) {
-                raf.seek(size - length);
-                raf.readFully(bytes);
+            ByteBuffer buffer = ByteBuffer.allocate(length);
+            try (FileChannel channel = FileChannel.open(file,
+                    StandardOpenOption.READ,
+                    LinkOption.NOFOLLOW_LINKS)) {
+                channel.position(size - length);
+                while (buffer.hasRemaining()
+                        && channel.read(buffer) >= 0) {
+                    // Read the tail window only.
+                }
             }
-            return new String(bytes, StandardCharsets.UTF_8);
+            return new String(buffer.array(), 0, buffer.position(),
+                    StandardCharsets.UTF_8);
         } catch (IOException e) {
             return "";
         }
     }
 
-    /** Lines of a file at most {@code maxBytes}, else IOException. */
+    /** Lines of a file at most {@code maxBytes}, else IOException.
+     * NOFOLLOW (#156): sandbox-writable files are never read
+     * through a symlink. */
     static List<String> readLinesCapped(Path file, long maxBytes)
             throws IOException {
-        long size = Files.size(file);
+        long size = sizeNoFollow(file);
+        if (size < 0) {
+            throw new IOException(file + " is not a regular file");
+        }
         if (size > maxBytes) {
             throw new IOException(file.getFileName() + " is " + size
                     + " bytes, over the " + maxBytes + " byte cap");
         }
-        return Files.readAllLines(file, StandardCharsets.UTF_8);
+        try (BufferedReader reader = new BufferedReader(
+                new InputStreamReader(openNoFollow(file),
+                        StandardCharsets.UTF_8))) {
+            return reader.lines().toList();
+        }
     }
 
     private static String lastLine(Path file) {
-        // Bounded tail (#162): the recording can be 256 MiB and a
-        // single line unbounded; a robot_error event line is far
-        // below this tail. A partial first line in the tail is
-        // only used when it is also the last, and then JSON
-        // parsing simply fails into unattributable.
-        String tail = readTail(file, 1024 * 1024);
+        long size = sizeNoFollow(file);
+        if (size < 0) {
+            return null;
+        }
+        // A recording line is capped at 1 MiB by the validator;
+        // the tail window covers a whole final line.
+        String tail = readTail(file, 1024 * 1024 + 64 * 1024);
         String last = null;
-        for (String line : tail.split("\n")) {
-            if (!line.isBlank()) {
-                last = line.strip();
+        boolean truncatedFirst = size > tail.length();
+        String[] lines = tail.split("\n", -1);
+        for (int i = 0; i < lines.length; i++) {
+            if (i == 0 && truncatedFirst) {
+                continue;
+            }
+            if (!lines[i].isBlank()) {
+                last = lines[i];
             }
         }
         return last;
@@ -1743,12 +1831,12 @@ final class SandboxBattleRunner {
         // Best-effort, as before: a recording failure must never
         // lose the BattleFinished event.
         try {
-            if (!Files.exists(recordingFile)) {
+            if (!isRegularNoFollow(recordingFile)) {
                 log.warn("BATTLE " + battleId
                         + ": sandbox wrote no recording");
                 return;
             }
-            long size = Files.size(recordingFile);
+            long size = sizeNoFollow(recordingFile);
             if (size > MAX_RECORDING_BYTES) {
                 log.warn("BATTLE " + battleId + ": recording of "
                         + size + " bytes exceeds cap " + MAX_RECORDING_BYTES
@@ -1765,8 +1853,9 @@ final class SandboxBattleRunner {
     }
 
     private void quarantineRecording(UUID battleId, Path recordingFile) {
-        if (recordingStore == null || recordingFile == null
-                || !Files.exists(recordingFile)) {
+        if (recordingStore == null
+                || !isRegularNoFollow(recordingFile)
+                || sizeNoFollow(recordingFile) > MAX_RECORDING_BYTES) {
             return;
         }
         try {
@@ -1876,6 +1965,16 @@ final class SandboxBattleRunner {
         // JVM exits normally; reap them before the UID lease and
         // temp dir are released.
         cleanupRemainingDescendants(process, processGroup, sandboxUid);
+        // Output caps again after exit (issue #156): a
+        // fast-exiting sandbox skips the 250 ms poll entirely.
+        if (!outputTooLarge
+                && (sizeOf(stdoutFile) > MAX_STDOUT_BYTES
+                        || sizeOf(stderrFile) > MAX_STDERR_BYTES
+                        || (recordingFile != null
+                                && sizeOf(recordingFile)
+                                        > MAX_RECORDING_BYTES))) {
+            outputTooLarge = true;
+        }
         if (!diskQuotaExceeded
                 && diskUsageExceeded(workDir, maxDiskBytes, sandboxUid)) {
             diskQuotaExceeded = true;
@@ -2320,11 +2419,7 @@ final class SandboxBattleRunner {
     }
 
     private static long sizeOf(Path file) {
-        try {
-            return Files.exists(file) ? Files.size(file) : 0;
-        } catch (IOException e) {
-            return 0;
-        }
+        return Math.max(0, sizeNoFollow(file));
     }
 
     private static String stderrSuffix(Path stderrFile) {
