@@ -174,3 +174,18 @@ def revoke_invite(invite_id):
         raise AuthError('a used invite cannot be revoked', status=409)
     db.session.delete(invite)
     db.session.commit()
+
+
+def create_password_reset(admin, user_id):
+    """Admin-issued one-time reset token (#94); plaintext shown once."""
+    from robot_service.service import auth as auth_service
+
+    user = _get_user(user_id)
+    if not user.is_active:
+        raise AuthError('user is deactivated', status=400)
+    row, plaintext = auth_service.create_password_reset(admin, user)
+    return {
+        'reset_token': plaintext,
+        'expires_at': row.expires_at.isoformat(),
+        'user': user.serialize(),
+    }

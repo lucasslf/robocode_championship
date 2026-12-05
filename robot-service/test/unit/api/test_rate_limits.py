@@ -126,3 +126,30 @@ class TestAuthRateLimits:
         assert _login(
             client, headers={'X-Forwarded-For': '203.0.113.2'}) \
             .status_code == 200
+
+    def test_forwarded_for_spoofed_prefix_ignored(
+            self, client, monkeypatch):
+        # #94: Caddy appends the real client as the last hop; a
+        # spoofed prefix must not choose a fresh bucket.
+        monkeypatch.setenv('TRUST_PROXY_HEADERS', 'true')
+        monkeypatch.setenv('LOGIN_RATE_LIMIT_PER_MINUTE', '1')
+        assert _login(
+            client, password='wrong-password',
+            headers={'X-Forwarded-For': '198.51.100.9, 203.0.113.7'},
+        ).status_code == 401
+        assert _login(
+            client,
+            headers={'X-Forwarded-For': '198.51.100.10, 203.0.113.7'},
+        ).status_code == 429
+
+    def test_login_account_bucket_across_ips(self, client, monkeypatch):
+        monkeypatch.setenv('TRUST_PROXY_HEADERS', 'true')
+        monkeypatch.setenv('LOGIN_RATE_LIMIT_PER_MINUTE', '0')
+        monkeypatch.setenv('LOGIN_ACCOUNT_RATE_LIMIT_PER_MINUTE', '2')
+        for ip in ('203.0.113.1', '203.0.113.2'):
+            assert _login(
+                client, password='wrong-password',
+                headers={'X-Forwarded-For': ip}).status_code == 401
+        assert _login(
+            client, headers={'X-Forwarded-For': '203.0.113.3'},
+        ).status_code == 429

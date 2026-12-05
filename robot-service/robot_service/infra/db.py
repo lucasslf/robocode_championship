@@ -8,12 +8,14 @@ db = SQLAlchemy()
 
 
 def init_db(app):
-    # Production sets DATABASE_URL from .env secrets (see
-    # docker-compose.prod.yml); the fallback matches the local-dev
-    # compose database so `docker compose up` works out of the box.
-    app.config['SQLALCHEMY_DATABASE_URI'] = os.environ.get(
-        'DATABASE_URL',
-        'mysql+pymysql://robot-service:robotsarecool@robot-service-db:3306/robot-service')
+    # DATABASE_URL is required (issue #103): no hardcoded dev
+    # password fallback that could silently reach production.
+    # docker-compose.yml sets a dev value; prod sets it from
+    # .env secrets (docker-compose.prod.yml).
+    url = os.environ.get('DATABASE_URL')
+    if not url:
+        raise RuntimeError('DATABASE_URL environment variable is required')
+    app.config['SQLALCHEMY_DATABASE_URI'] = url
     db.init_app(app)
 
 

@@ -111,9 +111,11 @@ health_once() {
     || { echo "health: Mongo not answering"; return 1; }
   local runner_logs
   runner_logs=$("${COMPOSE[@]}" logs --no-color --tail 500 battle-runner 2>/dev/null)
-  grep -q 'SANDBOX ISOLATION: uid=10001' <<<"$runner_logs" \
+  grep -q 'SANDBOX ISOLATION: uid=10001-10064' <<<"$runner_logs" \
     || { echo "health: sandbox isolation line missing"; return 1; }
-  grep -q 'SANDBOX FIREWALL:.*OUTPUT DROP installed' <<<"$runner_logs" \
+  grep -q 'required-controls=ok' <<<"$runner_logs" \
+    || { echo "health: sandbox required controls not ok"; return 1; }
+  grep -q 'SANDBOX FIREWALL: uid=10001-10064 OUTPUT DROP installed' <<<"$runner_logs" \
     || { echo "health: sandbox firewall line missing"; return 1; }
   return 0
 }
@@ -141,6 +143,7 @@ deploy_sha() { # sha label health-deadline
   echo "deploy: checkout $1 ($2)"
   "${GIT[@]}" fetch origin master || return 1
   "${GIT[@]}" checkout -f "$1" || return 1
+  export IMAGE_TAG="$1"
   "${COMPOSE[@]}" up -d --build || return 1
   health_check "$3" "$2"
 }

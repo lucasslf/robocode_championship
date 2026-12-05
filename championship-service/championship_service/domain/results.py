@@ -107,6 +107,17 @@ class ChampionshipProjection(db.Model):
 
 class BattleResultRecord(db.Model):
     __tablename__ = 'battle_result'
+    # Issue #98: standings/scheduler filter by status + robot,
+    # expiry by status + created_at, private ladders by
+    # championship + status. Existing DBs get these from
+    # infra.db._add_missing_indexes at startup.
+    __table_args__ = (
+        db.Index('ix_battle_result_status_robot_1', 'status', 'robot_1'),
+        db.Index('ix_battle_result_status_robot_2', 'status', 'robot_2'),
+        db.Index('ix_battle_result_status_created', 'status', 'created_at'),
+        db.Index('ix_battle_result_champ_status',
+                 'championship_id', 'status'),
+    )
 
     battle_id = db.Column(db.String(36), primary_key=True)
     championship_id = db.Column(db.String(36), nullable=False, index=True)

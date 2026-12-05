@@ -3,7 +3,6 @@ import os
 from pathlib import Path
 
 from flask_sqlalchemy import SQLAlchemy
-from sqlalchemy import inspect, text
 from sqlalchemy.engine import make_url
 
 logger = logging.getLogger(__name__)
@@ -30,8 +29,8 @@ def init_db(app):
     from championship_service.infra import leader_lock  # noqa: F401
 
     with app.app_context():
-        db.create_all()
-        _add_missing_columns()
+        from championship_service.infra.migrate import run_migrations
+        run_migrations(db.engine)
     logger.info('Results store ready (%s)', _redacted(url))
 
 
@@ -54,46 +53,3 @@ def _redacted(url):
     except Exception:
         return '<unparseable database url>'
 
-
-# Columns added after the projection table first shipped (slice 5).
-# create_all never alters existing tables, so add them idempotently;
-# a stopgap until a real migration tool is adopted.
-_NEW_COLUMNS = {
-    'championship_projection': {
-        'entries': 'JSON',
-        'participant_owner_ids': 'JSON',
-        'battles_per_pairing': 'INTEGER NOT NULL DEFAULT 1',
-        # Slice 7: tournaments on the championship projection.
-        'kind': "VARCHAR(16) NOT NULL DEFAULT 'championship'",
-        'format': 'VARCHAR(32)',
-        'winner_entry_id': 'VARCHAR(36)',
-        'winner_robot_name': 'VARCHAR(255)',
-        'winner_version_label': 'VARCHAR(64)',
-    },
-    # Slice 3 (battle runner): recorded jar hash on ladder entries.
-    'public_ladder_entry': {
-        'jar_sha256': 'VARCHAR(64)',
-    },
-    # Slice 6: public-ladder tags on battle results.
-    'battle_result': {
-        'ladder_contexts': 'JSON',
-        'robot_1_version_id': 'VARCHAR(36)',
-        'robot_2_version_id': 'VARCHAR(36)',
-        'rounds': 'INTEGER',
-    },
-}
-
-
-def _add_missing_columns():
-    inspector = inspect(db.engine)
-    tables = set(inspector.get_table_names())
-    with db.engine.begin() as connection:
-        for table, columns in _NEW_COLUMNS.items():
-            if table not in tables:
-                continue
-            existing = {c['name'] for c in inspector.get_columns(table)}
-            for name, ddl in columns.items():
-                if name not in existing:
-                    connection.execute(text(
-                        f'ALTER TABLE {table} ADD COLUMN {name} {ddl}'))
-                    logger.info('Added column %s.%s', table, name)
