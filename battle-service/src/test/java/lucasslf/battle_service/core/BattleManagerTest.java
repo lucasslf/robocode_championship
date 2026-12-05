@@ -440,4 +440,46 @@ class BattleManagerTest {
             jar.closeEntry();
         }
     }
+
+    /** #155: the battle queue is bounded; excess work is rejected
+     * instead of queueing unboundedly in heap. */
+    @Test
+    void battleExecutorQueueIsBounded() throws Exception {
+        var executor = BattleManager.newBattleExecutor(1, 1);
+        CountDownLatch running = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        try {
+            executor.submit(() -> {
+                running.countDown();
+                try {
+                    release.await(10, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            });
+            assertTrue(running.await(10, TimeUnit.SECONDS));
+            executor.submit(() -> { });  // fills the 1-slot queue
+            assertThrows(
+                    java.util.concurrent.RejectedExecutionException.class,
+                    () -> executor.submit(() -> { }));
+        } finally {
+            release.countDown();
+            executor.shutdownNow();
+        }
+    }
+
+    /** #155: seen-battle dedupe is capped, not a forever leak. */
+    @Test
+    void seenBattlesAreBoundedAndDeduped() {
+        BattleManager manager = manager();
+        manager.maxSeenBattles = 3;
+        UUID first = UUID.randomUUID();
+        assertTrue(manager.markSeen(first));
+        assertFalse(manager.markSeen(first));
+        for (int i = 0; i < 10; i++) {
+            assertTrue(manager.markSeen(UUID.randomUUID()));
+        }
+        assertTrue(manager.seenBattleCount() <= 3,
+                "seen count " + manager.seenBattleCount());
+    }
 }

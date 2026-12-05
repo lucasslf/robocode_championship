@@ -106,3 +106,21 @@ export function ladderValues(formData: FormData): LadderFormState {
       .filter((value): value is string => typeof value === "string"),
   };
 }
+
+export type ChangePasswordFormState = {
+  error?: string;
+  attempt?: number;
+};
+
+export type ResetPasswordFormState = {
+  error?: string;
+  attempt?: number;
+  /** Echoed so a failed reset does not wipe the one-time token. */
+  token?: string;
+};
+
+export function resetPasswordValues(
+  formData: FormData,
+): ResetPasswordFormState {
+  return { token: text(formData, "token").trim() };
+}

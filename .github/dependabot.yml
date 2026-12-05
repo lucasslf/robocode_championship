@@ -1,21 +1,71 @@
 # Issue #103: keep dependencies/actions patched.
+# Issue #158: grouped, limited, staggered. The previous config opened
+# 19 ungrouped PRs in one minute (duplicates per service, majors mixed
+# with patches), each running the full CI suite and invalidating the
+# others under strict up-to-date checks. Now: minor+patch updates are
+# grouped into one PR per ecosystem (pip/maven/docker span their
+# directories, so a shared dependency is bumped once), majors get
+# their own grouped PR so they are reviewed separately, open PRs are
+# capped, and ecosystems run on different days.
 version: 2
 updates:
   - package-ecosystem: github-actions
     directory: /
-    schedule: {interval: weekly}
+    schedule: {interval: weekly, day: monday}
+    open-pull-requests-limit: 3
+    groups:
+      actions:
+        patterns: ["*"]
   - package-ecosystem: pip
-    directory: /robot-service
-    schedule: {interval: weekly}
-  - package-ecosystem: pip
-    directory: /championship-service
-    schedule: {interval: weekly}
+    directories: [/robot-service, /championship-service]
+    schedule: {interval: weekly, day: tuesday}
+    open-pull-requests-limit: 5
+    groups:
+      pip-minor-patch:
+        patterns: ["*"]
+        update-types: [minor, patch]
+      pip-major:
+        patterns: ["*"]
+        update-types: [major]
   - package-ecosystem: npm
     directory: /web
-    schedule: {interval: weekly}
+    schedule: {interval: weekly, day: wednesday}
+    open-pull-requests-limit: 5
+    groups:
+      npm-minor-patch:
+        patterns: ["*"]
+        update-types: [minor, patch]
+      npm-major:
+        patterns: ["*"]
+        update-types: [major]
   - package-ecosystem: maven
-    directory: /battle-service
-    schedule: {interval: weekly}
+    # battle-engine/pom.xml was uncovered before (issue #158).
+    directories: [/battle-service, /battle-engine]
+    schedule: {interval: weekly, day: thursday}
+    open-pull-requests-limit: 5
+    groups:
+      maven-minor-patch:
+        patterns: ["*"]
+        update-types: [minor, patch]
+      maven-major:
+        patterns: ["*"]
+        update-types: [major]
   - package-ecosystem: docker
+    # Was directory: / with no root Dockerfile (dead entry): the
+    # Dockerfiles live in the service directories, and their
+    # digest-pinned base images are what needs tracking.
+    directories: [/robot-service, /championship-service, /battle-service, /web]
+    schedule: {interval: weekly, day: friday}
+    open-pull-requests-limit: 5
+    groups:
+      docker-base-images:
+        patterns: ["*"]
+  - package-ecosystem: docker-compose
+    # Compose image: digests (kafka/mysql/mongo/caddy) age silently
+    # without this; the docker ecosystem does not scan compose files.
     directory: /
-    schedule: {interval: weekly}
+    schedule: {interval: weekly, day: friday}
+    open-pull-requests-limit: 5
+    groups:
+      compose-images:
+        patterns: ["*"]

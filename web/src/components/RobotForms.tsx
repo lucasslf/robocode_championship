@@ -1,6 +1,6 @@
 "use client";
 
-import { useActionState, useId } from "react";
+import { useActionState, useId, useState } from "react";
 
 import {
   createRobotAction,
@@ -17,8 +17,12 @@ import { FormError } from "./FormError";
 import { HelpTip } from "./HelpTip";
 import { SubmitButton } from "./SubmitButton";
 
+const MAX_JAR_BYTES = 1_048_576;
+
 function JarField({ fileName }: { fileName?: string }) {
   const jarId = useId();
+  const hintId = useId();
+  const [fileError, setFileError] = useState<string | null>(null);
   return (
     <div className="field">
       <span className="field-label">
@@ -28,7 +32,34 @@ function JarField({ fileName }: { fileName?: string }) {
           text="A self-contained jar with the robot class and its properties file. Name and version are inferred from it."
         />
       </span>
-      <input accept=".jar" id={jarId} name="file" required type="file" />
+      <input
+        accept=".jar"
+        aria-describedby={hintId}
+        aria-invalid={fileError ? true : undefined}
+        id={jarId}
+        name="file"
+        onChange={(event) => {
+          const file = event.target.files?.[0];
+          let error: string | null = null;
+          if (file && file.size > MAX_JAR_BYTES) {
+            error = `That jar is ${(file.size / 1_048_576).toFixed(1)} MB — over the 1 MB limit.`;
+          } else if (file && !file.name.toLowerCase().endsWith(".jar")) {
+            error = "Choose a .jar file.";
+          }
+          setFileError(error);
+          event.target.setCustomValidity(error ?? "");
+        }}
+        required
+        type="file"
+      />
+      <span className="muted field-hint" id={hintId}>
+        Self-contained jar with properties file, max 1 MB.
+      </span>
+      {fileError ? (
+        <span className="alert error" role="alert">
+          {fileError}
+        </span>
+      ) : null}
       {fileName ? (
         <span className="muted">
           Browsers cannot restore a file choice — please choose{" "}
@@ -67,10 +98,6 @@ export function NewRobotForm({ initialError }: { initialError?: string }) {
       </label>
       <fieldset>
         <legend>Was AI used to build this robot?</legend>
-        <p className="muted field-hint">
-          This decides the human or AI ladder. Every robot also enters mega.
-          Only an admin can correct it later.
-        </p>
         <label className="checkbox">
           <input
             defaultChecked={state.aiBuilt === "false"}
@@ -114,7 +141,7 @@ export function NewRobotForm({ initialError }: { initialError?: string }) {
       <div className="checkbox-row">
         <label className="checkbox">
           <input
-            defaultChecked={state.privateLadderAllowed ?? true}
+            defaultChecked={state.privateLadderAllowed ?? false}
             name="private_ladder_allowed"
             type="checkbox"
           />

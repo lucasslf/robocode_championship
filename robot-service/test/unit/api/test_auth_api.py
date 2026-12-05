@@ -20,6 +20,9 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setenv('AUTH_SECRET_KEY', SECRET)
     monkeypatch.setenv('ADMIN_USERNAME', 'Admin')
     monkeypatch.setenv('ADMIN_PASSWORD', ADMIN_PASSWORD)
+    # Default mode is invite-required regardless of the ambient env;
+    # flag tests opt in with monkeypatch.setenv.
+    monkeypatch.delenv('REGISTRATION_INVITE_REQUIRED', raising=False)
     app = Flask(__name__)
     app.config['SQLALCHEMY_DATABASE_URI'] = 'sqlite:///' + str(tmp_path / 'test.db')
     app.config['UPLOADED_ROBOTS_DEST'] = str(tmp_path)
@@ -154,6 +157,84 @@ class TestRegistration:
         assert PLAYER_PASSWORD not in user.password_hash
         assert invite.code_hash != code
         assert code not in invite.code_hash
+
+
+class TestRegistrationInviteFlag:
+    """REGISTRATION_INVITE_REQUIRED: invite-only while testing
+    (default true), open registration at public launch (false)."""
+
+    def test_config_defaults_to_invite_required(self, client):
+        resp = client.get('/auth/registration-config')
+        assert resp.status_code == 200
+        assert resp.get_json() == {'invite_required': True}
+
+    def test_explicit_true_keeps_invite_gate(self, client, monkeypatch):
+        monkeypatch.setenv('REGISTRATION_INVITE_REQUIRED', 'true')
+        assert client.get(
+            '/auth/registration-config').get_json() == {
+                'invite_required': True}
+        resp = client.post('/auth/register', json={
+            'username': 'player1', 'password': PLAYER_PASSWORD})
+        assert resp.status_code == 403
+
+    def test_invalid_value_fails_closed(self, client, monkeypatch):
+        monkeypatch.setenv('REGISTRATION_INVITE_REQUIRED', 'maybe')
+        assert client.get(
+            '/auth/registration-config').get_json() == {
+                'invite_required': True}
+        resp = client.post('/auth/register', json={
+            'username': 'player1', 'password': PLAYER_PASSWORD})
+        assert resp.status_code == 403
+
+    def test_open_registration_without_invite(self, client, monkeypatch):
+        monkeypatch.setenv('REGISTRATION_INVITE_REQUIRED', 'false')
+        assert client.get(
+            '/auth/registration-config').get_json() == {
+                'invite_required': False}
+        resp = client.post('/auth/register', json={
+            'username': 'player1', 'password': PLAYER_PASSWORD})
+        assert resp.status_code == 201, resp.data
+        body = resp.get_json()
+        assert body['user']['username'] == 'player1'
+        assert body['user']['role'] == 'player'
+        resp = client.get(
+            '/auth/me',
+            headers={'Authorization': 'Bearer ' + body['token']})
+        assert resp.status_code == 200
+        assert _login(client, 'player1', PLAYER_PASSWORD).status_code == 200
+
+    def test_open_registration_ignores_and_preserves_invite(
+            self, client, monkeypatch):
+        code = _invite_code(client)
+        monkeypatch.setenv('REGISTRATION_INVITE_REQUIRED', 'false')
+        # A bogus code does not block open registration...
+        resp = client.post('/auth/register', json={
+            'username': 'player1', 'password': PLAYER_PASSWORD,
+            'invite_code': 'inv_nope'})
+        assert resp.status_code == 201, resp.data
+        # ...and a real code supplied while open is not consumed, so
+        # it still works if the gate is turned back on.
+        resp = client.post('/auth/register', json={
+            'username': 'player2', 'password': PLAYER_PASSWORD,
+            'invite_code': code})
+        assert resp.status_code == 201, resp.data
+        monkeypatch.setenv('REGISTRATION_INVITE_REQUIRED', 'true')
+        resp = client.post('/auth/register', json={
+            'username': 'player3', 'password': PLAYER_PASSWORD,
+            'invite_code': code})
+        assert resp.status_code == 201, resp.data
+
+    def test_open_registration_still_validates(self, client, monkeypatch):
+        monkeypatch.setenv('REGISTRATION_INVITE_REQUIRED', 'false')
+        resp = client.post('/auth/register', json={
+            'username': 'player1', 'password': 'short'})
+        assert resp.status_code == 400
+        resp = client.post('/auth/register', json={
+            'username': 'player1', 'password': PLAYER_PASSWORD})
+        assert resp.status_code == 201
+        resp = client.post('/auth/register', json={
+            'username': 'Player1', 'password': PLAYER_PASSWORD})
+        assert resp.status_code == 409
 
 
 class TestLoginAndTokens:
@@ -324,6 +405,59 @@ class TestCredentialLifecycle:
             'token': reset_token,
             'new_password': 'another-password-123'})
         assert resp.status_code == 403
+
+    def test_password_change_revokes_api_keys(self, client):
+        # #162: credential rotation kills a stolen key too.
+        body = _register_player(client)
+        headers = {'Authorization': 'Bearer ' + body['token']}
+        created = client.post(
+            '/auth/api-keys', json={'name': 'ci'}, headers=headers)
+        assert created.status_code == 201
+        key = created.get_json()['api_key']
+        assert client.get(
+            '/auth/me', headers={'X-Api-Key': key}).status_code == 200
+        resp = client.post(
+            '/auth/password',
+            json={'current_password': PLAYER_PASSWORD,
+                  'new_password': 'new-player-password-1'},
+            headers=headers)
+        assert resp.status_code == 200, resp.data
+        assert client.get(
+            '/auth/me', headers={'X-Api-Key': key}).status_code == 401
+
+    def test_change_password_rate_limited(self, client, monkeypatch):
+        monkeypatch.setenv('CHANGE_PASSWORD_RATE_LIMIT_PER_HOUR', '2')
+        body = _register_player(client)
+        headers = {'Authorization': 'Bearer ' + body['token']}
+        for _ in range(2):
+            resp = client.post(
+                '/auth/password',
+                json={'current_password': 'wrong-password-1',
+                      'new_password': 'new-player-password-1'},
+                headers=headers)
+            assert resp.status_code == 401
+        resp = client.post(
+            '/auth/password',
+            json={'current_password': PLAYER_PASSWORD,
+                  'new_password': 'new-player-password-1'},
+            headers=headers)
+        assert resp.status_code == 429
+
+    def test_invite_expiry_bounded(self, client):
+        headers = {'Authorization': 'Bearer ' + _admin_token(client)}
+        for bad in (0, -1, 366, 10 ** 9, '7'):
+            resp = client.post(
+                '/auth/invites', json={'expires_in_days': bad},
+                headers=headers)
+            assert resp.status_code == 400, (bad, resp.data)
+
+    def test_invalid_api_key_does_not_mask_jwt(self, client):
+        body = _register_player(client)
+        resp = client.get('/auth/me', headers={
+            'X-Api-Key': 'rck_stale',
+            'Authorization': 'Bearer ' + body['token']})
+        assert resp.status_code == 200
+        assert resp.get_json()['auth_method'] == 'jwt'
 
     def test_invite_expires_by_default(self, client):
         resp = client.post(

@@ -373,6 +373,54 @@ class TestPrivateLadderQuotas:
         assert response.status_code == 429
         assert response.headers.get('Retry-After')
 
+    def _ready_ladder(self, client, creator, robots, saved):
+        entries = self._two_robots(robots, creator)
+        response = _create_private(client, creator, entries, battles=2)
+        assert response.status_code == 200
+        # Validation normally arrives from robot-service; the fake
+        # repo hands back this aggregate on start.
+        saved[-1].current_state.status = 'ready'
+        return response.get_json()['id']
+
+    def test_start_within_compute_budgets(
+            self, app, client, fake_stack):
+        robots, saved = fake_stack
+        creator = uuid4()
+        championship_id = self._ready_ladder(
+            client, creator, robots, saved)
+        response = client.post(
+            f'/championship/{championship_id}/start',
+            headers=_auth(creator))
+        assert response.status_code == 200
+
+    def test_start_rejected_over_daily_round_budget(
+            self, app, client, fake_stack, monkeypatch):
+        # 2 battles x 50 rounds = 100 battle-rounds > budget of 50.
+        monkeypatch.setenv(
+            'PRIVATE_LADDER_DAILY_ROUND_BUDGET_PER_USER', '50')
+        robots, saved = fake_stack
+        creator = uuid4()
+        championship_id = self._ready_ladder(
+            client, creator, robots, saved)
+        response = client.post(
+            f'/championship/{championship_id}/start',
+            headers=_auth(creator))
+        assert response.status_code == 429
+        assert b'budget' in response.data
+
+    def test_start_rejected_when_global_pending_full(
+            self, app, client, fake_stack, monkeypatch):
+        monkeypatch.setenv('PRIVATE_LADDER_MAX_PENDING_GLOBAL', '1')
+        robots, saved = fake_stack
+        creator = uuid4()
+        championship_id = self._ready_ladder(
+            client, creator, robots, saved)
+        response = client.post(
+            f'/championship/{championship_id}/start',
+            headers=_auth(creator))
+        assert response.status_code == 429
+        assert b'queue is full' in response.data
+
     def test_standings_cached_with_cache_control(
             self, app, client, monkeypatch):
         from championship_service.api import public_ladders_api

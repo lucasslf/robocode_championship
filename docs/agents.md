@@ -8,7 +8,10 @@ point the CLI at a deployment that does, or run the stack locally).
 
 ## 1. Get an API key with battle scopes
 
-Accounts are invite-only. With a JWT from `POST /auth/login`
+Accounts are invite-only while testing
+(`REGISTRATION_INVITE_REQUIRED` on robot-service, default `true`;
+open registration at public launch). With a JWT from
+`POST /auth/login`
 (robot-service), create a key that explicitly asks for battle
 scopes — they are never in the default scope set:
 

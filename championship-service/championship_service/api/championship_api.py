@@ -1,5 +1,6 @@
 import logging
 import os
+from datetime import datetime, timezone
 from uuid import uuid4, UUID
 
 from flask import Blueprint, g, jsonify, request, Response, current_app
@@ -32,6 +33,9 @@ logger = logging.getLogger(__name__)
 MAX_ENTRIES = 32
 MAX_BATTLES_PER_PAIRING = 10
 MAX_BATTLES_PER_LADDER = 500
+# Private battles carry no round count, so battle-service runs the
+# engine default. Budget math must charge that, not 1 round (#155).
+PRIVATE_LADDER_ROUNDS = 50
 
 
 def _env_int(name, default):
@@ -96,6 +100,86 @@ def _check_creation_rate_limit():
                 headers={'Retry-After': str(
                     error.retry_after_seconds)}),
         ) from error
+
+
+def _private_rounds_today(owner_id=None):
+    """Private-ladder battle-rounds recorded since UTC midnight.
+
+    Battle records are written when ChampionshipStarted is consumed,
+    so a burst of starts inside that async window can overshoot by
+    the ladders started in it; the global pending cap below is the
+    hard queue bound, this is the daily compute budget (#155).
+    """
+    midnight = datetime.now(timezone.utc).replace(
+        hour=0, minute=0, second=0, microsecond=0, tzinfo=None)
+    query = (
+        db.select(db.func.coalesce(db.func.sum(db.func.coalesce(
+            results.BattleResultRecord.rounds, PRIVATE_LADDER_ROUNDS)), 0))
+        .join(results.ChampionshipProjection,
+              results.BattleResultRecord.championship_id
+              == results.ChampionshipProjection.id)
+        .where(
+            results.ChampionshipProjection.visibility
+            == results.VISIBILITY_PRIVATE,
+            results.BattleResultRecord.created_at >= midnight))
+    if owner_id is not None:
+        query = query.where(
+            results.ChampionshipProjection.owner_id == str(owner_id))
+    return db.session.execute(query).scalar_one()
+
+
+def _check_start_budgets(owner_id, total_battles):
+    """Global + daily compute budgets for starting a private ladder
+    (#155). Per-ladder/per-user caps alone let one user queue
+    10 ladders x 500 battles x 50 rounds and starve the public
+    ladder for days; finished ladders freed quota, so it repeated.
+    All knobs env-tunable, 0 disables. Excess starts get 429."""
+    pending_cap = _env_int('PRIVATE_LADDER_MAX_PENDING_GLOBAL', 512)
+    if pending_cap > 0:
+        pending = db.session.execute(
+            db.select(db.func.count(results.BattleResultRecord.battle_id))
+            .where(results.BattleResultRecord.status == 'pending')
+        ).scalar_one()
+        if pending + total_battles > pending_cap:
+            raise ApiError(
+                f'compute queue is full ({pending} battles pending, '
+                f'cap {pending_cap}); try starting this ladder later',
+                status=429, code='compute_budget_exceeded')
+    rounds = total_battles * PRIVATE_LADDER_ROUNDS
+    per_user = _env_int(
+        'PRIVATE_LADDER_DAILY_ROUND_BUDGET_PER_USER', 25_000)
+    if per_user > 0 and owner_id is not None:
+        used = _private_rounds_today(owner_id)
+        if used + rounds > per_user:
+            raise ApiError(
+                f'daily private-ladder compute budget reached '
+                f'({used} of {per_user} battle-rounds used today); '
+                'try again tomorrow',
+                status=429, code='compute_budget_exceeded')
+    global_budget = _env_int(
+        'PRIVATE_LADDER_DAILY_ROUND_BUDGET_GLOBAL', 100_000)
+    if global_budget > 0:
+        used = _private_rounds_today()
+        if used + rounds > global_budget:
+            raise ApiError(
+                f'daily private-ladder compute budget reached '
+                f'({used} of {global_budget} battle-rounds used '
+                'today across all users); try again tomorrow',
+                status=429, code='compute_budget_exceeded')
+
+
+def _repo():
+    return ChampionshipEventRepository(
+        championship_event_one_time_consumer_factory(),
+        championship_message_sender,
+    )
+
+
+def _bad_request(e):
+    # Unexpected failure: traceback server-side, generic 500 out.
+    logger.exception('request failed')
+    raise ApiError('internal server error', status=500,
+                   code='internal_error') from e
 
 
 def _visible(championship, claims=None):
@@ -314,6 +398,16 @@ def start_championship(championship_id):
         return error
     if projection.get('status') != 'ready':
         raise ConflictError('Invalid action')
+    # Compute budgets (#155) gate the start, the moment battles
+    # are emitted; a non-ready ladder raised above instead of a
+    # misleading 429.
+    entry_count = len(projection.get('entries')
+                      or projection.get('robots') or [])
+    total_battles = (entry_count * (entry_count - 1) // 2
+                     * (projection.get('battles_per_pairing') or 1))
+    _check_start_budgets(
+        projection.get('owner_id') or g.current_user_id,
+        total_battles)
     event = ChampionshipEvent.championship_started(
         UUID(projection['id']),
         [UUID(str(robot_id)) for robot_id in projection.get('robots') or []],

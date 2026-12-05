@@ -2,6 +2,7 @@
 // Server Actions. The browser never calls backend services directly.
 import { headers } from "next/headers";
 import { ApiError } from "./errors";
+import { inviteRequiredFromConfig } from "./registration";
 export { ApiError } from "./errors";
 export type User = {
   id: string;
@@ -69,7 +70,39 @@ type RequestOptions = {
   json?: unknown;
   formData?: FormData;
   service?: "robot" | "championship" | "battle";
+  /** Seconds to reuse a GET response in the Next data cache. */
+  revalidateSeconds?: number;
 };
+
+// Backend fetch bounds (#162): a wedged backend must not hang a
+// web request forever or stream unbounded bytes into memory.
+// Replay payloads are the largest legitimate responses (MBs).
+const BACKEND_TIMEOUT_MS = 60_000;
+const MAX_RESPONSE_BYTES = 32 * 1024 * 1024;
+
+async function readTextCapped(response: Response): Promise<string> {
+  if (!response.body) {
+    return response.text();
+  }
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let text = "";
+  let bytes = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) {
+      break;
+    }
+    bytes += value.byteLength;
+    if (bytes > MAX_RESPONSE_BYTES) {
+      await reader.cancel().catch(() => undefined);
+      throw new ApiError("Backend response too large", 502);
+    }
+    text += decoder.decode(value, { stream: true });
+  }
+  text += decoder.decode();
+  return text;
+}
 
 async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
   const requestHeaders = new Headers();
@@ -112,9 +145,11 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
       method: options.method ?? "GET",
       headers: requestHeaders,
       body,
-      cache: "no-store",
+      ...(options.revalidateSeconds
+        ? { next: { revalidate: options.revalidateSeconds } }
+        : { cache: "no-store" as const }),
       // A hung backend must not hang the SSR render forever (#163).
-      signal: AbortSignal.timeout(30_000),
+      signal: AbortSignal.timeout(BACKEND_TIMEOUT_MS),
     });
   } catch {
     throw new ApiError(
@@ -131,7 +166,7 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
     return undefined as T;
   }
 
-  const text = await response.text();
+  const text = await readTextCapped(response);
   let data: unknown = null;
   if (text) {
     try {
@@ -159,10 +194,33 @@ export function login(username: string, password: string) {
   });
 }
 
-export function register(username: string, password: string, inviteCode: string) {
+/**
+ * Whether registration currently needs an invite code, per the
+ * robot-service REGISTRATION_INVITE_REQUIRED flag. Fails closed
+ * (invite field shown) if robot-service is unreachable or returns
+ * anything unexpected; the backend enforces the gate either way.
+ */
+export async function registrationInviteRequired(): Promise<boolean> {
+  try {
+    const data = await request<unknown>("/auth/registration-config");
+    return inviteRequiredFromConfig(data);
+  } catch {
+    return true;
+  }
+}
+
+export function register(
+  username: string,
+  password: string,
+  inviteCode?: string,
+) {
   return request<AuthResponse>("/auth/register", {
     method: "POST",
-    json: { username, password, invite_code: inviteCode },
+    json: {
+      username,
+      password,
+      ...(inviteCode ? { invite_code: inviteCode } : {}),
+    },
   });
 }
 
@@ -600,11 +658,18 @@ export type PaintOp = {
   x1?: number; y1?: number; x2?: number; y2?: number;
   points?: [number, number][];
   text?: string;
+  /** #rrggbb or #rrggbbaa (alpha captured since issue #160). */
   color?: string;
   width?: number;
   fill?: boolean;
   start?: number;
   extent?: number;
+  /** Robot font size in battlefield units, for text ops. */
+  fontSize?: number;
+  /** Stroke dash pattern in battlefield units. */
+  dash?: number[];
+  /** Clip rectangle [x, y, w, h] in battlefield coords. */
+  clip?: [number, number, number, number];
 };
 
 export type ReplayCaptureEvent = {
@@ -617,6 +682,8 @@ export type ReplayCaptureEvent = {
   stackTrace?: string;
   ops?: PaintOp[];
   properties?: Record<string, string>;
+  /** Capture for this event hit a bound and was truncated. */
+  truncated?: boolean;
 };
 
 export type ReplayBullet = {
@@ -628,6 +695,8 @@ export type ReplayBullet = {
   prevY?: number;
   heading: number;
   power: number;
+  /** Bullet color at fire time; absent in old recordings. */
+  color?: string;
 };
 
 export type ReplayExplosion = ReplayBullet & {
@@ -661,6 +730,8 @@ export type ReplayTimelineEvent = {
 };
 
 export type ReplayParticipant = {
+  /** Unique participant identity (name, or name#2 for duplicates). */
+  identity?: string;
   name: string;
   version: string | null;
   displayName: string;
@@ -683,6 +754,14 @@ export type BattleReplay = {
   stride: number;
   frames: ReplayFrame[];
   timelineEvents?: ReplayTimelineEvent[];
+  /** Timeline payload hit the server cap; important events kept. */
+  timelineTruncated?: boolean;
+  /** battle_ended results, when the replay scan reached them. */
+  battleResults?: {
+    robotName: string;
+    totalScore: number;
+    [key: string]: unknown;
+  }[];
   schemaVersion?: number;
   events?: ReplayCaptureEvent[];
   /** Capture payload hit the server cap and was truncated. */
@@ -703,6 +782,7 @@ export function getBattleReplay(
   battleId: string,
   round: number,
   captureAccess?: { robot_1: boolean; robot_2: boolean },
+  stride: 1 | 2 = 2,
 ) {
   // Participant indices (robot_1, robot_2 order) whose capture
   // data the viewer owns; battle-service defaults to none, so a
@@ -713,7 +793,12 @@ export function getBattleReplay(
   ].filter(Boolean).join(",");
   const captureParam = capture ? `&capture=${capture}` : "";
   return request<BattleReplay>(
-    `/battles/${encodeURIComponent(battleId)}/recording?round=${round}&stride=2${captureParam}`,
-    { service: "battle" },
+    `/battles/${encodeURIComponent(battleId)}/recording?round=${round}&stride=${stride}${captureParam}`,
+    // Recordings are immutable; reuse for the controller's
+    // 5-minute private-cache window instead of no-store (F12).
+    // Capture rights are in the URL, so owner/non-owner payloads
+    // cache separately, and battle authorization still runs
+    // uncached before this fetch.
+    { service: "battle", revalidateSeconds: 300 },
   );
 }

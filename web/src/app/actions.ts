@@ -27,16 +27,20 @@ import {
   ladderValues,
   loginValues,
   registerValues,
+  resetPasswordValues,
   robotValues,
   settingsValues,
   versionValues,
+  type ChangePasswordFormState,
   type LadderFormState,
   type LoginFormState,
   type RegisterFormState,
+  type ResetPasswordFormState,
   type RobotFormState,
   type SettingsFormState,
   type VersionFormState,
 } from "@/lib/form-state";
+import { safeNextPath } from "@/lib/next-path";
 import {
   clearSession,
   errorMessage,
@@ -51,10 +55,21 @@ function field(formData: FormData, name: string): string {
   return typeof value === "string" ? value.trim() : "";
 }
 
+/** Backend jar cap (robot-service scanner MAX_JAR_BYTES). */
+const MAX_JAR_BYTES = 1_048_576;
+
 function jarFile(formData: FormData): File {
   const file = formData.get("file");
   if (!(file instanceof File) || file.size === 0) {
     throw new Error("Choose a robot jar to upload.");
+  }
+  if (file.size > MAX_JAR_BYTES) {
+    throw new Error(
+      "That jar is over the 1 MB limit. Upload a self-contained jar under 1 MB.",
+    );
+  }
+  if (!file.name.toLowerCase().endsWith(".jar")) {
+    throw new Error("Choose a .jar file.");
   }
   return file;
 }
@@ -78,7 +93,7 @@ export async function loginAction(
       attempt: (previous.attempt ?? 0) + 1,
     };
   }
-  redirect("/robots");
+  redirect(safeNextPath(formData.get("next")) ?? "/robots");
 }
 
 export async function registerAction(
@@ -396,9 +411,10 @@ export async function createInviteAction(
 
 
 export async function changePasswordAction(
+  previous: ChangePasswordFormState,
   formData: FormData,
-): Promise<void> {
-  const { token } = await requireUser();
+): Promise<ChangePasswordFormState> {
+  const { token } = await requireUser("/account");
   try {
     const { token: freshToken } = await changePassword(
       token,
@@ -408,23 +424,31 @@ export async function changePasswordAction(
     // The old session token was revoked by the change; swap cookie.
     await setSession(freshToken);
   } catch (error) {
-    redirect(withError("/account", error));
+    return {
+      error: errorMessage(error),
+      attempt: (previous.attempt ?? 0) + 1,
+    };
   }
   redirect("/account?saved=1");
 }
 
 export async function resetPasswordAction(
+  previous: ResetPasswordFormState,
   formData: FormData,
-): Promise<void> {
+): Promise<ResetPasswordFormState> {
   try {
     await resetPassword(
       field(formData, "token"),
       String(formData.get("new_password") ?? ""),
     );
   } catch (error) {
-    redirect(withError("/reset-password", error));
+    return {
+      ...resetPasswordValues(formData),
+      error: errorMessage(error),
+      attempt: (previous.attempt ?? 0) + 1,
+    };
   }
-  redirect("/login");
+  redirect("/login?reset=1");
 }
 
 export type PasswordResetFormState = {

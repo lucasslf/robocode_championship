@@ -4,6 +4,7 @@ import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 
 import { ApiError, currentUser, type User } from "./api";
+import { safeNextPath } from "./next-path";
 
 const COOKIE_NAME = "robocode_session";
 const DEFAULT_MAX_AGE_SECONDS = 24 * 60 * 60;
@@ -74,11 +75,16 @@ export const getCurrentUser = cache(
   },
 );
 
-export async function requireUser(): Promise<{ user: User; token: string }> {
+export async function requireUser(
+  nextPath?: string,
+): Promise<{ user: User; token: string }> {
   const token = await sessionToken();
   const user = token ? await getCurrentUser() : null;
   if (!token || !user) {
-    redirect("/login");
+    // Preserve the destination through login (UX 5): a shared
+    // deep link or an expired session lands back where it aimed.
+    const next = safeNextPath(nextPath);
+    redirect(next ? `/login?next=${encodeURIComponent(next)}` : "/login");
   }
   return { user, token };
 }

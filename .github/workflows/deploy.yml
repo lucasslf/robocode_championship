@@ -113,9 +113,15 @@ jobs:
                      "DEPLOY_SCRIPT_EOF" % (os.environ['SHA'], script))
           json.dump({'commands': [command]}, open('/tmp/params.json', 'w'))
           PYEOF
+          # --timeout-seconds (issue #159): bound SSM execution
+          # below the 30-minute job timeout and the 150x10s poll
+          # below, so a killed job cannot leave an orphaned host
+          # script racing the next deploy (deploy-host.sh also
+          # takes a host-side flock).
           CMD_ID=$(aws ssm send-command \
             --instance-ids "$INSTANCE_ID" \
             --document-name AWS-RunShellScript \
+            --timeout-seconds 1400 \
             --comment "Deploy $SHA" \
             --parameters file:///tmp/params.json \
             --query 'Command.CommandId' --output text)

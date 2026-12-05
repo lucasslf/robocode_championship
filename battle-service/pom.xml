@@ -100,7 +100,10 @@
                             <element>BUNDLE</element>
                             <limits><limit>
                                 <counter>LINE</counter><value>COVEREDRATIO</value>
-                                <minimum>0.25</minimum>
+                                <!-- Issue #158: gate near actual (71.8% line on
+                                 master when raised; report published as a
+                                 CI artifact), not the old 0.25. -->
+                                <minimum>0.69</minimum>
                             </limit></limits>
                         </rule></rules></configuration>
                     </execution>

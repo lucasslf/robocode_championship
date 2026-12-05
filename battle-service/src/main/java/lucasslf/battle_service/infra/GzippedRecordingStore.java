@@ -166,9 +166,38 @@ abstract class GzippedRecordingStore implements RecordingStore {
         }
     }
 
+    @Override
+    public List<RecordingInfo> listQuarantine() {
+        try {
+            List<RecordingInfo> recordings = listObjects("quarantine/");
+            recordings.sort(Comparator.comparing(
+                    RecordingInfo::lastModified,
+                    Comparator.nullsFirst(Comparator.naturalOrder())));
+            return recordings;
+        } catch (IOException e) {
+            throw RecordingStore.unchecked(
+                    "failed to list quarantined recordings", e);
+        }
+    }
+
+    @Override
+    public void deleteQuarantine(UUID battleId) {
+        try {
+            deleteObject(RecordingStore.quarantineKey(battleId));
+        } catch (IOException e) {
+            throw RecordingStore.unchecked(
+                    "failed to delete quarantined recording "
+                            + battleId, e);
+        }
+    }
+
     /** RecordingInfo for a listed key, or null for foreign keys. */
     static RecordingInfo infoFromKey(String key, Instant lastModified) {
         String battleId = RecordingStore.battleIdFromKey(key);
+        if (battleId == null) {
+            battleId = RecordingStore.battleIdFromKey(
+                    key, "quarantine/");
+        }
         return battleId == null ? null
                 : new RecordingInfo(battleId,
                         lastModified == null ? Instant.EPOCH : lastModified);

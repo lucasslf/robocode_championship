@@ -63,6 +63,10 @@ for _ in $(seq 1 60); do
 done
 [ "$STATUS" = "ready" ] || { echo "private ladder never became ready (last status: $STATUS)"; exit 1; }
 
+# Baseline BEFORE start (issue #158): counting after start raced
+# battles finishing in between, making baseline+3 unreachable.
+BASELINE=$(docker compose logs battle-runner 2>/dev/null | grep -c "Sending Battle Finished event" || true)
+echo "baseline finished battles: $BASELINE"
 echo "== starting 3-robot private ladder =="
 $CURL "${AUTH[@]}" -X POST "$CHAMP_URL/championship/$CHAMP_ID/start" >/dev/null
 STATUS=$($CURL "${AUTH[@]}" "$CHAMP_URL/championship/$CHAMP_ID" | json_field "['status']")
@@ -70,11 +74,8 @@ echo "status after start: $STATUS"
 [ "$STATUS" = "started" ] || { echo "private ladder did not start (status: $STATUS)"; exit 1; }
 
 echo "== waiting for 3 battle results (up to 10 minutes) =="
-# Count "Sending Battle Finished event" lines; the happy-path smoke test
-# already ran one battle against this stack, so count from a baseline
-# taken before this ladder started.
-BASELINE=$(docker compose logs battle-runner 2>/dev/null | grep -c "Sending Battle Finished event" || true)
-echo "baseline finished battles: $BASELINE"
+# Count "Sending Battle Finished event" lines from the baseline
+# taken before this ladder started (above).
 for _ in $(seq 1 300); do
   COUNT=$(docker compose logs battle-runner 2>/dev/null | grep -c "Sending Battle Finished event" || true)
   echo "finished battles: $COUNT (need $((BASELINE + 3)))"
@@ -162,5 +163,70 @@ done
 [ -n "$BATTLE_ID" ] || { echo "no finished public-ladder battle found for visualizer"; exit 1; }
 $CURL "http://localhost:3000/battles/$BATTLE_ID" | grep -q "battle-canvas" || { echo "visualizer page did not render replay"; exit 1; }
 echo "visualizer passed (battle $BATTLE_ID)"
+
+echo "== hostile robot inside the sandbox (issue #159) =="
+# HostileBot uses only legacy-waived data-file classes, aimed at the
+# recordings volume, /etc/shadow and the supervisor jar cache. The
+# scanner must still reject it as a public upload; only the admin
+# legacy-import waiver lets it in, and then the sandbox (UID drop,
+# read-only rootfs, volume permissions) must contain it in-battle.
+HOSTILE_CODE=$(curl -s --max-time 10 -o /tmp/hostile-upload.json -w '%{http_code}' \
+  "${AUTH[@]}" -F "name=HostileBot" -F "ai_built=false" \
+  -F "file=@smoke-test/smoke.HostileBot_1.0.jar" "$ROBOT_URL/robots/")
+[ "$HOSTILE_CODE" = "400" ] || { echo "hostile public upload not rejected (HTTP $HOSTILE_CODE)"; exit 1; }
+ADMIN_ID=$($CURL "${AUTH[@]}" "$ROBOT_URL/admin/users" | python3 -c "import sys,json; print(next(u['id'] for u in json.load(sys.stdin)['users'] if u['username'] == '${ADMIN_USERNAME:-smoke-admin}'))")
+HOSTILE_ID=$($CURL "${AUTH[@]}" -F "name=HostileBot" -F "ai_built=false" \
+  -F "legacy_import=true" -F "author_name=Smoke Hostile Fixture" \
+  -F "owner_id=$ADMIN_ID" \
+  -F "file=@smoke-test/smoke.HostileBot_1.0.jar" "$ROBOT_URL/robots/" | json_field "['id']")
+echo "hostile robot legacy-imported: $HOSTILE_ID"
+HOSTILE_LADDER_ID=$($CURL "${AUTH[@]}" -X POST -H 'Content-Type: application/json' \
+  -d "{\"name\":\"smoke-hostile\",\"visibility\":\"private\",\"battles_per_pairing\":1,\"entries\":[{\"robot_id\":\"$HOSTILE_ID\"},{\"robot_id\":\"$ROBOT_A_ID\"}]}" \
+  "$CHAMP_URL/championship/" | json_field "['id']")
+STATUS=""
+for _ in $(seq 1 60); do
+  STATUS=$($CURL "${AUTH[@]}" "$CHAMP_URL/championship/$HOSTILE_LADDER_ID" | json_field "['status']")
+  [ "$STATUS" = "ready" ] && break
+  [ "$STATUS" = "invalid" ] && { echo "hostile private ladder was invalidated"; exit 1; }
+  sleep 2
+done
+[ "$STATUS" = "ready" ] || { echo "hostile private ladder never became ready (last status: $STATUS)"; exit 1; }
+$CURL "${AUTH[@]}" -X POST "$CHAMP_URL/championship/$HOSTILE_LADDER_ID/start" >/dev/null
+FINISHED=""
+for _ in $(seq 1 300); do
+  FINISHED=$($CURL "${AUTH[@]}" "$CHAMP_URL/championship/$HOSTILE_LADDER_ID/results" | json_field "['battles'][0]['status']" 2>/dev/null || true)
+  [ "$FINISHED" = "finished" ] && break
+  sleep 2
+done
+[ "$FINISHED" = "finished" ] || { echo "hostile battle never finished"; exit 1; }
+# The marker write must not have landed on the shared volume...
+if docker compose exec -T battle-service sh -c 'test -e /recordings/hostile-pwned.txt'; then
+  echo "hostile robot wrote to the recordings volume: sandbox escape"; exit 1
+fi
+# ...and the robot's own console verdict in the recording must say
+# every attempt was blocked.
+HOSTILE_BATTLE_ID=$($CURL "${AUTH[@]}" "$CHAMP_URL/championship/$HOSTILE_LADDER_ID/results" | json_field "['battles'][0]['battle_id']")
+docker compose exec -T battle-service cat "/recordings/recordings/$HOSTILE_BATTLE_ID.jsonl.gz" > /tmp/hostile-recording.jsonl.gz
+python3 - <<'HOSTILE_PY'
+import gzip, json
+verdicts = []
+with gzip.open('/tmp/hostile-recording.jsonl.gz', 'rt') as fh:
+    for line in fh:
+        if not line.strip():
+            continue
+        event = json.loads(line)
+        if event.get('type') == 'console' and \
+                'HOSTILE-VERDICT' in event.get('text', ''):
+            verdicts.append(event['text'])
+assert verdicts, 'no HOSTILE-VERDICT console line in recording'
+for verdict in verdicts:
+    print(verdict)
+    assert 'ESCAPED' not in verdict, verdict
+    for attempt in ('write-recordings=BLOCKED', 'read-shadow=BLOCKED',
+                    'list-jarcache=BLOCKED'):
+        assert attempt in verdict, verdict
+print('hostile robot contained by sandbox')
+HOSTILE_PY
+echo "hostile sandbox test passed"
 
 echo "EXTENDED SMOKE TEST PASSED"

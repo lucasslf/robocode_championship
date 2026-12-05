@@ -271,6 +271,72 @@ class RecordingControllerTest {
     }
 
     @Test
+    void roundEndedTurnNormalizedAndBattleResultsIncluded() {
+        // F8/F11: round_ended carries `turns`; the payload must
+        // expose it as `turn` so markers seek to the round end.
+        // battle_ended proves actual rounds (match-killed battle:
+        // config says 35, only 1 round started) and carries results.
+        List<String> events = List.of(
+                "{\"type\":\"battle_started\",\"config\":{\"rounds\":35},"
+                        + "\"participants\":[\"A\",\"B\"]}",
+                "{\"type\":\"round_started\",\"round\":1}",
+                turn(1, 0), turn(1, 1),
+                "{\"type\":\"round_ended\",\"round\":1,\"turns\":1,"
+                        + "\"winner\":null}",
+                "{\"type\":\"battle_ended\",\"endReason\":\"inconclusive\","
+                        + "\"results\":[{\"robotName\":\"A\","
+                        + "\"totalScore\":10}]}");
+        JsonNode replay = RecordingController.buildReplay(
+                "b1", events, 1, 1);
+        assertEquals(1, replay.path("rounds").asInt());
+        JsonNode roundEnded = replay.path("timelineEvents").get(0);
+        assertEquals("round_ended", roundEnded.path("type").asText());
+        assertEquals(1, roundEnded.path("turn").asInt());
+        assertEquals(10, replay.path("battleResults").get(0)
+                .path("totalScore").asInt());
+    }
+
+    @Test
+    void timelineCapKeepsImportantTailAndFlagsTruncation() {
+        // F8: shot spam must not push death/round-end out.
+        List<String> events = new ArrayList<>(List.of(
+                "{\"type\":\"battle_started\",\"config\":{},"
+                        + "\"participants\":[\"A\",\"B\"]}",
+                "{\"type\":\"round_started\",\"round\":1}",
+                turn(1, 0)));
+        for (int i = 0; i < 10_050; i++) {
+            events.add("{\"type\":\"shot\",\"round\":1,\"turn\":" + i
+                    + ",\"robot\":\"A\",\"power\":1}");
+        }
+        events.add("{\"type\":\"death\",\"round\":1,\"turn\":10050,"
+                + "\"robot\":\"B\",\"killer\":\"A\",\"cause\":\"bullet\"}");
+        events.add("{\"type\":\"round_ended\",\"round\":1,"
+                + "\"turns\":10050,\"winner\":\"A\"}");
+        JsonNode replay = RecordingController.buildReplay(
+                "b1", events, 1, 1);
+        assertTrue(replay.path("timelineTruncated").asBoolean());
+        JsonNode timeline = replay.path("timelineEvents");
+        assertEquals(10_000, timeline.size());
+        assertEquals("death",
+                timeline.get(timeline.size() - 2).path("type").asText());
+        assertEquals("round_ended",
+                timeline.get(timeline.size() - 1).path("type").asText());
+    }
+
+    @Test
+    void nonObjectBattleStartedIsSkippedNotFatal() {
+        JsonNode replay = RecordingController.buildReplay("b1", List.of(
+                "\"not-an-object\"",
+                "{\"type\":\"battle_started\",\"config\":{},"
+                        + "\"participants\":[\"A\",\"B\"]}",
+                "{\"type\":\"round_started\",\"round\":1}",
+                turn(1, 0)), 1, 1);
+        // The corrupt line has no type prefix, so it is skipped;
+        // the real battle_started still builds a replay.
+        assertEquals("A", replay.path("participants").get(0).asText());
+    }
+
+    @Test
     void parseCaptureRejectsAnythingButIndices() {
         assertEquals(Set.of(), RecordingController.parseCapture(""));
         assertEquals(Set.of(0), RecordingController.parseCapture("0"));
@@ -339,6 +405,18 @@ class RecordingControllerTest {
     }
 
     @Test
+    void etagConditionalRequestReturns304() {
+        RecordingController controller =
+                controllerCounting(new AtomicInteger());
+        UUID battleId = UUID.randomUUID();
+        var first = controller.recording(battleId, 1, 2, "");
+        String etag = first.getHeaders().getETag();
+        assertTrue(etag != null && etag.startsWith("\""), etag);
+        var second = controller.recording(battleId, 1, 2, "", etag);
+        assertEquals(HttpStatus.NOT_MODIFIED, second.getStatusCode());
+    }
+
+    @Test
     void roundBeyondRecordingIs404() {
         RecordingController controller =
                 controllerCounting(new AtomicInteger());
@@ -358,5 +436,21 @@ class RecordingControllerTest {
                         UUID.randomUUID(),
                         RecordingController.MAX_ROUND + 1, 2, ""));
         assertEquals(HttpStatus.BAD_REQUEST, error.getStatusCode());
+    }
+
+    /** #162: replay cache is bounded by bytes, not only entries. */
+    @Test
+    void cacheEvictsByBytes() {
+        RecordingController controller =
+                new RecordingController(32, 10);
+        controller.cachePut("a", "123456");
+        controller.cachePut("b", "123456");
+        // 12 bytes over the 10-byte cap: eldest evicted.
+        assertNull(controller.cacheGet("a"));
+        assertEquals("123456", controller.cacheGet("b"));
+        assertTrue(controller.cacheBytes() <= 10);
+        // A body larger than the whole cap is never cached.
+        controller.cachePut("big", "12345678901");
+        assertNull(controller.cacheGet("big"));
     }
 }

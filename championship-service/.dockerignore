@@ -1,0 +1,14 @@
+# Prod image must not ship tests/fixtures/local state (issue #159);
+# the Dockerfile COPYs the whole context into /code.
+test
+.venv
+__pycache__
+**/__pycache__
+*.pyc
+.pytest_cache
+.coverage
+coverage-*.xml
+requirements-dev.txt
+db/data
+*.db
+.env

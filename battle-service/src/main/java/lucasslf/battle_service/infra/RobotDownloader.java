@@ -17,8 +17,14 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.FileTime;
 import java.nio.file.attribute.PosixFilePermission;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.EnumSet;
+import java.util.List;
 import java.util.regex.Pattern;
 
 /**
@@ -48,6 +54,12 @@ public class RobotDownloader {
     static final String DEFAULT_ORIGIN = "http://robot-service:8080";
     static final String UPLOAD_PATH = "/_uploads/robots/";
     static final long DEFAULT_MAX_BYTES = 1024L * 1024L;
+    // Jar-cache tmpfs is 512 MiB in prod compose; evict well
+    // before downloads start failing (#162).
+    static final long DEFAULT_CACHE_MAX_BYTES = 384L * 1024 * 1024;
+    // Never evict a jar touched this recently: a queued battle may
+    // still copy it into its sandbox.
+    static final Duration EVICTION_MIN_AGE = Duration.ofHours(1);
     static final int DEFAULT_CONNECT_TIMEOUT_MS = 5_000;
     static final int DEFAULT_READ_TIMEOUT_MS = 15_000;
 
@@ -152,6 +164,10 @@ public class RobotDownloader {
                         StandardCopyOption.REPLACE_EXISTING);
             }
             temp = null;
+            evictOldestJars(baseDir,
+                    envLong("ROBOT_JAR_CACHE_MAX_BYTES",
+                            DEFAULT_CACHE_MAX_BYTES),
+                    target);
         } catch (IOException ex) {
             throw new UncheckedIOException(
                     "Failed to download robot " + fileName
@@ -164,6 +180,73 @@ public class RobotDownloader {
                     // Best effort: a stray temp file is harmless.
                 }
             }
+        }
+    }
+
+    /**
+     * Evict oldest cached jars until the cache is within
+     * {@code maxBytes} (#162). The just-downloaded jar and jars
+     * touched within {@link #EVICTION_MIN_AGE} are never evicted,
+     * so the cap can be exceeded temporarily rather than pulling a
+     * jar from under a queued battle. Best-effort.
+     */
+    static void evictOldestJars(Path baseDir, long maxBytes,
+                                Path keep) {
+        try {
+            List<Path> jars = new ArrayList<>();
+            long total = 0;
+            try (var entries = Files.list(baseDir)) {
+                for (Path entry : entries.toList()) {
+                    if (Files.isRegularFile(entry)
+                            && entry.getFileName().toString()
+                                    .endsWith(".jar")) {
+                        jars.add(entry);
+                        total += Files.size(entry);
+                    }
+                }
+            }
+            if (total <= maxBytes) {
+                return;
+            }
+            jars.sort(Comparator.comparing(
+                    RobotDownloader::lastModifiedQuietly));
+            Instant cutoff = Instant.now().minus(EVICTION_MIN_AGE);
+            for (Path jar : jars) {
+                if (total <= maxBytes) {
+                    break;
+                }
+                if (jar.equals(keep)
+                        || lastModifiedQuietly(jar).isAfter(cutoff)) {
+                    continue;
+                }
+                long size = Files.size(jar);
+                if (Files.deleteIfExists(jar)) {
+                    total -= size;
+                    System.out.println("Evicted cached jar " + jar
+                            + " (jar cache over " + maxBytes
+                            + " bytes)");
+                }
+            }
+        } catch (Exception e) {
+            System.err.println("Jar cache eviction failed: " + e);
+        }
+    }
+
+    private static Instant lastModifiedQuietly(Path path) {
+        try {
+            return Files.getLastModifiedTime(path).toInstant();
+        } catch (IOException e) {
+            return Instant.EPOCH;
+        }
+    }
+
+    /** Mark a cached jar recently used, for eviction ordering. */
+    public static void touchCachedJar(Path jar) {
+        try {
+            Files.setLastModifiedTime(
+                    jar, FileTime.from(Instant.now()));
+        } catch (Exception ignored) {
+            // Best-effort LRU hint only.
         }
     }
 

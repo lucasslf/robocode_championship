@@ -30,8 +30,9 @@ import java.util.UUID;
  * <p>Runs against the active {@link RecordingStore} (slice 6):
  * object/filesystem recordings list by last-modified, and the
  * composite store also ages out legacy Mongo recordings under the
- * same policy. Quarantined recordings are not listed and are not
- * pruned here (anti-cheat review owns them).
+ * same policy. Quarantined recordings get their own, longer
+ * policy (#162): they were never pruned, so a robot forcing
+ * invalid recordings grew quarantine storage unbounded.
  */
 @Component
 @lucasslf.battle_service.ApiRole
@@ -43,6 +44,8 @@ public class RecordingRetentionService {
     private final RecordingStore recordingStore;
     private final long keepDays;
     private final long maxRecordings;
+    private final long quarantineKeepDays;
+    private final long quarantineMaxRecordings;
 
     @Autowired
     public RecordingRetentionService(
@@ -50,10 +53,21 @@ public class RecordingRetentionService {
             @Value("${battle.recording.retention.keep-days:30}")
             long keepDays,
             @Value("${battle.recording.retention.max-recordings:500}")
-            long maxRecordings) {
+            long maxRecordings,
+            @Value("${battle.recording.retention.quarantine-keep-days:90}")
+            long quarantineKeepDays,
+            @Value("${battle.recording.retention.quarantine-max-recordings:100}")
+            long quarantineMaxRecordings) {
         this.recordingStore = recordingStore;
         this.keepDays = keepDays;
         this.maxRecordings = maxRecordings;
+        this.quarantineKeepDays = quarantineKeepDays;
+        this.quarantineMaxRecordings = quarantineMaxRecordings;
+    }
+
+    RecordingRetentionService(RecordingStore recordingStore,
+                              long keepDays, long maxRecordings) {
+        this(recordingStore, keepDays, maxRecordings, 90, 100);
     }
 
     @Scheduled(
@@ -74,28 +88,46 @@ public class RecordingRetentionService {
     /** Delete recordings outside the retention policy. Returns how
      * many battles' recordings were deleted. */
     public int prune() {
-        if (keepDays <= 0 && maxRecordings <= 0) {
+        int deleted = pruneKind(false);
+        pruneKind(true);
+        return deleted;
+    }
+
+    private int pruneKind(boolean quarantine) {
+        long kindKeepDays = quarantine ? quarantineKeepDays : keepDays;
+        long kindMax = quarantine
+                ? quarantineMaxRecordings : maxRecordings;
+        if (kindKeepDays <= 0 && kindMax <= 0) {
             return 0;
         }
-        List<RecordingInfo> recordings = recordingStore.list();
+        List<RecordingInfo> recordings = quarantine
+                ? recordingStore.listQuarantine()
+                : recordingStore.list();
         List<String> expired = selectExpired(
-                recordings, Instant.now(), keepDays, maxRecordings);
+                recordings, Instant.now(), kindKeepDays, kindMax);
         int deleted = 0;
         for (String battleId : expired) {
             try {
-                recordingStore.delete(UUID.fromString(battleId));
+                if (quarantine) {
+                    recordingStore.deleteQuarantine(
+                            UUID.fromString(battleId));
+                } else {
+                    recordingStore.delete(UUID.fromString(battleId));
+                }
                 deleted++;
             } catch (Exception e) {
                 // One bad delete must not block the rest; the next
                 // scheduled run retries it.
-                log.warn("Recording retention: failed to delete {}",
+                log.warn("Recording retention: failed to delete {} {}",
+                        quarantine ? "quarantined recording" : "recording",
                         battleId, e);
             }
         }
         if (deleted > 0) {
-            log.info("Recording retention: deleted {} recordings, "
+            log.info("Recording retention: deleted {} {} recordings, "
                             + "{} remain",
-                    deleted, recordings.size() - deleted);
+                    deleted, quarantine ? "quarantined" : "regular",
+                    recordings.size() - deleted);
         }
         return deleted;
     }

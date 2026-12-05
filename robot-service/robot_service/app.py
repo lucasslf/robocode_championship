@@ -30,7 +30,8 @@ with app.app_context():
     from robot_service.infra.db import db
     from robot_service.infra.migrate import run_migrations
     from robot_service.service.auth import seed_admin_from_env
-    from robot_service.service.robot import backfill_missing_jar_hashes
+    from robot_service.service.robot import (
+        backfill_missing_jar_hashes, sweep_orphan_robot_files)
     from sqlalchemy.exc import OperationalError
     for attempt in range(30):
         try:
@@ -38,6 +39,8 @@ with app.app_context():
             # Slice 3: re-hash pre-existing jars so every version
             # carries a recorded SHA-256 for battle verification.
             backfill_missing_jar_hashes()
+            # Orphan jars bypass the storage quota (#162).
+            sweep_orphan_robot_files()
             seed_admin_from_env()
             break
         except OperationalError:
