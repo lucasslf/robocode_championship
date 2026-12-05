@@ -1,6 +1,7 @@
 import Link from "next/link";
 
 import type { PublicLadder, PublicLadderStanding } from "@/lib/api";
+import { attributionLabel } from "@/lib/attribution";
 
 import { EmptyState } from "./PageState";
 import { ResponsiveTable } from "./ResponsiveTable";
@@ -34,7 +35,7 @@ function DivisionTable({
               <tr>
                 <th scope="col">Rank</th>
                 <th scope="col">Robot</th>
-                <th scope="col">Owner</th>
+                <th scope="col">Owner / author</th>
                 <th scope="col">Rank score</th>
                 <th scope="col">APS</th>
                 <th scope="col">Pairings</th>
@@ -85,7 +86,7 @@ function DivisionTable({
                       </>
                     ) : null}
                   </td>
-                  <td>{row.owner_username ?? "—"}</td>
+                  <td>{attributionLabel(row)}</td>
                   <td>
                     {row.rank_score === null ? "—" : row.rank_score.toFixed(1)}
                   </td>

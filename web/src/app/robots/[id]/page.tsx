@@ -12,6 +12,7 @@ import {
   getRobot,
   listVersions,
 } from "@/lib/api";
+import { attributionLabel } from "@/lib/attribution";
 import { getCurrentUser } from "@/lib/session";
 
 import { activateVersionAction, deleteRobotAction } from "../../actions";
@@ -68,6 +69,12 @@ export default async function RobotPage({
               ? "Private ladders allowed"
               : "Private ladders not allowed"}
           </span>
+        </p>
+        <p className="muted">
+          Owner / author: {attributionLabel(robot)}
+          {robot.unclaimed
+            ? " — legacy robot, not yet claimed by its author"
+            : ""}
         </p>
         <p className="muted">
           Active version: {robot.active_version?.version_label ?? "none"}

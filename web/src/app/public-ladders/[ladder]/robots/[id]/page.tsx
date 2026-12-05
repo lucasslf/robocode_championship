@@ -5,6 +5,7 @@ import { notFound } from "next/navigation";
 import { EmptyState } from "@/components/PageState";
 import { ResponsiveTable } from "@/components/ResponsiveTable";
 import { ApiError, getPublicLadderRobotDetails } from "@/lib/api";
+import { attributionLabel } from "@/lib/attribution";
 
 export const metadata: Metadata = { title: "Robot standings detail" };
 
@@ -48,7 +49,7 @@ export default async function PublicLadderRobotPage({
           {robot.rank_score === null
             ? "unranked (no battles yet)"
             : `rank #${robot.rank} by rank score ${robot.rank_score.toFixed(1)} (coverage-adjusted APS)`}{" "}
-          · owner {robot.owner_username ?? "—"}
+          · owner / author {attributionLabel(robot)}
           {robot.provisional && robot.rank_score !== null ? ` · provisional (faced ${robot.pairings} of ${robot.pairings_possible} opponents)` : ""}
         </p>
         <p className="tip">

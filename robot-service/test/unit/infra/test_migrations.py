@@ -43,7 +43,7 @@ def _upgrade_old_schema(engine):
     columns = {c['name'] for c in inspect(engine).get_columns('robot')}
     assert {'owner_id', 'ai_built', 'ladder_participation',
             'private_ladder_allowed', 'created_at',
-            'deleted_at'} <= columns
+            'deleted_at', 'author_name'} <= columns
     version_columns = {c['name'] for c in
                        inspect(engine).get_columns('robot_version')}
     assert 'jar_sha256' in version_columns
@@ -56,7 +56,7 @@ def _upgrade_old_schema(engine):
         assert conn.execute(text(
             "SELECT name FROM robot WHERE name='OldBot'")).scalar() == 'OldBot'
         assert conn.execute(text(
-            'SELECT version_num FROM alembic_version')).scalar() == '0001'
+            'SELECT version_num FROM alembic_version')).scalar() == '0002'
 
 def test_upgrade_old_schema_sqlite(tmp_path):
     _upgrade_old_schema(create_engine('sqlite:///' + str(tmp_path / 'old.db')))
