@@ -85,6 +85,22 @@ class RobotVersion(db.Model):
     # slice 3). Nullable: versions uploaded before this column
     # existed are backfilled from the stored jar on startup.
     jar_sha256 = db.Column(db.VARCHAR(64), nullable=True)
+    # Upload idempotency (docs/agentic-cli.md): when the uploader
+    # sends an Idempotency-Key, (upload_actor_id, key) identifies
+    # the request and the fingerprint pins its payload, so an agent
+    # retry returns this version instead of creating a duplicate
+    # robot/version. All three null for uploads without a key
+    # (e.g. the web UI). The actor is the authenticated uploader,
+    # which may differ from the robot owner only for admin legacy
+    # imports.
+    upload_actor_id = db.Column(UUID, nullable=True)
+    upload_idempotency_key = db.Column(db.VARCHAR(128), nullable=True)
+    upload_fingerprint = db.Column(db.VARCHAR(64), nullable=True)
+    __table_args__ = (
+        db.UniqueConstraint(
+            'upload_actor_id', 'upload_idempotency_key',
+            name='uq_robot_version_upload_idempotency'),
+    )
     # Exactly one active version per robot (enforced in the service).
     is_active = db.Column(db.Boolean, nullable=False, default=False)
     created_at = db.Column(db.DateTime, nullable=False, default=_utcnow)
