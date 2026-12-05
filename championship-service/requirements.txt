@@ -12,7 +12,7 @@ pytest==9.2.0
 
 kafka-python-ng==2.2.2
 
-lazy-object-proxy==1.5.2
+lazy-object-proxy==1.13.0
 
 # Needed by PyMySQL for MySQL 8.4 caching_sha2_password auth (RSA key exchange)
 cryptography==51.0.0
