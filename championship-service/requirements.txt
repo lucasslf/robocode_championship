@@ -27,7 +27,7 @@ itsdangerous==2.2.0
     # via flask
 jinja2==3.1.6
     # via flask
-kafka-python-ng==2.2.2
+kafka-python-ng==2.2.3
     # via -r /tmp/direct-requirements.txt
 lazy-object-proxy==1.13.0
     # via -r /tmp/direct-requirements.txt
