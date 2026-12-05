@@ -304,6 +304,15 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
         consoleOut.flush();
     }
 
+    /**
+     * This robot's bounded console capture: {@code robot.out} and,
+     * via {@link RobotOutputGuard}, the robot thread group's
+     * {@code System.out}/{@code System.err} writes.
+     */
+    PrintStream consoleOut() {
+        return consoleOut;
+    }
+
     Map<String, String> debugPropertiesSnapshot() {
         synchronized (engine.lock) {
             return new HashMap<>(debugProperties);
@@ -384,8 +393,13 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
                     robotClass.getClassLoader());
             try {
                 robot = robotClass.getDeclaredConstructor().newInstance();
-            } catch (ReflectiveOperationException e) {
-                throw new IllegalStateException("cannot re-instantiate robot " + robotClass.getName(), e);
+            } catch (ReflectiveOperationException | RuntimeException
+                    | Error e) {
+                // Constructor throwables arrive wrapped in
+                // InvocationTargetException; linkage Errors do not.
+                // Either way this robot cannot start the round —
+                // the engine attributes it by host index (#149).
+                throw new IllegalStateException("cannot re-instantiate robot " + identity, e);
             } finally {
                 Thread.currentThread().setContextClassLoader(previousTccl);
             }

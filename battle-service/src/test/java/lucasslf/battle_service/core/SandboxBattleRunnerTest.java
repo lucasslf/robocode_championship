@@ -740,6 +740,78 @@ class SandboxBattleRunnerTest {
                         participants);
         assertEquals(BattleFailureException.Kind.UNATTRIBUTABLE_AFTER_START,
                 failure.kind());
+
+        // Issue #149: per-round re-instantiation failure attributes
+        // to the culprit (previously matched no pattern).
+        Files.writeString(stderr,
+                "battle failed: cannot re-instantiate robot test.B: boom");
+        assertEquals(1, SandboxBattleRunner.faultRobotIndex(
+                stderr, recording, participants));
+
+        // Trailing robot_error OOM: the named robot may be the
+        // victim of the opponent's allocation — unattributable.
+        Files.writeString(stderr, "some unrelated crash");
+        Files.writeString(recording,
+                "{\"type\":\"robot_error\",\"robot\":\"test.A\","
+                        + "\"error\":\"java.lang.OutOfMemoryError: "
+                        + "Java heap space\"}\n");
+        assertEquals(-1, SandboxBattleRunner.faultRobotIndex(
+                stderr, recording, participants));
+    }
+
+    /**
+     * Issue #149: structured engine markers attribute sabotage to
+     * the culprit alone, mirror pairings included; a shared
+     * classname alone names nobody.
+     */
+    @Test
+    void faultAttributionMarkersAndMirror(@TempDir Path tempDir)
+            throws Exception {
+        List<String> mirror = List.of("test.Mirror#1", "test.Mirror#2");
+        Path stderr = tempDir.resolve("stderr.log");
+        Path recording = tempDir.resolve("recording.jsonl");
+        Files.writeString(recording, "{\"type\":\"turn\"}\n");
+
+        // ROBOT_FAULT index marker: mirror-safe.
+        Files.writeString(stderr,
+                "ROBOT_CONTEXT index=1 phase=load\n"
+                        + "ROBOT_CONTEXT index=-1 phase=engine\n"
+                        + "battle failed: ROBOT_FAULT index=1 "
+                        + "reason=instantiate: cannot instantiate "
+                        + "robot /tmp/robot2.jar: boom\n");
+        assertEquals(1, SandboxBattleRunner.faultRobotIndex(
+                stderr, recording, mirror));
+
+        // Died inside robot 0's constructor: context never cleared.
+        Files.writeString(stderr,
+                "ROBOT_CONTEXT index=0 phase=load\n"
+                        + "ROBOT_CONTEXT index=-1 phase=engine\n"
+                        + "ROBOT_CONTEXT index=0 phase=reset\n");
+        assertEquals(0, SandboxBattleRunner.faultRobotIndex(
+                stderr, recording, mirror));
+
+        // Context cleared: death was in engine code, unattributable.
+        Files.writeString(stderr,
+                "ROBOT_CONTEXT index=0 phase=reset\n"
+                        + "ROBOT_CONTEXT index=-1 phase=engine\n");
+        assertEquals(-1, SandboxBattleRunner.faultRobotIndex(
+                stderr, recording, mirror));
+
+        // Legacy mirror evidence: identity and jar copy attribute,
+        // the shared classname alone does not.
+        Files.writeString(stderr,
+                "cannot re-instantiate robot test.Mirror#2: boom");
+        assertEquals(1, SandboxBattleRunner.faultRobotIndex(
+                stderr, recording, mirror));
+        Files.writeString(stderr,
+                "cannot instantiate robot test.Mirror "
+                        + "from /tmp/battle/robot2.jar");
+        assertEquals(1, SandboxBattleRunner.faultRobotIndex(
+                stderr, recording, mirror));
+        Files.writeString(stderr,
+                "cannot instantiate robot test.Mirror: boom");
+        assertEquals(-1, SandboxBattleRunner.faultRobotIndex(
+                stderr, recording, mirror));
     }
 
     /** Issue #87: same-classname jars get distinct identities. */

@@ -1511,11 +1511,13 @@ final class SandboxBattleRunner {
 
     /**
      * Classifies a failure after the sandbox started. Attribution
-     * is best-effort from supervisor-visible evidence: an
-     * instantiate failure naming a robot in stderr, or a trailing
-     * robot_error recording event naming one. Attributed failures
-     * forfeit that robot; the rest are double forfeits. Either way
-     * the battle finishes with a result — never void/reroll.
+     * is best-effort from supervisor-visible evidence (see
+     * {@link #faultRobotIndex}): the engine's structured fault /
+     * robot-context markers on stderr, an instantiate failure
+     * naming a robot, or a trailing robot_error recording event.
+     * Attributed failures forfeit that robot only; the rest are
+     * double forfeits. Either way the battle finishes with a
+     * result — never void/reroll.
      */
     static BattleFailureException afterStartFailure(
             String reason, String message, Path stderrFile,
@@ -1528,23 +1530,72 @@ final class SandboxBattleRunner {
         return BattleFailureException.unattributable(reason, message);
     }
 
+    /**
+     * Attributes an after-start failure to one participant, or -1
+     * when the evidence cannot name a culprit (double forfeit).
+     * Evidence, strongest first (issue #149):
+     *
+     * <ol>
+     *   <li>{@code ROBOT_FAULT index=<i>} — the engine's structured
+     *       marker for a load/re-instantiation failure. Index-based,
+     *       so mirror pairings (same classname both sides) attribute
+     *       correctly where a name match cannot.</li>
+     *   <li>Last {@code ROBOT_CONTEXT index=<i>} with no clear
+     *       marker after it — the sandbox died (timeout, OOM,
+     *       crash) while the engine thread was inside that robot's
+     *       static initializer or constructor.</li>
+     *   <li>Legacy instantiate/re-instantiate messages naming a
+     *       participant identity, an unambiguous classname, or the
+     *       private jar copy ({@code robot1.jar}/{@code robot2.jar}).</li>
+     *   <li>Trailing {@code robot_error} recording event naming a
+     *       participant — except {@code OutOfMemoryError}, where the
+     *       named robot may be the victim of the opponent's
+     *       allocation, not the culprit.</li>
+     * </ol>
+     *
+     * <p>Stderr evidence is trustworthy because the engine routes
+     * robot-written stdout/stderr to the robot's console capture
+     * (RobotOutputGuard): a robot cannot forge a marker or an
+     * instantiate line onto the real stderr, print a fake
+     * BattleResult onto stdout, close the engine's streams, or
+     * flood them — those sabotage paths no longer reach the
+     * supervisor at all. What remains unattributable is a failure
+     * with no culprit evidence (e.g. heap exhaustion surfacing on
+     * the engine thread mid-battle): double forfeit, documented
+     * Phase-1 residual of the shared-JVM design.
+     */
     static int faultRobotIndex(Path stderrFile, Path recordingFile,
                                List<String> expectedParticipants) {
         String stderr = readTail(stderrFile, 64 * 1024);
-        for (int i = 0; i < expectedParticipants.size(); i++) {
-            if (stderr.contains("cannot instantiate robot "
-                    + expectedParticipants.get(i))) {
-                return i;
-            }
+        int fault = markerIndex(stderr, "ROBOT_FAULT index=",
+                expectedParticipants.size());
+        if (fault >= 0) {
+            return fault;
+        }
+        int context = lastContextIndex(stderr,
+                expectedParticipants.size());
+        if (context >= 0) {
+            return context;
+        }
+        int legacy = legacyInstantiateIndex(stderr,
+                expectedParticipants);
+        if (legacy >= 0) {
+            return legacy;
         }
         // Trailing robot_error: the last recording event names the
         // robot whose thread died at the end of the battle.
         String lastLine = lastLine(recordingFile);
         if (lastLine != null && lastLine.contains("\"robot_error\"")) {
             try {
-                String robot = MAPPER.readTree(lastLine)
-                        .path("robot").asText();
-                int index = expectedParticipants.indexOf(robot);
+                JsonNode event = MAPPER.readTree(lastLine);
+                String error = event.path("error").asText();
+                if (error.contains("OutOfMemoryError")) {
+                    // The allocator is unknown; the named robot may
+                    // be the victim. Do not forfeit it alone.
+                    return -1;
+                }
+                int index = expectedParticipants.indexOf(
+                        event.path("robot").asText());
                 if (index >= 0) {
                     return index;
                 }
@@ -1553,6 +1604,145 @@ final class SandboxBattleRunner {
             }
         }
         return -1;
+    }
+
+    /**
+     * Last {@code <prefix><index>} marker in stderr naming a valid
+     * participant, or -1. Markers appear at line starts (engine
+     * diagnostics) or after the {@code battle failed: } prefix.
+     */
+    private static int markerIndex(String stderr, String prefix,
+                                   int participants) {
+        int found = -1;
+        int from = 0;
+        while (true) {
+            int at = stderr.indexOf(prefix, from);
+            if (at < 0) {
+                return found;
+            }
+            int index = parseMarkerIndex(stderr, at + prefix.length());
+            if (index >= 0 && index < participants) {
+                found = index;
+            }
+            from = at + prefix.length();
+        }
+    }
+
+    /**
+     * The robot context the sandbox died in: the last
+     * {@code ROBOT_CONTEXT} marker's index, where -1 (cleared,
+     * engine code) and out-of-range values mean no culprit.
+     */
+    private static int lastContextIndex(String stderr, int participants) {
+        String prefix = "ROBOT_CONTEXT index=";
+        int at = stderr.lastIndexOf(prefix);
+        if (at < 0) {
+            return -1;
+        }
+        int index = parseMarkerIndex(stderr, at + prefix.length());
+        return index >= 0 && index < participants ? index : -1;
+    }
+
+    /** Parses an optionally negative integer at {@code from}. */
+    private static int parseMarkerIndex(String text, int from) {
+        int i = from;
+        boolean negative = i < text.length() && text.charAt(i) == '-';
+        if (negative) {
+            i++;
+        }
+        int value = 0;
+        boolean digits = false;
+        while (i < text.length() && Character.isDigit(text.charAt(i))) {
+            value = value * 10 + (text.charAt(i) - '0');
+            digits = true;
+            i++;
+            if (value > 1000) {
+                return -1;
+            }
+        }
+        return digits ? (negative ? -value : value) : -1;
+    }
+
+    /**
+     * Pre-marker instantiate evidence: "cannot instantiate robot
+     * X" / "cannot re-instantiate robot X" where X is a participant
+     * identity ({@code test.Mirror#2}), an unambiguous classname
+     * (not shared by both participants), or the message names the
+     * private jar copy the supervisor made ({@code robot1.jar} is
+     * participant 0). A shared classname alone names nobody.
+     */
+    private static int legacyInstantiateIndex(
+            String stderr, List<String> expectedParticipants) {
+        for (String verb : List.of("cannot instantiate robot ",
+                "cannot re-instantiate robot ")) {
+            int from = 0;
+            while (true) {
+                int at = stderr.indexOf(verb, from);
+                if (at < 0) {
+                    break;
+                }
+                String rest = stderr.substring(at + verb.length());
+                int index = instantiateNameIndex(rest,
+                        expectedParticipants);
+                if (index >= 0) {
+                    return index;
+                }
+                from = at + verb.length();
+            }
+        }
+        return -1;
+    }
+
+    private static int instantiateNameIndex(
+            String rest, List<String> expectedParticipants) {
+        for (int i = 0; i < expectedParticipants.size(); i++) {
+            String identity = expectedParticipants.get(i);
+            if (rest.startsWith(identity)
+                    && isNameBoundary(rest, identity.length())) {
+                return i;
+            }
+        }
+        // Classname without the mirror suffix: only when it names
+        // exactly one participant.
+        int match = -1;
+        for (int i = 0; i < expectedParticipants.size(); i++) {
+            String className = classNameOf(
+                    expectedParticipants.get(i), i);
+            if (rest.startsWith(className)
+                    && isNameBoundary(rest, className.length())) {
+                if (match >= 0) {
+                    match = -1;
+                    break;
+                }
+                match = i;
+            }
+        }
+        if (match >= 0) {
+            return match;
+        }
+        // "cannot instantiate robot <class> from .../robot2.jar":
+        // the supervisor's private jar copies are per-participant.
+        for (int i = 0; i < expectedParticipants.size(); i++) {
+            if (rest.contains("robot" + (i + 1) + ".jar")) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    /** Strips the {@code #<index+1>} mirror suffix, if present. */
+    private static String classNameOf(String identity, int index) {
+        String suffix = "#" + (index + 1);
+        return identity.endsWith(suffix)
+                ? identity.substring(0, identity.length() - suffix.length())
+                : identity;
+    }
+
+    private static boolean isNameBoundary(String text, int length) {
+        return length >= text.length()
+                || !Character.isJavaIdentifierPart(text.charAt(length))
+                        && text.charAt(length) != '.'
+                        && text.charAt(length) != '#';
     }
 
     private static String readTail(Path file, int maxBytes) {

@@ -38,6 +38,15 @@ import lucasslf.battle_engine.recording.RecordingWriter;
  * <p>With no {@code --recording}, the recording is discarded (the
  * results are still printed). Exit code 0 on a completed battle,
  * 1 on bad arguments, 2 on a battle error.
+ *
+ * <p>The real stdout/stderr are reserved for the engine before
+ * any robot code runs ({@link RobotOutputGuard}, issue #149):
+ * robot {@code System.out}/{@code System.err} writes route to the
+ * robot's console capture, so a fake {@code BattleResult} line, a
+ * closed stream, or a forged fault marker cannot reach the
+ * supervisor. Results and errors print to the saved real streams;
+ * robot-context markers on the real stderr let the supervisor
+ * attribute a load/constructor hang or crash to the culprit alone.
  */
 public final class DemoBattle {
 
@@ -52,22 +61,29 @@ public final class DemoBattle {
     }
 
     public static void main(String[] args) {
+        // Reserve the real streams for the engine for the whole
+        // process lifetime (never restored: a zombie robot thread
+        // must not regain them after the battle).
+        RobotOutputGuard guard = RobotOutputGuard.install(true);
         try {
-            run(args);
+            run(args, guard);
         } catch (IllegalArgumentException e) {
-            System.err.println("usage: DemoBattle <battleId> <robotJar1> [<robotJar2> ...] "
+            guard.realErr.println("usage: DemoBattle <battleId> <robotJar1> [<robotJar2> ...] "
                     + "[--seed-stdin] [--rounds N] [--width N] [--height N] "
                     + "[--max-turns N] [--recording file.jsonl]");
-            System.err.println("error: " + e.getMessage());
+            guard.realErr.println("error: " + e.getMessage());
             System.exit(1);
         } catch (Exception e) {
-            System.err.println("battle failed: " + e);
-            e.printStackTrace(System.err);
+            // RobotFaultException messages carry the structured
+            // ROBOT_FAULT marker the supervisor attributes from.
+            guard.realErr.println("battle failed: " + e);
+            e.printStackTrace(guard.realErr);
             System.exit(2);
         }
     }
 
-    private static void run(String[] args) throws Exception {
+    private static void run(String[] args, RobotOutputGuard guard)
+            throws Exception {
         List<String> jars = new ArrayList<>();
         UUID battleId = null;
         BattleConfig.Builder config = BattleConfig.builder();
@@ -138,8 +154,9 @@ public final class DemoBattle {
             BattleEngine engine = new BattleEngine(battleId, config.build(), recording);
             List<BattleResult> results = engine.runBattle(specs);
             for (BattleResult result : results) {
-                System.out.println(result);
+                guard.realOut.println(result);
             }
+            guard.realOut.flush();
         }
     }
 
