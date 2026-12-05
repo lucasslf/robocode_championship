@@ -358,6 +358,8 @@ jobs:
           assert env['battle-runner']['BATTLE_SANDBOX_ISOLATION'] == 'required'
           assert env['battle-runner']['BATTLE_SANDBOX_FIREWALL'] == 'required'
           assert env['battle-runner']['BATTLE_ALLOW_IN_PROCESS_BATTLES'] == 'false'
+          # Phase 2 kill-switch defaults off in prod render.
+          assert env['battle-runner']['PHASE2_ROBOTS_ENABLED'] == 'false'
           print('prod compose ok:', published)
           PYEOF
 

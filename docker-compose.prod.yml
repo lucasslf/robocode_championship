@@ -101,6 +101,10 @@ services:
             # (docs/public-launch-checklist.md section 3). Web UI
             # follows via GET /auth/registration-config.
             - REGISTRATION_INVITE_REQUIRED=${REGISTRATION_INVITE_REQUIRED:-true}
+            # Claim/correction/takedown contact (email or https
+            # URL); empty = unpublished launch gate. Web UI reads
+            # it via GET /auth/contact-config.
+            - SUPPORT_CONTACT=${SUPPORT_CONTACT:-}
             - LOGIN_RATE_LIMIT_PER_MINUTE=${LOGIN_RATE_LIMIT_PER_MINUTE:-20}
             - REGISTER_RATE_LIMIT_PER_HOUR=${REGISTER_RATE_LIMIT_PER_HOUR:-20}
             - API_KEY_RATE_LIMIT_PER_MINUTE=${API_KEY_RATE_LIMIT_PER_MINUTE:-600}
@@ -224,6 +228,11 @@ services:
             # docker-compose.yml).
             - BATTLE_SANDBOX_FIREWALL=required
             - BATTLE_ALLOW_IN_PROCESS_BATTLES=false
+            # Phase 2 kill-switch (docs/phase2-design.md): default
+            # false, and prod stays false until Phase 2 is
+            # deliberately enabled in the host .env. While off, no
+            # Phase 2 protocol path is reachable in the runner.
+            - PHASE2_ROBOTS_ENABLED=${PHASE2_ROBOTS_ENABLED:-false}
             - BATTLE_QUEUE_CAPACITY=${BATTLE_QUEUE_CAPACITY:-512}
             - ROBOT_JAR_CACHE_MAX_BYTES=${ROBOT_JAR_CACHE_MAX_BYTES:-402653184}
             - EVENT_SIGNING_KEYS=${EVENT_SIGNING_KEYS:?set EVENT_SIGNING_KEYS in .env}

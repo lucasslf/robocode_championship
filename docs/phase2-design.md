@@ -1,9 +1,44 @@
 # Phase 2 design — out-of-process robots, per-turn protocol, Python SDK
 
-Status: proposal, 2026-12-05. Design only; no implementation is
-authorized by this document alone. Companion to
-`docs/battle-runner-service.md`, whose contract (signed requests,
-lease-bound signed results, recordings to object storage) this
+Status: proposal, 2026-12-05. Slice 1 (protocol + conformance)
+implemented 2026-12-05: framing, strict-JSON codec for
+hello/ready/shutdown/turn/intent, and the trusted-side intent gate
+(seq/nonce, scan-assist eligibility, clamping to the effective
+intent) in `battle-engine`'s `lucasslf.battle_engine.protocol`
+package, with golden-frame, malformed-corpus, and mutation-fuzz
+tests. It is not wired into the Phase 1 battle path and changes no
+ranked behaviour; slices 0 and 2-5 remain unimplemented, so the
+hard gate below is exactly as closed as before. Slice-1 naming
+decisions where this document left the wire shape open: the status
+snapshot is the turn frame's `status` field (no `status` event
+entry); `maxTurnRate` is radians like every wire angle;
+`stop(overwrite)` is expressed as `stop` plus zero move/turns;
+`round_ended`/`battle_ended` results payloads and the
+`round_start`/`round_end`/`battle_end` lifecycle frames are
+deferred to slice 2 rather than invented here. No implementation
+beyond slice 1 is authorized by this document alone.
+
+**Kill-switch:** `PHASE2_ROBOTS_ENABLED` (default `false`, wired
+to battle-runner in compose) gates every Phase 2 path. While off —
+including unset or invalid values, which fail closed — every
+public entry point of the slice-1 protocol package (frame codec,
+message codec, intent gate, version negotiation) refuses with
+`IllegalStateException`, so no Phase 2 path is reachable and
+Phase 1 behaviour is unchanged. Enabling it today only unblocks
+that codec surface; it does not wire Phase 2 into battles,
+uploads, or scheduling. Each later slice must check this same
+flag in its own service before adding a Phase 2 path there
+(upload acceptance in robot-service, scheduling in
+championship-service, supervisor spawn in battle-runner), the
+supervisor must pass `PHASE2_ROBOTS_ENABLED=true` explicitly into
+a robot sandbox only when enabled (the scrubbed sandbox
+environment otherwise keeps the protocol blocked inside the
+sandbox too), and a blocked Phase 2 battle must never fall back
+to the in-JVM Phase 1 path as ranked.
+
+Companion to `docs/battle-runner-service.md`, whose contract
+(signed requests, lease-bound signed results, recordings to
+object storage) this
 design keeps unchanged. Where the two disagree, this document is
 the newer statement of the Phase 2 parts and the battle-runner
 document should be updated in the implementation slice that lands
@@ -681,10 +716,13 @@ may pull it forward explicitly; this document does not.
    engine; measure IPC overhead, frame sizes, startup time,
    per-robot memory. Exit: section 9 numbers measured, encoding
    decision confirmed or changed.
-1. **Protocol + conformance.** This spec as test vectors:
-   golden frames, malformed-frame corpus, parser fuzzing in CI;
-   split `RobotHost` into engine-side state vs peer interface
-   with no behaviour change (engine self-tests green).
+1. **Protocol + conformance** (done 2026-12-05, except the
+   `RobotHost` split, deferred to slice 2 where the shim needs it;
+   mutation fuzzing runs in the engine self-test CI already runs).
+   This spec as test vectors: golden frames, malformed-frame
+   corpus, parser fuzzing in CI; split `RobotHost` into
+   engine-side state vs peer interface with no behaviour change
+   (engine self-tests green).
 2. **Java per-robot sandbox.** Supervisor runs the engine;
    each jar in its own sandbox behind the shim. Shadow battles
    against the in-JVM path (statistical comparison; intent

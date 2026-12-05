@@ -44,7 +44,7 @@ export default async function HomePage({
 
   return (
     <div className="stack">
-      <section className="card">
+      <section className="card hero">
         <h1>Robot tank ladders</h1>
         <p>
           Upload a robot jar, qualify through the access division, and fight
@@ -55,18 +55,22 @@ export default async function HomePage({
           New here? Start with <Link href="/help">Help</Link> for the
           difference between public and private ladders.
         </p>
-        {user ? (
-          <Link className="button" href="/robots">
-            Go to my robots
-          </Link>
-        ) : (
-          <p>
-            <Link className="button" href="/login">
-              Log in
-            </Link>{" "}
-            <Link href="/register">{registerLinkLabel(inviteRequired)}</Link>
-          </p>
-        )}
+        <p className="hero-actions">
+          {user ? (
+            <Link className="button" href="/robots">
+              Go to my robots
+            </Link>
+          ) : (
+            <>
+              <Link className="button" href="/login">
+                Log in
+              </Link>
+              <Link className="button secondary" href="/register">
+                {registerLinkLabel(inviteRequired)}
+              </Link>
+            </>
+          )}
+        </p>
       </section>
 
       <section aria-labelledby="standings-heading" className="stack">
@@ -78,7 +82,7 @@ export default async function HomePage({
           </ErrorState>
         ) : publicLadders ? (
           <>
-            <p className="muted">
+            <p className="muted standings-meta">
               Main division capped at {publicLadders.config.main_cap} robots;
               promotion every {publicLadders.config.promotion_interval_days}{" "}
               days ({publicLadders.config.promotion_count} robot
@@ -87,7 +91,7 @@ export default async function HomePage({
               {publicLadders.config.access_rounds} rounds, main battles{" "}
               {publicLadders.config.main_rounds}.
             </p>
-            <p className="muted">
+            <p className="muted standings-meta">
               {formatUtc(publicLadders.last_schedule_at)
                 ? `Standings updated ${formatUtc(publicLadders.last_schedule_at)}. `
                 : "No battles scheduled yet. "}

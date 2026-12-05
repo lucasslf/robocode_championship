@@ -60,6 +60,10 @@ updates:
     groups:
       docker-base-images:
         patterns: ["*"]
+    ignore:
+      # Node odd majors are non-LTS (25 EOL 2026-06-01); stay on LTS.
+      - dependency-name: node
+        versions: ["25.x", "27.x", "29.x"]
   - package-ecosystem: docker-compose
     # Compose image: digests (kafka/mysql/mongo/caddy) age silently
     # without this; the docker ecosystem does not scan compose files.
@@ -69,3 +73,13 @@ updates:
     groups:
       compose-images:
         patterns: ["*"]
+    ignore:
+      # MySQL: prod volume is 8.4 LTS; jumping straight to an
+      # Innovation release (26.7) is unsupported (8.4 -> 9.7 LTS ->
+      # Innovation). Deliberate upgrade only.
+      - dependency-name: mysql
+        versions: [">8.4"]
+      # Mongo: prod FCV is 8.3; major binary upgrade needs a
+      # deliberate FCV procedure, not a digest bump.
+      - dependency-name: mongo
+        update-types: [version-update:semver-major]

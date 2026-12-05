@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import logging
 import os
 from datetime import datetime, timezone
 from uuid import UUID
@@ -19,6 +20,9 @@ from robot_service.infra.upload import (
 
 class RobotError(ApiError):
     code = 'robot_error'
+
+
+logger = logging.getLogger(__name__)
 
 
 def _env_int(name, default):
@@ -364,29 +368,19 @@ def update_robot(user, robot_id, data, auth_method=None):
     _require_owner_or_admin(user, robot, auth_method)
     if not isinstance(data, dict) or not data:
         raise RobotError('JSON body with fields to update is required')
+    # Validate admin-managed fields before mutating anything, so a
+    # rejected claim/attribution change cannot leave earlier fields
+    # dirty in the session for a later commit to persist.
     if 'ai_built' in data:
         # Declared at registration; only an admin session may correct
         # it (#147), so a robot cannot quietly switch human/AI
         # pipelines and a leaked admin API key cannot flip it either.
-        # Checked before any field is mutated.
         if user.role != ROLE_ADMIN:
             raise RobotError(
                 'ai_built is declared at registration and can only be '
                 'corrected by an admin', status=403)
         _require_admin_session(auth_method)
-    if 'name' in data:
-        name = _validate_name(data['name'])
-        _check_name_available(robot.owner_id, name,
-                              exclude_robot_id=robot.id)
-        robot.name = name
-    if 'ladder_participation' in data:
-        robot.ladder_participation = parse_bool(
-            data['ladder_participation'], 'ladder_participation')
-    if 'private_ladder_allowed' in data:
-        robot.private_ladder_allowed = parse_bool(
-            data['private_ladder_allowed'], 'private_ladder_allowed')
-    if 'ai_built' in data:
-        robot.ai_built = parse_bool(data['ai_built'], 'ai_built')
+    new_author_name = None
     if 'author_name' in data:
         # Attribution is admin-managed: an owner cannot rewrite who
         # originally authored a legacy robot, and a claimant cannot
@@ -396,7 +390,8 @@ def update_robot(user, robot_id, data, auth_method=None):
                 'author_name can only be corrected by an admin',
                 status=403)
         _require_admin_session(auth_method)
-        robot.author_name = validate_author_name(data['author_name'])
+        new_author_name = validate_author_name(data['author_name'])
+    new_owner_id = robot.owner_id
     if 'owner_id' in data:
         # Manual claim / unclaim, admin only until a self-service
         # claim flow exists: owner_id null unclaims the robot, a
@@ -408,15 +403,53 @@ def update_robot(user, robot_id, data, auth_method=None):
                 status=403)
         _require_admin_session(auth_method)
         new_owner_id = _validated_owner_id(data['owner_id'])
-        if new_owner_id is None and not robot.author_name:
+        effective_author = (new_author_name
+                            if 'author_name' in data
+                            else robot.author_name)
+        if new_owner_id is None and not effective_author:
             raise RobotError(
                 'author_name must be recorded before a robot can '
                 'be unclaimed: the original author must always '
                 'be clear')
-        _check_name_available(new_owner_id, robot.name,
+    # Parse/validate the remaining fields before mutation too.
+    new_name = (_validate_name(data['name']) if 'name' in data
+                else robot.name)
+    if 'name' in data or 'owner_id' in data:
+        _check_name_available(new_owner_id, new_name,
                               exclude_robot_id=robot.id)
+    ladder_participation = (
+        parse_bool(data['ladder_participation'],
+                   'ladder_participation')
+        if 'ladder_participation' in data
+        else robot.ladder_participation)
+    private_ladder_allowed = (
+        parse_bool(data['private_ladder_allowed'],
+                   'private_ladder_allowed')
+        if 'private_ladder_allowed' in data
+        else robot.private_ladder_allowed)
+    ai_built = (parse_bool(data['ai_built'], 'ai_built')
+                if 'ai_built' in data else robot.ai_built)
+
+    old_author_name = robot.author_name
+    old_owner_id = robot.owner_id
+    robot.name = new_name
+    robot.ladder_participation = ladder_participation
+    robot.private_ladder_allowed = private_ladder_allowed
+    robot.ai_built = ai_built
+    if 'author_name' in data:
+        robot.author_name = new_author_name
+    if 'owner_id' in data:
         robot.owner_id = new_owner_id
     Repository.commit()
+    if 'author_name' in data or 'owner_id' in data:
+        # Audit trail for manual claim/correction until a
+        # self-service claim flow with its own log exists.
+        logger.warning(
+            'admin %s (%s) updated robot %s (%s) attribution/claim: '
+            'author %r -> %r, owner %s -> %s',
+            user.id, user.username, robot.id, robot.name,
+            old_author_name, robot.author_name,
+            old_owner_id, robot.owner_id)
     return robot
 
 

@@ -2,6 +2,7 @@
 // Server Actions. The browser never calls backend services directly.
 import { headers } from "next/headers";
 import { ApiError } from "./errors";
+import { supportContactFromConfig } from "./contact";
 import { inviteRequiredFromConfig } from "./registration";
 export { ApiError } from "./errors";
 export type User = {
@@ -206,6 +207,22 @@ export async function registrationInviteRequired(): Promise<boolean> {
     return inviteRequiredFromConfig(data);
   } catch {
     return true;
+  }
+}
+
+/**
+ * Published support / claim / takedown contact, per the
+ * robot-service SUPPORT_CONTACT config. Null when unpublished (a
+ * launch gate) or unreachable; the UI must say so, not invent one.
+ */
+export async function supportContact(): Promise<string | null> {
+  try {
+    const data = await request<unknown>("/auth/contact-config", {
+      revalidateSeconds: 300,
+    });
+    return supportContactFromConfig(data);
+  } catch {
+    return null;
   }
 }
 
@@ -590,6 +607,40 @@ export function deleteAdminRobot(token: string, robotId: string) {
   return request<{ robot: Robot }>(
     `/admin/robots/${encodeURIComponent(robotId)}`,
     { method: "DELETE", token },
+  );
+}
+
+export type RobotPurgeReport = {
+  purged: boolean;
+  robot_id: string;
+  name: string;
+  author_name: string | null;
+  owner_id: string | null;
+  unclaimed: boolean;
+  versions_removed: number;
+  jar_files_removed: number;
+  jar_files_retained_shared: number;
+  scope: string;
+};
+
+/**
+ * Hard purge for takedown: admin session only, robot must already
+ * be soft-deleted, exact name re-typed with a reason. Removes the
+ * robot/version rows and stored jars in robot-service only.
+ */
+export function purgeAdminRobot(
+  token: string,
+  robotId: string,
+  confirmRobotName: string,
+  reason: string,
+) {
+  return request<{ purge: RobotPurgeReport }>(
+    `/admin/robots/${encodeURIComponent(robotId)}/purge`,
+    {
+      method: "POST",
+      token,
+      json: { confirm_robot_name: confirmRobotName, reason },
+    },
   );
 }
 

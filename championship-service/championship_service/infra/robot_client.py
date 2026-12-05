@@ -68,9 +68,17 @@ def get_robots(robot_ids):
 
 
 def list_robots():
-    """All live robots (public-ladder membership sync, slice 6)."""
+    """All live robots (public-ladder membership sync, slice 6).
+
+    A non-list 200 is a malformed upstream reply, not an empty
+    ladder: returning [] would deactivate every membership, so
+    raise and let callers keep the stored memberships instead.
+    """
     data = _get_json('/robots/')
-    return data if isinstance(data, list) else []
+    if not isinstance(data, list):
+        raise RobotServiceError(
+            'robot-service returned a malformed robot list')
+    return data
 
 
 def get_versions(robot_id):

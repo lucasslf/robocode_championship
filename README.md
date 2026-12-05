@@ -95,11 +95,16 @@ robot is saved or announced. Already-stored jars can be audited with the
 read-only backfill `python robot-service/scripts/scan_stored_robots.py`,
 which reports hits and never deletes anything.
 
-That scan is layer one only. Robots currently run in-process inside
-battle-service, with its privileges. Runtime sandboxing is required
-before accepting untrusted public submissions, and is planned as its
-own slice before any public ladder opens. Until then, treat this as a
-system for trusted robots.
+That scan is layer one only. Battles run in a separate
+battle-runner role: per-battle sandbox JVM under a leased UID
+with a firewall `OUTPUT DROP`, custom seccomp profile,
+resource limits, jar hash verification, and recording
+validation with score recomputation
+(`docs/battle-runner-service.md`). Phase 1 is contained, not
+strictly anti-cheating: engine and robots still share a JVM,
+so ranked results rely on honor declaration, recording
+audits, and takedown until Phase 2 moves each robot to its
+own process. See `docs/public-launch-checklist.md`.
 
 ## Plan
 
@@ -199,6 +204,13 @@ Configuration via environment (compose passes these through from
   donations page linked from the ladder page; unset (default) or
   invalid hides the card. Donations cover hosting and maintenance
   only and buy no competitive advantage.
+- `PHASE2_ROBOTS_ENABLED` — battle-runner only, default `false`
+  (Phase 2 out-of-process robots kill-switch,
+  `docs/phase2-design.md`). While off, no Phase 2 protocol path is
+  reachable in the runner; invalid values fail closed (stay off).
+  Enabling it today only unblocks the slice-1 protocol codec — it
+  does not wire Phase 2 into battles, uploads, or scheduling, and
+  Phase 1 behaviour is unchanged either way.
 - `EVENT_SIGNING_KEYS` — per-service Kafka event signing keys
   (issue #83): comma-separated `key-id=secret` pairs, one per
   service (`championship-service`, `battle-service`,

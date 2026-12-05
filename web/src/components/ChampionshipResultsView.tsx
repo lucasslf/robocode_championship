@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { EmptyState } from "./PageState";
 import { ResponsiveTable } from "./ResponsiveTable";
 
 import type { ChampionshipResults } from "@/lib/api";
@@ -55,18 +56,20 @@ export function ChampionshipResultsView({
       <section className="card" aria-labelledby="standings-heading">
         <h2 id="standings-heading">Standings</h2>
         {standings.length === 0 ? (
-          <p className="muted">No robots in this ladder yet.</p>
+          <EmptyState title="No robots in this ladder yet.">
+            Robots appear here once they are entered in the ladder.
+          </EmptyState>
         ) : (
           <ResponsiveTable label="Private ladder standings">
 <table>
             <thead>
               <tr>
-                <th scope="col">Rank</th>
+                <th className="rank-cell" scope="col">Rank</th>
                 <th scope="col">Robot</th>
-                <th scope="col">APS</th>
-                <th scope="col">Pairings</th>
-                <th scope="col">Battles</th>
-                <th scope="col">Total score</th>
+                <th className="num" scope="col">APS</th>
+                <th className="num" scope="col">Pairings</th>
+                <th className="num" scope="col">Battles</th>
+                <th className="num" scope="col">Total score</th>
               </tr>
             </thead>
             <tbody>
@@ -81,14 +84,14 @@ export function ChampionshipResultsView({
                   (possible > 0 && row.pairings * 2 < possible);
                 return (
                 <tr key={row.robot_id}>
-                  <td>{row.battles === 0 ? "—" : row.rank}</td>
+                  <td className="rank-cell">{row.battles === 0 ? "—" : row.rank}</td>
                   <td>
                     {nameFor(row.robot_id, row.robot_name)}
                     {provisional ? (
                       <>
                         {" "}
                         <span
-                          className="badge"
+                          className="badge provisional-badge"
                           title={`Provisional until faced at least half of opponents (${row.pairings}/${possible})`}
                         >
                           provisional
@@ -99,12 +102,14 @@ export function ChampionshipResultsView({
                       </>
                     ) : null}
                   </td>
-                  <td>{row.aps === null ? "—" : row.aps.toFixed(1)}</td>
-                  <td>
+                  <td className="num">
+                    {row.aps === null ? "—" : row.aps.toFixed(1)}
+                  </td>
+                  <td className="num">
                     {row.pairings}/{possible}
                   </td>
-                  <td>{row.battles}</td>
-                  <td>{row.total_score}</td>
+                  <td className="num">{row.battles}</td>
+                  <td className="num">{row.total_score}</td>
                 </tr>
                 );
               })}
@@ -117,16 +122,18 @@ export function ChampionshipResultsView({
       <section className="card" aria-labelledby="battles-heading">
         <h2 id="battles-heading">Battles</h2>
         {battles.length === 0 ? (
-          <p className="muted">No battles yet.</p>
+          <EmptyState title="No battles yet.">
+            Battles appear here once the ladder starts fighting.
+          </EmptyState>
         ) : (
           <ResponsiveTable label="Private ladder battles">
 <table>
             <thead>
               <tr>
                 <th scope="col">Robot</th>
-                <th scope="col">Score</th>
+                <th className="num" scope="col">Score</th>
                 <th scope="col">Robot</th>
-                <th scope="col">Score</th>
+                <th className="num" scope="col">Score</th>
                 <th scope="col">Status</th>
                 <th scope="col">Replay</th>
               </tr>
@@ -135,9 +142,9 @@ export function ChampionshipResultsView({
               {battles.map((battle) => (
                 <tr key={battle.battle_id}>
                   <td>{nameFor(battle.robot_1, battle.robot_1_name)}</td>
-                  <td>{battle.score_1 ?? "—"}</td>
+                  <td className="num">{battle.score_1 ?? "—"}</td>
                   <td>{nameFor(battle.robot_2, battle.robot_2_name)}</td>
-                  <td>{battle.score_2 ?? "—"}</td>
+                  <td className="num">{battle.score_2 ?? "—"}</td>
                   <td>{humanize(battle.status)}</td>
                   <td>
                     {battle.status === "finished" ? (

@@ -189,6 +189,20 @@ class TestMembershipSync:
         row_a = next(r for r in rows if r['robot_id'] == robot_a['id'])
         assert row_a['aps'] is None and row_a['battles'] == 0
 
+    def test_malformed_sync_keeps_memberships(self, app):
+        # A malformed robot list must not deactivate everyone:
+        # sync validates before mutating and raises instead.
+        robot = _robot('A')
+        public_ladders.sync_memberships([robot])
+        for bad in ({'robots': []}, [{'name': 'no id'}],
+                    [{'id': str(uuid4()), 'active_version': 'x'}]):
+            with pytest.raises(
+                    public_ladders.robot_client.RobotServiceError):
+                public_ladders.sync_memberships(bad)
+        rows = public_ladders.ladder_standings(
+            'human')['divisions']['access']
+        assert [r['robot_name'] for r in rows] == ['A']
+
     def test_opt_out_deactivates(self, app):
         robot = _robot('A')
         public_ladders.sync_memberships([robot])
@@ -255,6 +269,47 @@ class TestScheduler:
             producer, config=config, limit=15, sync=False)
         assert summary['scheduled'] == 15
         assert any('ai' in b['contexts'] for b in summary['battles'])
+
+    def test_missing_pairings_spread_across_robots(self, app):
+        # Regression: pairing-tuple tie-breaking filled missing
+        # pairings row-by-row in robot-id order, so one robot
+        # fought every early battle while others sat at zero.
+        robots = [_robot(f'H{i}') for i in range(6)]
+        public_ladders.sync_memberships(robots)
+        producer = FakeProducer()
+        config = LadderConfig(battles_per_pairing=10,
+                              scheduler_max_pending=100)
+        summary = public_ladders.schedule_battles(
+            producer, config=config, limit=3, sync=False)
+        fought = [robot_id for battle in summary['battles']
+                  for robot_id in (battle['robot_1'],
+                                   battle['robot_2'])]
+        assert len(fought) == 6
+        assert len(set(fought)) == 6  # three disjoint pairings
+
+    def test_schedule_and_promotion_fail_closed_on_sync_error(
+            self, app, monkeypatch):
+        robots = [_robot('A'), _robot('B')]
+        public_ladders.sync_memberships(robots)
+
+        def boom():
+            raise public_ladders.robot_client.RobotServiceError('down')
+        monkeypatch.setattr(
+            public_ladders.robot_client, 'list_robots', boom)
+        producer = FakeProducer()
+        summary = public_ladders.schedule_battles(
+            producer, config=LadderConfig(battles_per_pairing=1))
+        assert summary['scheduled'] == 0
+        assert summary['reason'] == 'membership sync failed'
+        assert producer.events == []
+        # Promotion neither runs from stale memberships nor
+        # advances the weekly clock.
+        result = public_ladders.run_promotion(force=True)
+        assert result == {'ran': False,
+                          'reason': 'membership sync failed',
+                          'changes': []}
+        assert public_ladders.all_standings(
+        )['last_promotion_at'] is None
 
     def test_scheduler_tops_up_only_to_max_pending(self, app):
         robots = [_robot(f'H{i}') for i in range(4)]
