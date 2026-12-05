@@ -396,9 +396,16 @@ enforced at enqueue time, not in the runner.
      missing setpriv/unshare, blocked namespaces) is a loud
      warning in that line, never silently claimed, and
      `required` fails battles instead of running them with
-     network access. Prod compose runs `auto` until Docker
-     smoke proves a netns chain works there, then it becomes
-     `required`. Residuals: no seccomp allowlist yet, no
+     network access. Docker smoke (2026-12-04) proved the UID
+     drop and prlimit in effect in the split stack, but both
+     netns chains probe-failed under Docker's default
+     seccomp/AppArmor with no CAP_SYS_ADMIN — so prod compose
+     stays `auto` and battles currently run with network
+     access (logged at startup). Making netns `required` in
+     prod needs a deliberate platform change: cap_add
+     SYS_ADMIN on battle-runner (netns-then-drop) or relaxed
+     seccomp/AppArmor (drop-then-userns); neither taken yet.
+     Residuals: no seccomp allowlist yet, no
      hidepid (sandbox can see supervisor process metadata in
      /proc), root filesystem not read-only, no cgroup
      pids/memory limits beyond heap + prlimit + container CPU
