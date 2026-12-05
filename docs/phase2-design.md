@@ -16,9 +16,29 @@ entry); `maxTurnRate` is radians like every wire angle;
 `round_ended`/`battle_ended` results payloads and the
 `round_start`/`round_end`/`battle_end` lifecycle frames are
 deferred to slice 2 rather than invented here. No implementation
-beyond slice 1 is authorized by this document alone. Companion to
-`docs/battle-runner-service.md`, whose contract (signed requests,
-lease-bound signed results, recordings to object storage) this
+beyond slice 1 is authorized by this document alone.
+
+**Kill-switch:** `PHASE2_ROBOTS_ENABLED` (default `false`, wired
+to battle-runner in compose) gates every Phase 2 path. While off —
+including unset or invalid values, which fail closed — every
+public entry point of the slice-1 protocol package (frame codec,
+message codec, intent gate, version negotiation) refuses with
+`IllegalStateException`, so no Phase 2 path is reachable and
+Phase 1 behaviour is unchanged. Enabling it today only unblocks
+that codec surface; it does not wire Phase 2 into battles,
+uploads, or scheduling. Each later slice must check this same
+flag in its own service before adding a Phase 2 path there
+(upload acceptance in robot-service, scheduling in
+championship-service, supervisor spawn in battle-runner), the
+supervisor must pass `PHASE2_ROBOTS_ENABLED=true` explicitly into
+a robot sandbox only when enabled (the scrubbed sandbox
+environment otherwise keeps the protocol blocked inside the
+sandbox too), and a blocked Phase 2 battle must never fall back
+to the in-JVM Phase 1 path as ranked.
+
+Companion to `docs/battle-runner-service.md`, whose contract
+(signed requests, lease-bound signed results, recordings to
+object storage) this
 design keeps unchanged. Where the two disagree, this document is
 the newer statement of the Phase 2 parts and the battle-runner
 document should be updated in the implementation slice that lands

@@ -38,6 +38,7 @@ public final class FrameCodec {
      */
     public static void writeFrame(OutputStream out, byte[] payload,
                                   int maxBytes) throws IOException {
+        Phase2Gate.requireEnabled();
         if (payload.length > maxBytes) {
             throw new IllegalArgumentException("frame of "
                     + payload.length + " bytes exceeds cap " + maxBytes);
@@ -59,6 +60,7 @@ public final class FrameCodec {
      */
     public static byte[] readFrame(InputStream in, int maxBytes)
             throws IOException, ProtocolViolationException {
+        Phase2Gate.requireEnabled();
         int first = in.read();
         if (first < 0) {
             return null;
@@ -93,6 +95,7 @@ public final class FrameCodec {
     /** Strict UTF-8 decode: malformed input is a violation. */
     public static String decodeUtf8(byte[] payload)
             throws ProtocolViolationException {
+        Phase2Gate.requireEnabled();
         try {
             return StandardCharsets.UTF_8.newDecoder()
                     .onMalformedInput(CodingErrorAction.REPORT)
@@ -104,6 +107,7 @@ public final class FrameCodec {
     }
 
     public static byte[] encodeUtf8(String text) {
+        Phase2Gate.requireEnabled();
         return text.getBytes(StandardCharsets.UTF_8);
     }
 }

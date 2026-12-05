@@ -195,6 +195,13 @@ Configuration via environment (compose passes these through from
   to open registration; invalid values fail closed (invite stays
   required). The web UI follows via `GET /auth/registration-config`,
   so this is the only knob to flip.
+- `PHASE2_ROBOTS_ENABLED` — battle-runner only, default `false`
+  (Phase 2 out-of-process robots kill-switch,
+  `docs/phase2-design.md`). While off, no Phase 2 protocol path is
+  reachable in the runner; invalid values fail closed (stay off).
+  Enabling it today only unblocks the slice-1 protocol codec — it
+  does not wire Phase 2 into battles, uploads, or scheduling, and
+  Phase 1 behaviour is unchanged either way.
 - `EVENT_SIGNING_KEYS` — per-service Kafka event signing keys
   (issue #83): comma-separated `key-id=secret` pairs, one per
   service (`championship-service`, `battle-service`,

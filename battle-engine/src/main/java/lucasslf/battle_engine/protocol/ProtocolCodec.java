@@ -23,6 +23,10 @@ import java.util.Set;
  * excess over the recording-v2 bounds is dropped, not a violation,
  * in both directions, so cosmetics cannot forfeit a robot.
  *
+ * <p>Every public entry point here first checks the
+ * {@link Phase2Gate} kill-switch ({@code PHASE2_ROBOTS_ENABLED},
+ * default off): while off, no Phase 2 path is reachable.
+ *
  * <p>Nothing here is wired into the Phase 1 battle path. Slice 2
  * puts this codec on the supervisor side of the per-robot sandbox
  * boundary; until then it is conformance surface with golden-frame
@@ -56,6 +60,7 @@ public final class ProtocolCodec {
      */
     public static String peekType(String json)
             throws ProtocolViolationException {
+        Phase2Gate.requireEnabled();
         Map<String, Object> map = asObject(StrictJson.parse(json), "frame");
         Object type = map.get("type");
         if (!(type instanceof String s) || s.isEmpty()) {
@@ -68,6 +73,7 @@ public final class ProtocolCodec {
     // --- hello / ready / shutdown -----------------------------------
 
     public static String encodeEngineHello(Hello.EngineHello hello) {
+        Phase2Gate.requireEnabled();
         List<Object> offered = new ArrayList<>();
         for (ProtocolVersion version : hello.offered()) {
             offered.add(versionMap(version));
@@ -92,6 +98,7 @@ public final class ProtocolCodec {
 
     public static Hello.EngineHello decodeEngineHello(String json)
             throws ProtocolViolationException {
+        Phase2Gate.requireEnabled();
         Map<String, Object> map = frameOfType(json, "hello");
         requireOnlyKeys(map, Set.of("type", "protocol", "displayName",
                 "config"), "hello");
@@ -127,6 +134,7 @@ public final class ProtocolCodec {
     }
 
     public static String encodeRobotHello(Hello.RobotHello hello) {
+        Phase2Gate.requireEnabled();
         Map<String, Object> map = new LinkedHashMap<>();
         map.put("type", "hello");
         map.put("protocol", versionMap(hello.protocol()));
@@ -136,6 +144,7 @@ public final class ProtocolCodec {
 
     public static Hello.RobotHello decodeRobotHello(String json)
             throws ProtocolViolationException {
+        Phase2Gate.requireEnabled();
         Map<String, Object> map = frameOfType(json, "hello");
         requireOnlyKeys(map, Set.of("type", "protocol", "sdkVersion"),
                 "hello");
@@ -144,21 +153,25 @@ public final class ProtocolCodec {
     }
 
     public static String encodeReady() {
+        Phase2Gate.requireEnabled();
         return "{\"type\":\"ready\"}";
     }
 
     public static void decodeReady(String json)
             throws ProtocolViolationException {
+        Phase2Gate.requireEnabled();
         requireOnlyKeys(frameOfType(json, "ready"), Set.of("type"),
                 "ready");
     }
 
     public static String encodeShutdown() {
+        Phase2Gate.requireEnabled();
         return "{\"type\":\"shutdown\"}";
     }
 
     public static void decodeShutdown(String json)
             throws ProtocolViolationException {
+        Phase2Gate.requireEnabled();
         requireOnlyKeys(frameOfType(json, "shutdown"), Set.of("type"),
                 "shutdown");
     }
@@ -186,6 +199,7 @@ public final class ProtocolCodec {
     // --- turn ---------------------------------------------------------
 
     public static String encodeTurn(TurnFrame frame) {
+        Phase2Gate.requireEnabled();
         TurnFrame.Status s = frame.status();
         Map<String, Object> status = new LinkedHashMap<>();
         status.put("energy", s.energy());
@@ -236,6 +250,7 @@ public final class ProtocolCodec {
 
     public static TurnFrame decodeTurn(String json)
             throws ProtocolViolationException {
+        Phase2Gate.requireEnabled();
         Map<String, Object> map = frameOfType(json, "turn");
         requireOnlyKeys(map, Set.of("type", "seq", "nonce", "round",
                 "turn", "status", "events"), "turn");
@@ -406,6 +421,7 @@ public final class ProtocolCodec {
             "debug");
 
     public static String encodeIntent(Intent intent) {
+        Phase2Gate.requireEnabled();
         Map<String, Object> map = new LinkedHashMap<>();
         map.put("type", "intent");
         map.put("seq", intent.seq());
@@ -453,6 +469,7 @@ public final class ProtocolCodec {
 
     public static Intent decodeIntent(String json)
             throws ProtocolViolationException {
+        Phase2Gate.requireEnabled();
         Map<String, Object> map = frameOfType(json, "intent");
         requireOnlyKeys(map, INTENT_KEYS, "intent");
         long seq = reqLong(map, "seq");

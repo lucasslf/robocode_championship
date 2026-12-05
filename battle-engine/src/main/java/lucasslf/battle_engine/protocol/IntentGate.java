@@ -47,6 +47,17 @@ public final class IntentGate {
     private boolean closed;
 
     /**
+     * One gate per robot per battle. Construction itself is a
+     * Phase 2 entry point, so the kill-switch is checked here as
+     * well as in {@link #expect} / {@link #accept} (a gate built
+     * while enabled must not keep accepting if a future caller
+     * ever re-reads the flag per battle).
+     */
+    public IntentGate() {
+        Phase2Gate.requireEnabled();
+    }
+
+    /**
      * Engine-state facts the scan-assist rule depends on, all from
      * trusted state — never from the robot's claims. {@code basicRobot}
      * is what the platform recorded at upload from the artifact
@@ -61,6 +72,7 @@ public final class IntentGate {
 
     /** Arms the gate for the turn frame just sent. */
     public void expect(long seq, String nonce) {
+        Phase2Gate.requireEnabled();
         if (closed) {
             throw new IllegalStateException("gate is closed");
         }
@@ -87,6 +99,7 @@ public final class IntentGate {
      */
     public Intent accept(Intent intent, TurnContext context)
             throws ProtocolViolationException {
+        Phase2Gate.requireEnabled();
         Objects.requireNonNull(intent, "intent");
         Objects.requireNonNull(context, "context");
         if (closed) {

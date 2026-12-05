@@ -2,14 +2,18 @@ package lucasslf.battle_engine;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
+import java.util.concurrent.TimeUnit;
 import lucasslf.battle_engine.protocol.FrameCodec;
 import lucasslf.battle_engine.protocol.Hello;
 import lucasslf.battle_engine.protocol.Intent;
 import lucasslf.battle_engine.protocol.IntentGate;
+import lucasslf.battle_engine.protocol.Phase2Gate;
 import lucasslf.battle_engine.protocol.ProtocolCodec;
 import lucasslf.battle_engine.protocol.ProtocolVersion;
 import lucasslf.battle_engine.protocol.ProtocolViolationException;
@@ -26,6 +30,14 @@ import lucasslf.battle_engine.protocol.TurnFrame;
  * battle, and passing them is not a trust claim: the strict
  * anti-cheat gate stays closed until per-robot sandboxing lands
  * (design section 10, slices 2-3).
+ *
+ * <p>The protocol surface is behind the {@code PHASE2_ROBOTS_ENABLED}
+ * kill-switch (default off, {@link Phase2Gate}), so the conformance
+ * checks below need it on in this process — {@code build.sh} sets it
+ * for the self-test run only. The gate checks themselves spawn child
+ * JVMs with the variable unset/false/invalid/true and probe the
+ * public entry points in each, so the off state is tested as a real
+ * process environment, not simulated in-process.
  */
 public final class ProtocolSelfTest {
 
@@ -35,12 +47,32 @@ public final class ProtocolSelfTest {
     }
 
     public static void main(String[] args) {
+        if (args.length == 1
+                && "--phase2-gate-probe".equals(args[0])) {
+            System.exit(runPhase2GateProbe());
+        }
         System.exit(runAll() == 0 ? 0 : 1);
     }
 
     static int runAll() {
         failures = 0;
         try {
+            testPhase2GateParsing();
+            testPhase2GateEnvSubprocess();
+            if (!Phase2Gate.enabled()) {
+                // Fail loudly instead of silently skipping the
+                // conformance checks: CI must not go green with
+                // the protocol surface untested because the flag
+                // was lost from build.sh.
+                check("phase2 conformance runs with "
+                        + Phase2Gate.ENV_VAR + "=true in this "
+                        + "process (build.sh sets it; standalone: "
+                        + Phase2Gate.ENV_VAR + "=true java ... "
+                        + "ProtocolSelfTest)", false);
+                System.out.println("ProtocolSelfTest: " + failures
+                        + " CHECK(S) FAILED");
+                return failures;
+            }
             testGoldenTurnFrame();
             testGoldenIntentFrame();
             testGoldenHelloFrames();
@@ -63,6 +95,145 @@ public final class ProtocolSelfTest {
                 ? "ProtocolSelfTest: ALL CHECKS PASSED"
                 : "ProtocolSelfTest: " + failures + " CHECK(S) FAILED");
         return failures;
+    }
+
+    // --- Phase 2 kill-switch -----------------------------------------
+
+    private static void testPhase2GateParsing() {
+        check("phase2 gate env var name",
+                "PHASE2_ROBOTS_ENABLED".equals(Phase2Gate.ENV_VAR));
+        check("phase2 gate: unset/empty/false-ish/invalid stay off",
+                !Phase2Gate.enabledFrom(Map.of())
+                        && !Phase2Gate.enabledFrom(
+                                Map.of(Phase2Gate.ENV_VAR, ""))
+                        && !Phase2Gate.enabledFrom(
+                                Map.of(Phase2Gate.ENV_VAR, "false"))
+                        && !Phase2Gate.enabledFrom(
+                                Map.of(Phase2Gate.ENV_VAR, "0"))
+                        && !Phase2Gate.enabledFrom(
+                                Map.of(Phase2Gate.ENV_VAR, "no"))
+                        && !Phase2Gate.enabledFrom(
+                                Map.of(Phase2Gate.ENV_VAR, "off"))
+                        && !Phase2Gate.enabledFrom(
+                                Map.of(Phase2Gate.ENV_VAR, "maybe"))
+                        && !Phase2Gate.enabledFrom(
+                                Map.of(Phase2Gate.ENV_VAR, "2")));
+        check("phase2 gate: true/1/yes/on enable (trimmed, any case)",
+                Phase2Gate.enabledFrom(
+                        Map.of(Phase2Gate.ENV_VAR, "true"))
+                        && Phase2Gate.enabledFrom(
+                                Map.of(Phase2Gate.ENV_VAR, " TRUE "))
+                        && Phase2Gate.enabledFrom(
+                                Map.of(Phase2Gate.ENV_VAR, "1"))
+                        && Phase2Gate.enabledFrom(
+                                Map.of(Phase2Gate.ENV_VAR, "yes"))
+                        && Phase2Gate.enabledFrom(
+                                Map.of(Phase2Gate.ENV_VAR, "on")));
+    }
+
+    /**
+     * The kill-switch as a real process environment: child JVMs
+     * probe every category of public Phase 2 entry point with the
+     * variable unset (the production default), explicitly false,
+     * invalid, and true. Off must block all of them; on must allow
+     * all of them.
+     */
+    private static void testPhase2GateEnvSubprocess() throws Exception {
+        check("phase2 gate: unset blocks every entry point",
+                phase2GateProbe(null).equals(
+                        "blocked=10 allowed=0 enabled=false"));
+        check("phase2 gate: false blocks every entry point",
+                phase2GateProbe("false").equals(
+                        "blocked=10 allowed=0 enabled=false"));
+        check("phase2 gate: invalid value fails closed",
+                phase2GateProbe("maybe").equals(
+                        "blocked=10 allowed=0 enabled=false"));
+        check("phase2 gate: true allows every entry point",
+                phase2GateProbe("true").equals(
+                        "blocked=0 allowed=10 enabled=true"));
+    }
+
+    /** Runs the probe in a child JVM; {@code null} unsets the var. */
+    private static String phase2GateProbe(String value)
+            throws Exception {
+        String java = Path.of(System.getProperty("java.home"),
+                "bin", "java").toString();
+        ProcessBuilder builder = new ProcessBuilder(java, "-cp",
+                System.getProperty("java.class.path"),
+                ProtocolSelfTest.class.getName(),
+                "--phase2-gate-probe");
+        builder.redirectErrorStream(true);
+        if (value == null) {
+            builder.environment().remove(Phase2Gate.ENV_VAR);
+        } else {
+            builder.environment().put(Phase2Gate.ENV_VAR, value);
+        }
+        Process process = builder.start();
+        if (!process.waitFor(60, TimeUnit.SECONDS)) {
+            process.destroyForcibly();
+            return "probe timed out";
+        }
+        String output = new String(
+                process.getInputStream().readAllBytes(),
+                StandardCharsets.UTF_8).strip();
+        return process.exitValue() == 0 ? output
+                : "probe exit " + process.exitValue() + ": " + output;
+    }
+
+    /**
+     * Child-JVM probe: tries one call per public Phase 2 entry
+     * point category and reports how many the kill-switch blocked
+     * vs allowed. Any other failure counts as neither, so the
+     * parent check fails on the mismatch.
+     */
+    private static int runPhase2GateProbe() {
+        int[] counts = {0, 0}; // blocked, allowed
+        probe(counts, () -> ProtocolCodec.encodeReady());
+        probe(counts, () -> ProtocolCodec.decodeReady(
+                "{\"type\":\"ready\"}"));
+        probe(counts, () -> ProtocolCodec.peekType(
+                "{\"type\":\"ready\"}"));
+        probe(counts, () -> ProtocolCodec.encodeIntent(
+                Intent.empty(1, "nonce")));
+        probe(counts, () -> FrameCodec.encodeUtf8("{}"));
+        probe(counts, () -> FrameCodec.decodeUtf8(
+                "{}".getBytes(StandardCharsets.UTF_8)));
+        probe(counts, () -> FrameCodec.writeFrame(
+                new ByteArrayOutputStream(),
+                "{}".getBytes(StandardCharsets.UTF_8),
+                FrameCodec.MAX_ROBOT_FRAME_BYTES));
+        probe(counts, () -> FrameCodec.readFrame(
+                new ByteArrayInputStream(new byte[] {
+                        0, 0, 0, 2, '{', '}'}),
+                FrameCodec.MAX_ROBOT_FRAME_BYTES));
+        probe(counts, () -> new IntentGate());
+        probe(counts, () -> ProtocolVersion.negotiate(
+                List.of(ProtocolVersion.CURRENT),
+                List.of(ProtocolVersion.CURRENT)));
+        System.out.println("blocked=" + counts[0]
+                + " allowed=" + counts[1]
+                + " enabled=" + Phase2Gate.enabled());
+        return 0;
+    }
+
+    private interface ProbeCall {
+        void run() throws Exception;
+    }
+
+    private static void probe(int[] counts, ProbeCall call) {
+        try {
+            call.run();
+            counts[1]++;
+        } catch (IllegalStateException e) {
+            if (e.getMessage() != null
+                    && e.getMessage().contains(Phase2Gate.ENV_VAR)) {
+                counts[0]++;
+            } else {
+                System.out.println("unexpected ISE: " + e);
+            }
+        } catch (Exception e) {
+            System.out.println("unexpected failure: " + e);
+        }
     }
 
     // --- golden frames ------------------------------------------------

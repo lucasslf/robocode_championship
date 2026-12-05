@@ -36,6 +36,7 @@ public record ProtocolVersion(int major, int minor)
     public static Optional<ProtocolVersion> negotiate(
             Collection<ProtocolVersion> offered,
             Collection<ProtocolVersion> supported) {
+        Phase2Gate.requireEnabled();
         ProtocolVersion best = null;
         for (ProtocolVersion candidate : offered) {
             if (supported.contains(candidate)
