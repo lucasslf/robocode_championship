@@ -1,0 +1,143 @@
+# Engine extraction plan
+
+Status: plan only, agreed 2026-12-05. **No split now.** This document
+records the intended end state and the mechanics so the boundary can be
+kept clean in the meantime; it does not authorize creating the new
+repository or moving any code yet.
+
+## Goal
+
+Eventually the engine/core lives in its own open-source repository,
+while the ladder (the hosted competition: accounts, rankings,
+scheduling, deployment) stays in this repository under the owner's
+control. Anyone can then build on, audit, or self-host the engine;
+operating the official ladder remains a separate, controlled concern.
+
+## Boundary
+
+### Moves to the engine repository
+
+- `battle-engine/` — the deterministic battle simulation
+  (`lucasslf.battle_engine`: physics, radar, bullets, collisions,
+  scoring, recording writer/reader).
+- The robot API — the clean-room `robocode.*` base classes and event
+  types existing robot jars compile and run against. This is the
+  public compatibility surface; it moves with the engine, never
+  separately.
+- The battle protocol / recording format — the turn-by-turn recording
+  schema (today documented in `docs/recording-schema.md`) and, when
+  Phase 2 lands, the per-turn out-of-process robot protocol
+  (`docs/phase2-design.md`). The format spec and its reference
+  reader/writer belong with the engine so third parties can produce
+  and verify recordings without the ladder.
+- Engine tests and self-tests, plus the engine's own build files
+  (`battle-engine/pom.xml`, `build.sh`).
+
+### Stays in this (ladder) repository
+
+- `robot-service/`, `championship-service/`, `battle-service/`,
+  `web/`, `cli/` — accounts, robot registry/upload and scanning,
+  ladder/pairing logic, battle orchestration and sandboxing,
+  results/standings, and the agent API/CLI.
+- `contracts/` — the inter-service event contracts between ladder
+  services (battle-created/finished, robot-created). These are ladder
+  internals, not engine protocol.
+- Deployment and operations: `docker-compose*.yml`, `Caddyfile`,
+  `scripts/`, deploy workflows, and ladder-specific docs
+  (`docs/aws-auto-deploy.md`, `docs/public-launch-checklist.md`,
+  `docs/unclaimed-legacy.md`, etc.).
+- `docs/battle-runner-service.md` stays here: the runner supervisor
+  and sandbox are ladder infrastructure that *consumes* the engine.
+
+Rule of thumb until the split: if a change is about how a battle is
+simulated or what a robot can observe/do, it belongs in
+`battle-engine/` with no dependency on ladder services; if it is
+about who may play, how battles are scheduled/scored into rankings,
+or how the site is operated, it stays out of the engine. The engine
+keeps its zero-runtime-dependency property — that is what makes the
+extraction cheap later.
+
+## History-preserving split
+
+When the time comes, extract with history, not a copy-paste snapshot:
+
+1. Fresh clone of this repository; never rewrite history in the
+   ladder repo itself.
+2. `git filter-repo` (preferred) to keep only the engine paths
+   (`battle-engine/`, the recording-schema/protocol docs) and rename
+   them to the new repo root, e.g.
+   `git filter-repo --path battle-engine/ --path docs/recording-schema.md --path-rename battle-engine/:`
+   — exact path list to be fixed at split time. `git subtree split`
+   is the fallback if filter-repo is unavailable; it preserves the
+   same commit history for the extracted prefix.
+3. Add the new repo's scaffolding in a fresh commit on top:
+   `LICENSE`, `THIRD-PARTY-NOTICES.md`, README, CI (below), and a
+   note recording the source repo and the commit the extraction was
+   taken from.
+4. In this repo, a follow-up PR deletes `battle-engine/` and switches
+   `battle-service` to the published artifact (below). The ladder
+   repo's history is untouched — old commits still show the engine
+   in-tree, which is fine and desirable for provenance.
+5. Sanity-check the extracted history before publishing: no ladder
+   secrets, no third-party robot jars, no local-only material
+   (e.g. `reference-battles/`) anywhere in the kept paths or their
+   history. If anything unwanted is found in history, stop and clean
+   it with filter-repo before the repo goes public — after
+   publishing, history rewrites are effectively impossible.
+
+## Versioned artifact consumption
+
+- The engine repo publishes a versioned artifact (Maven jar,
+  `lucasslf:battle-engine` today; groupId to be settled at split
+  time) to a public registry (Maven Central preferred, GitHub
+  Packages as fallback) on tagged releases.
+- Semantic versioning, with the robot API and recording/protocol
+  format as the compatibility contract: breaking API or format
+  changes bump major; simulation-behavior changes that alter battle
+  outcomes bump at least minor and are called out in release notes,
+  because they change competitive results.
+- The ladder pins an exact engine version in `battle-service`'s
+  build; upgrading is an explicit PR that bumps the pin and passes
+  ladder CI — never a floating/`SNAPSHOT` dependency in production.
+  The engine version used for a battle is recorded with its result
+  so historical recordings stay interpretable.
+- Until the split, the in-tree `1.0-SNAPSHOT` module consumed via the
+  local build remains the mechanism; nothing changes now.
+
+## CI on both sides
+
+- Engine repo: build + engine self-tests on every PR and push;
+  release workflow on tags that builds, tests, and publishes the
+  artifact. Same discipline as here — required checks, owner review
+  for merges, read-only default Actions permissions.
+- Ladder repo: existing CI unchanged, plus the pinned-artifact
+  resolution is exercised by the normal `battle-service` build/test
+  jobs, so a bad engine release fails ladder CI before it can deploy.
+- Compatibility gate: a new engine release is only adopted by the
+  ladder after its CI passes against the new pin; engine CI passing
+  alone never auto-deploys anything to the ladder.
+
+## License
+
+Apache-2.0, same as this repository (`LICENSE`). The extracted repo
+carries its own copy of `LICENSE` and `THIRD-PARTY-NOTICES.md`,
+including the clean-room note: the `robocode.*` API is a
+reimplementation (signatures and observed behavior only, no Robocode
+source), and "Robocode" is used nominatively for compatibility. The
+engine repo gets its own name/branding decision at split time (see
+`docs/naming.md`); it does not inherit the ladder's name by default.
+
+## Timing
+
+- **Not now.** No new repository, no code move, no artifact
+  publishing until Phase 1 is stable in production and the robot API
+  / recording format are frozen enough that external consumers would
+  not be churned by weekly breaking changes.
+- Revisit when: Phase 1 has run stably for a meaningful period, the
+  API surface has stopped changing incompatibly, and (ideally) the
+  Phase 2 protocol design is settled, so the protocol can move with
+  the engine in the same extraction instead of forcing a second one.
+- Until then, the only action is keeping the boundary above clean:
+  engine code stays dependency-free and ladder-agnostic, and new
+  protocol/format decisions are documented where they can move with
+  the engine later.
