@@ -926,50 +926,65 @@ final class RecordingValidator {
             double hitY = number(event, "y", line);
             // Both segments this turn must actually cross, at the
             // recorded (rewound) position of robotA's bullet.
+            // Candidate pairs are tiered (exact crossing, then
+            // rounding-distance, then collinear) so a merely
+            // collinear bystander bullet is not consumed in place
+            // of the one that really crossed.
             ShotState shotA = null;
             ShotState shotB = null;
-            for (ShotState candidateA : unmatchedShots
-                    .getOrDefault(a, List.of())) {
-                if (Math.abs(candidateA.power() - powerA) > EPS) {
-                    continue;
-                }
-                double[] aFrom = candidateA.positionAfter(
-                        turn - candidateA.turn());
-                if (Math.hypot(aFrom[0] - hitX, aFrom[1] - hitY) > 0.05) {
-                    continue;
-                }
-                double[] aTo = candidateA.positionAfter(
-                        turn - candidateA.turn() + 1);
-                for (ShotState candidateB : unmatchedShots
-                        .getOrDefault(b, List.of())) {
-                    if (Math.abs(candidateB.power() - powerB) > EPS) {
+            for (int tier = 0; tier < 3 && shotA == null; tier++) {
+                for (ShotState candidateA : unmatchedShots
+                        .getOrDefault(a, List.of())) {
+                    if (Math.abs(candidateA.power() - powerA) > EPS) {
                         continue;
                     }
-                    double[] bFrom = candidateB.positionAfter(
-                            turn - candidateB.turn());
-                    double[] bTo = candidateB.positionAfter(
-                            turn - candidateB.turn() + 1);
-                    // The other bullet's most recent segment may be
-                    // last turn's (not yet processed this turn).
-                    double[] bPrevFrom = candidateB.positionAfter(
-                            turn - candidateB.turn() - 1);
-                    // Near-collinear head-on crossings are decided
-                    // by sub-rounding offsets in the engine, so
-                    // accept segments within recording-rounding
-                    // distance, not only exact intersections.
-                    if (segmentsNear(aFrom, aTo, bFrom, bTo)
-                            || (turn > candidateB.turn()
-                                    && segmentsNear(aFrom, aTo,
-                                            bPrevFrom, bFrom))
-                            || collinearTrajectories(candidateA,
-                                    candidateB, aFrom)) {
-                        shotA = candidateA;
-                        shotB = candidateB;
+                    double[] aFrom = candidateA.positionAfter(
+                            turn - candidateA.turn());
+                    if (Math.hypot(aFrom[0] - hitX, aFrom[1] - hitY)
+                            > 0.05) {
+                        continue;
+                    }
+                    double[] aTo = candidateA.positionAfter(
+                            turn - candidateA.turn() + 1);
+                    for (ShotState candidateB : unmatchedShots
+                            .getOrDefault(b, List.of())) {
+                        if (Math.abs(candidateB.power() - powerB) > EPS) {
+                            continue;
+                        }
+                        double[] bFrom = candidateB.positionAfter(
+                                turn - candidateB.turn());
+                        double[] bTo = candidateB.positionAfter(
+                                turn - candidateB.turn() + 1);
+                        // The other bullet's most recent segment may
+                        // be last turn's (not yet processed).
+                        double[] bPrevFrom = candidateB.positionAfter(
+                                turn - candidateB.turn() - 1);
+                        boolean prev = turn > candidateB.turn();
+                        // Near-collinear head-on crossings are
+                        // decided by sub-rounding offsets in the
+                        // engine, so accept segments within
+                        // recording-rounding distance, not only
+                        // exact intersections.
+                        boolean match = switch (tier) {
+                            case 0 -> segmentsIntersect(aFrom, aTo,
+                                            bFrom, bTo)
+                                    || (prev && segmentsIntersect(
+                                            aFrom, aTo, bPrevFrom, bFrom));
+                            case 1 -> segmentsNear(aFrom, aTo, bFrom, bTo)
+                                    || (prev && segmentsNear(aFrom, aTo,
+                                            bPrevFrom, bFrom));
+                            default -> collinearTrajectories(candidateA,
+                                    candidateB, aFrom);
+                        };
+                        if (match) {
+                            shotA = candidateA;
+                            shotB = candidateB;
+                            break;
+                        }
+                    }
+                    if (shotA != null) {
                         break;
                     }
-                }
-                if (shotA != null) {
-                    break;
                 }
             }
             if (shotA == null) {
