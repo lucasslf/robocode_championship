@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
 import { ResponsiveTable } from "./ResponsiveTable";
 
 import type {
@@ -283,11 +284,25 @@ function draw(
   }
 }
 
-export function BattleVisualizer({ replay }: { replay: BattleReplay }) {
+export function BattleVisualizer({
+  replay,
+  battleId,
+  initialSpeed = 1,
+  initialPlaying = null,
+}: {
+  replay: BattleReplay;
+  battleId?: string;
+  initialSpeed?: number;
+  /** Null = autoplay unless the user prefers reduced motion. */
+  initialPlaying?: boolean | null;
+}) {
+  const router = useRouter();
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [frame, setFrame] = useState(0);
-  const [playing, setPlaying] = useState(true);
-  const [speed, setSpeed] = useState(1);
+  // Start paused; the effect below autoplays only when allowed, so
+  // reduced-motion users never see motion start.
+  const [playing, setPlaying] = useState(false);
+  const [speed, setSpeed] = useState(initialSpeed);
   const [turnInput, setTurnInput] = useState("");
   const [eventFilter, setEventFilter] = useState("all");
   const width = replay.config.battlefieldWidth || 800;
@@ -338,6 +353,18 @@ export function BattleVisualizer({ replay }: { replay: BattleReplay }) {
   }, [replay, frame]);
 
   useEffect(() => {
+    if (initialPlaying !== null) {
+      setPlaying(initialPlaying);
+    } else if (
+      !window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    ) {
+      setPlaying(true);
+    }
+    // Mount only: round changes remount with preserved state in the URL.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
     if (!playing || replay.frames.length < 2) return;
     // Each frame spans `stride` turns, so the interval scales with
     // stride: 1x is TURNS_PER_SECOND turns per second.
@@ -356,33 +383,44 @@ export function BattleVisualizer({ replay }: { replay: BattleReplay }) {
     return () => window.clearInterval(timer);
   }, [playing, speed, replay.frames.length, replay.stride]);
 
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      const target = event.target as HTMLElement | null;
-      if (
-        target &&
-        ["INPUT", "SELECT", "TEXTAREA"].includes(target.tagName)
-      ) {
-        return;
-      }
-      if (event.key === " ") {
-        event.preventDefault();
-        setPlaying((value) => !value);
-      } else if (event.key === "ArrowRight") {
-        step(1);
-      } else if (event.key === "ArrowLeft") {
-        step(-1);
-      } else if (event.key === "Home") {
-        setPlaying(false);
-        setFrame(0);
-      } else if (event.key === "End") {
-        setPlaying(false);
-        setFrame(Math.max(0, replay.frames.length - 1));
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [step, replay.frames.length]);
+  // Shortcuts are scoped to this container (canvas/controls), never
+  // global: Space on a focused button/link and arrows/Home/End for
+  // page scrolling elsewhere must keep their native behavior.
+  const onKeyDown = (event: React.KeyboardEvent) => {
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+    const target = event.target as HTMLElement;
+    if (["INPUT", "SELECT", "TEXTAREA"].includes(target.tagName)) return;
+    if (event.key === " ") {
+      // Let focused buttons/links activate natively.
+      if (target.closest("button, a")) return;
+      event.preventDefault();
+      setPlaying((value) => !value);
+    } else if (event.key === "ArrowRight") {
+      event.preventDefault();
+      step(1);
+    } else if (event.key === "ArrowLeft") {
+      event.preventDefault();
+      step(-1);
+    } else if (event.key === "Home") {
+      event.preventDefault();
+      setPlaying(false);
+      setFrame(0);
+    } else if (event.key === "End") {
+      event.preventDefault();
+      setPlaying(false);
+      setFrame(Math.max(0, replay.frames.length - 1));
+    }
+  };
+
+  const goToRound = (round: number) => {
+    if (!battleId) return;
+    const params = new URLSearchParams({
+      round: String(round),
+      speed: String(speed),
+      paused: playing ? "0" : "1",
+    });
+    router.push(`/battles/${battleId}?${params}`);
+  };
 
   const current = replay.frames[frame];
   const filteredEvents =
@@ -391,6 +429,9 @@ export function BattleVisualizer({ replay }: { replay: BattleReplay }) {
       : events.filter((event) => event.type === eventFilter);
   const eventTypes = [...new Set(events.map((event) => event.type))];
   const deaths = events.filter((event) => event.type === "death");
+  const roundWinner = events.find(
+    (event) => event.type === "round_ended",
+  )?.winner;
   const deathCause = (name: string) =>
     events.find(
       (event) =>
@@ -400,14 +441,17 @@ export function BattleVisualizer({ replay }: { replay: BattleReplay }) {
     )?.cause;
 
   return (
-    <div className="stack">
+    <div className="stack" onKeyDown={onKeyDown}>
       <canvas
         ref={canvasRef}
         width={width * 2}
         height={height * 2}
         className="battle-canvas"
         role="img"
-        aria-label={`Battle replay, round ${replay.round}: ${replay.participants.join(" versus ")}`}
+        tabIndex={0}
+        aria-label={`Battle replay, round ${replay.round}: ${replay.participants
+          .map((name) => participantLabel(replay, name))
+          .join(" versus ")}. Focus here and press Space to play or pause, arrow keys to step.`}
       />
       <div className="row">
         <button
@@ -439,7 +483,27 @@ export function BattleVisualizer({ replay }: { replay: BattleReplay }) {
         <span className="muted">
           Round {replay.round}/{replay.rounds}
           {current ? ` · turn ${current.turn}/${lastTurn}` : ""}
+          {roundWinner
+            ? ` · round winner ${participantLabel(replay, roundWinner)}`
+            : ""}
         </span>
+        {battleId && replay.rounds > 1 ? (
+          <label>
+            Round{" "}
+            <select
+              value={replay.round}
+              onChange={(event) => goToRound(Number(event.target.value))}
+            >
+              {Array.from({ length: replay.rounds }, (_, i) => i + 1).map(
+                (round) => (
+                  <option key={round} value={round}>
+                    {round}
+                  </option>
+                ),
+              )}
+            </select>
+          </label>
+        ) : null}
         <label>
           Speed{" "}
           <select
@@ -497,7 +561,14 @@ export function BattleVisualizer({ replay }: { replay: BattleReplay }) {
           setFrame(Number(event.target.value));
         }}
         aria-label="Replay position"
+        aria-valuetext={
+          current ? `turn ${current.turn} of ${lastTurn}` : undefined
+        }
       />
+      <p className="muted">
+        Keyboard (when the replay is focused): Space play/pause, ←/→ step,
+        Home/End jump to start/end.
+      </p>
       {events.length > 0 && lastTurn > 0 ? (
         <div
           aria-label="Event markers"
@@ -561,6 +632,24 @@ export function BattleVisualizer({ replay }: { replay: BattleReplay }) {
             {current.robots.map((robot) => (
               <tr key={robot.name}>
                 <td>
+                  <span
+                    aria-hidden="true"
+                    style={{
+                      display: "inline-block",
+                      width: "0.8em",
+                      height: "0.8em",
+                      marginRight: "0.4em",
+                      border: "1px solid currentColor",
+                      background:
+                        robot.colors?.body ??
+                        COLORS[
+                          Math.max(
+                            0,
+                            replay.participants.indexOf(robot.name),
+                          ) % COLORS.length
+                        ],
+                    }}
+                  />
                   {participantLabel(replay, robot.name)}
                   {robot.alive
                     ? ""
