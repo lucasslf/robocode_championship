@@ -348,10 +348,18 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
      */
     void resetRobotForRound() {
         if (robotClass != null) {
+            // Constructor/field initializers run robot code: pin
+            // the TCCL to the robot's loader (issue #86).
+            ClassLoader previousTccl =
+                    Thread.currentThread().getContextClassLoader();
+            Thread.currentThread().setContextClassLoader(
+                    robotClass.getClassLoader());
             try {
                 robot = robotClass.getDeclaredConstructor().newInstance();
             } catch (ReflectiveOperationException e) {
                 throw new IllegalStateException("cannot re-instantiate robot " + robotClass.getName(), e);
+            } finally {
+                Thread.currentThread().setContextClassLoader(previousTccl);
             }
             customEvents.clear();
             eventPriorities.clear();
@@ -387,6 +395,13 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
     }
 
     private void runRobotThread() {
+        // Robot code runs on this thread: its TCCL is the robot's
+        // own (allowlist) loader, never the engine classpath
+        // (issue #86, review finding 10).
+        if (robotClass != null) {
+            Thread.currentThread().setContextClassLoader(
+                    robotClass.getClassLoader());
+        }
         try {
             // Deliver the round-start status notice (clock 0) before
             // run() is invoked, as on the original engine.

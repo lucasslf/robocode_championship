@@ -121,6 +121,7 @@ public final class EngineSelfTest {
         testGetAllEventsContents();
         testVersionedRobotNames();
         testRobotLoaderPropertiesAndManifest();
+        testAllowlistClassLoader();
         testConditionNames();
         testLifecycleEventsAndFireSemantics();
         testWaitForTicksAndScanFlag();
@@ -2013,6 +2014,96 @@ public final class EngineSelfTest {
                 "lucasslf.battle_engine.test.NoOpRobot"
                         .equals(RobotLoader.load(jar).name()));
         Files.deleteIfExists(jar);
+    }
+
+    /**
+     * Anti-cheat (issue #86): robot classes load through an
+     * allowlist classloader. Known bypass families are unreachable
+     * even by runtime-assembled name, the engine classpath is not
+     * a fallback, resources are jar-only, and legitimate robot
+     * surface (collections, painting, lambdas' bootstrap classes,
+     * the robocode API, the robot's own jar classes) still loads.
+     */
+    private static void testAllowlistClassLoader() throws Exception {
+        Path jar = robotJar(
+                "lucasslf/battle_engine/test/NoOpRobot.properties",
+                "robot.classname=lucasslf.battle_engine.test.NoOpRobot\n",
+                "data.txt", "hello\n");
+        try (AllowlistClassLoader loader = new AllowlistClassLoader(
+                jar.toUri().toURL(),
+                EngineSelfTest.class.getClassLoader())) {
+            String[] blocked = {
+                "java.net.Socket",
+                "java.nio.channels.SocketChannel",
+                "java.nio.file.Files",
+                "java.lang.Thread",
+                "java.lang.ProcessBuilder",
+                "java.lang.ClassLoader",
+                "java.lang.reflect.Method",
+                "java.util.ServiceLoader",
+                "java.util.Formatter",
+                "java.util.Timer",
+                "java.util.concurrent.Executors",
+                "java.util.concurrent.ForkJoinPool",
+                "java.beans.XMLDecoder",
+                "javax.script.ScriptEngineManager",
+                "javax.management.MBeanServerFactory",
+                "java.sql.DriverManager",
+                "javax.naming.InitialContext",
+                "java.rmi.registry.LocateRegistry",
+                "jdk.internal.misc.Unsafe",
+                "sun.misc.Unsafe",
+                "java.io.Console",
+                "java.io.FileDescriptor",
+                "java.awt.Robot",
+                "java.awt.Desktop",
+                "lucasslf.battle_engine.BattleEngine",
+                "robocode.robotinterfaces.peer.IBasicRobotPeer",
+                // On the engine/test classpath but not in the jar:
+                // no parent fallback for robot classes.
+                "lucasslf.battle_engine.test.SniperRobot",
+            };
+            for (String name : blocked) {
+                check("allowlist: " + name + " unreachable",
+                        loadClassThrows(loader, name));
+            }
+            String[] allowed = {
+                "java.lang.Object",
+                "java.lang.Math",
+                "java.util.ArrayList",
+                "java.util.HashMap",
+                "java.util.concurrent.ConcurrentHashMap",
+                "java.awt.Color",
+                "java.awt.Graphics2D",
+                "java.awt.geom.Point2D",
+                "java.io.ByteArrayOutputStream",
+                "java.io.File",
+                "java.lang.invoke.LambdaMetafactory",
+                "robocode.AdvancedRobot",
+                "lucasslf.battle_engine.test.NoOpRobot",
+            };
+            for (String name : allowed) {
+                check("allowlist: " + name + " loads",
+                        !loadClassThrows(loader, name));
+            }
+            check("allowlist: jar resource readable",
+                    loader.getResource("data.txt") != null);
+            check("allowlist: engine classpath resource unreachable",
+                    loader.getResource(
+                            "lucasslf/battle_engine/EngineSelfTest.class")
+                            == null);
+        }
+        Files.deleteIfExists(jar);
+    }
+
+    private static boolean loadClassThrows(
+            ClassLoader loader, String name) {
+        try {
+            Class.forName(name, false, loader);
+            return false;
+        } catch (ClassNotFoundException | LinkageError e) {
+            return true;
+        }
     }
 
     /** Jar holding NoOpRobot.class plus the given name/content entries. */

@@ -45,7 +45,9 @@ def _file_storage(data, filename='robot.jar'):
 
 def _class_bytes(name='fixtures/Evil', class_refs=(), members=(),
                  method_types=(), declared_fields=(),
-                 declared_methods=()):
+                 declared_methods=(), super_name='java/lang/Object',
+                 access_flags=0x0021, major=65, minor=0,
+                 method_access=0x0002):
     """Minimal .class file bytes referencing exactly what's asked.
 
     members are (owner, name, descriptor) method refs; class_refs are
@@ -75,7 +77,7 @@ def _class_bytes(name='fixtures/Evil', class_refs=(), members=(),
                    b'\x07' + struct.pack('>H', utf8(class_name)))
 
     this_class = class_ref(name)
-    super_class = class_ref('java/lang/Object')
+    super_class = class_ref(super_name)
     for ref in class_refs:
         class_ref(ref)
     for owner, member, descriptor in members:
@@ -93,14 +95,15 @@ def _class_bytes(name='fixtures/Evil', class_refs=(), members=(),
         for i, descriptor in enumerate(declared_fields)
     ]
     method_entries = [
-        struct.pack('>HHHH', 0x0002, utf8(member), utf8(descriptor), 0)
+        struct.pack('>HHHH', method_access, utf8(member),
+                    utf8(descriptor), 0)
         for member, descriptor in declared_methods
     ]
     return b''.join([
         b'\xca\xfe\xba\xbe',
-        struct.pack('>HHH', 0, 65, len(pool) + 1),
+        struct.pack('>HHH', minor, major, len(pool) + 1),
         *pool,
-        struct.pack('>HHH', 0x0021, this_class, super_class),
+        struct.pack('>HHH', access_flags, this_class, super_class),
         struct.pack('>H', 0),  # interfaces
         struct.pack('>H', len(field_entries)), *field_entries,
         struct.pack('>H', len(method_entries)), *method_entries,
@@ -830,3 +833,75 @@ class TestLegacyImportWaivers:
     ])
     def test_never_waived_member(self, owner, member):
         assert self._scan_legacy(members=[(owner, member, '()V')]) != []
+
+
+class TestScannerBlindSpots:
+    """Issue #86 / review finding 12: parser blind spots."""
+
+    def _robot_jar(self, **kwargs):
+        kwargs.setdefault('name', 'fixtures/Robot')
+        kwargs.setdefault('super_name', 'robocode/AdvancedRobot')
+        kwargs.setdefault('declared_methods', [('<init>', '()V')])
+        kwargs.setdefault('method_access', 0x0001)
+        return _build_jar([
+            ('fixtures/Robot.class', _class_bytes(**kwargs)),
+            ('fixtures/Robot.properties',
+             b'robot.classname=fixtures.Robot\n'),
+        ])
+
+    def test_well_formed_robot_passes(self):
+        assert scan_jar_bytes(self._robot_jar()) == []
+
+    def test_spi_service_entry_rejected(self):
+        cls, props = _benign_class_and_props()
+        data = _build_jar([
+            ('fixtures/BenignUtilRobot.class', cls),
+            ('fixtures/BenignUtilRobot.properties', props),
+            ('META-INF/services/java.nio.charset.spi.CharsetProvider',
+             b'fixtures.Evil\n'),
+        ])
+        findings = scan_jar_bytes(data)
+        assert any('SPI service entry' in f for f in findings), findings
+
+    @pytest.mark.parametrize('entry', [
+        'libevil.so', 'evil.dll', 'evil.dylib', 'evil.jnilib',
+    ])
+    def test_native_library_entry_rejected(self, entry):
+        cls, props = _benign_class_and_props()
+        data = _build_jar([
+            ('fixtures/BenignUtilRobot.class', cls),
+            ('fixtures/BenignUtilRobot.properties', props),
+            (entry, b'\x7fELF'),
+        ])
+        findings = scan_jar_bytes(data)
+        assert any('native library entry' in f for f in findings), findings
+
+    def test_future_class_version_rejected(self):
+        findings = scan_jar_bytes(self._robot_jar(major=66))
+        assert any('class-file version' in f for f in findings), findings
+
+    def test_preview_class_rejected(self):
+        findings = scan_jar_bytes(self._robot_jar(minor=0xFFFF))
+        assert any('class-file version' in f for f in findings), findings
+
+    def test_abstract_robot_rejected(self):
+        findings = scan_jar_bytes(
+            self._robot_jar(access_flags=0x0421))
+        assert any('is abstract' in f for f in findings), findings
+
+    def test_non_public_robot_rejected(self):
+        findings = scan_jar_bytes(
+            self._robot_jar(access_flags=0x0020))
+        assert any('is not public' in f for f in findings), findings
+
+    def test_no_public_no_arg_constructor_rejected(self):
+        findings = scan_jar_bytes(
+            self._robot_jar(method_access=0x0002))
+        assert any('no public no-arg constructor' in f
+                   for f in findings), findings
+
+    def test_findings_are_capped(self):
+        findings = _scan_refs(class_refs=[
+            f'java/net/Evil{i}' for i in range(80)])
+        assert len(findings) == 51, findings
+        assert 'more findings' in findings[-1]
