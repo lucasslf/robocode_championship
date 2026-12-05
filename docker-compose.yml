@@ -129,6 +129,12 @@ services:
             - PUBLIC_LADDER_SCHEDULER_INTERVAL_SECONDS=${PUBLIC_LADDER_SCHEDULER_INTERVAL_SECONDS:-60}
             - PUBLIC_LADDER_ACCESS_ROUNDS=${PUBLIC_LADDER_ACCESS_ROUNDS:-10}
             - PUBLIC_LADDER_MAIN_ROUNDS=${PUBLIC_LADDER_MAIN_ROUNDS:-35}
+            # Agent battle budget (docs/agents.md); 0 = kill switch.
+            - AGENT_BATTLE_DAILY_BATTLE_BUDGET=${AGENT_BATTLE_DAILY_BATTLE_BUDGET:-50}
+            - AGENT_BATTLE_DAILY_ROUND_BUDGET=${AGENT_BATTLE_DAILY_ROUND_BUDGET:-350}
+            - AGENT_BATTLE_MAX_ROUNDS=${AGENT_BATTLE_MAX_ROUNDS:-35}
+            - AGENT_BATTLE_MAX_PENDING_PER_USER=${AGENT_BATTLE_MAX_PENDING_PER_USER:-4}
+            - AGENT_BATTLE_MAX_PENDING_GLOBAL=${AGENT_BATTLE_MAX_PENDING_GLOBAL:-8}
             # Results projection store (SQLite on a volume).
             - CHAMPIONSHIP_DATABASE_URL=sqlite:////data/championship.db
         volumes:
@@ -224,6 +230,10 @@ services:
             # NET_ADMIN). required = runner refuses to start
             # without it.
             - BATTLE_SANDBOX_FIREWALL=${BATTLE_SANDBOX_FIREWALL:-required}
+            # Custom seccomp profile (see security_opt below);
+            # the in-image probe helper verifies its denials at
+            # startup and required isolation fails closed without
+            # it. Path is the Dockerfile-installed default.
             # Jar downloads only ever go to this origin, whatever
             # URL a battle event carries (SSRF guard).
             - ROBOT_SERVICE_ORIGIN=${ROBOT_SERVICE_ORIGIN:-http://robot-service:8080}
@@ -232,6 +242,18 @@ services:
             - RECORDING_FS_DIR=/recordings
         cap_add:
             - NET_ADMIN
+        # Custom seccomp profile for the whole runner container
+        # (supervisor + sandbox JVMs inherit it; Docker profiles
+        # are per-container, not per-process): Docker's default
+        # allowlist trimmed of ptrace/process_vm_*, memfd/
+        # execveat, SysV/POSIX IPC, exotic socket families, and
+        # cap-gated escape hatches. Profile path is relative to
+        # this compose file. scripts/check-seccomp-profile.py
+        # guards its contents in CI; the runner probe-verifies
+        # the denials at startup (seccomp=custom-profile).
+        security_opt:
+            - "no-new-privileges:true"
+            - "seccomp=./battle-service/seccomp/battle-runner.json"
         # #85: read-only rootfs; the only writable paths are the
         # recordings volume, size-capped tmpfs /tmp (sandbox temp
         # dirs + scratch; noexec/nosuid/nodev), and the

@@ -22,6 +22,18 @@ spring:
       # retry. Committed offsets still apply on restart; this only governs
       # a group with no committed offset.
       auto-offset-reset: earliest
+    producer:
+      # Issue #150: BattleFinished must not be fire-and-forget.
+      # acks=all + idempotence make producer retries safe (no
+      # duplicates/reordering from a lost ack); KafkaSender blocks
+      # on the delivery future and retries/throws on failure.
+      acks: all
+      retries: 3
+      properties:
+        enable.idempotence: true
+        delivery.timeout.ms: 20000
+        request.timeout.ms: 5000
+        max.block.ms: 10000
   mongodb:
     # Boot 4 moved the Mongo connection properties from spring.data.mongodb
     # to spring.mongodb; the old spring.data.mongodb.host/databaseName are

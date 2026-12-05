@@ -2,8 +2,11 @@ import pytest
 from flask import Flask
 
 from robot_service.api import auth as auth_api
+from robot_service.infra import rate_limit as rate_limit_module
 from robot_service.infra.db import db
 from robot_service.infra.rate_limit import (
+    MAX_KEYS,
+    MAX_KEY_LENGTH,
     RateLimitExceeded,
     SlidingWindowRateLimiter,
 )
@@ -32,6 +35,34 @@ class TestSlidingWindowRateLimiter:
         limiter = SlidingWindowRateLimiter(0, 60)
         for _ in range(100):
             limiter.check('a')
+
+    def test_key_cardinality_is_capped_with_lru_eviction(self):
+        # #146: fresh keys are unbounded inside a window unless the
+        # limiter caps them; the least-recently-used key is evicted.
+        limiter = SlidingWindowRateLimiter(10, 60, max_keys=2)
+        limiter.check('a')
+        limiter.check('b')
+        limiter.check('a')  # a is now most-recently-used
+        limiter.check('c')  # evicts b, not a
+        assert set(limiter._hits) == {'a', 'c'}
+
+    def test_rotating_key_flood_stays_bounded(self):
+        limiter = SlidingWindowRateLimiter(100, 60)
+        for i in range(MAX_KEYS * 2):
+            limiter.check(f'key-{i}')
+        assert len(limiter._hits) == MAX_KEYS
+
+    def test_overlong_keys_are_hashed_to_bounded_size(self):
+        # #146: one key must not carry an unbounded string into
+        # limiter memory, but must still bucket consistently.
+        limiter = SlidingWindowRateLimiter(1, 60)
+        long_key = 'x' * 100_000
+        limiter.check(long_key)
+        assert all(len(key) <= MAX_KEY_LENGTH
+                   for key in limiter._hits)
+        with pytest.raises(RateLimitExceeded):
+            limiter.check(long_key)  # same key, same bucket
+        limiter.check(long_key + 'y')  # different key, own bucket
 
 
 @pytest.fixture
@@ -153,3 +184,45 @@ class TestAuthRateLimits:
         assert _login(
             client, headers={'X-Forwarded-For': '203.0.113.3'},
         ).status_code == 429
+
+    def test_login_long_username_flood_bounded_and_harmless(self, client):
+        # #146: rotating ~100 KB usernames used to grow the limiter
+        # dict by ~120 MB/minute. Malformed usernames now get a
+        # generic 401 before any bucket is recorded, so memory stays
+        # bounded and a normal login from the same IP still works.
+        for i in range(20):
+            resp = _login(
+                client, username='x' * 100_000 + str(i),
+                password='wrong-password')
+            assert resp.status_code == 401
+        for limiter in rate_limit_module._limiters.values():
+            assert len(limiter._hits) <= MAX_KEYS
+            assert all(len(key) <= MAX_KEY_LENGTH
+                       for key in limiter._hits)
+        assert _login(client).status_code == 200
+
+    def test_login_malformed_usernames_rejected_before_buckets(
+            self, client):
+        for username in ('', 'ab', 'a' * 33, 'bad name!', 'user@host'):
+            assert _login(
+                client, username=username,
+                password='wrong-password').status_code == 401
+        assert _login(client).status_code == 200
+
+    def test_login_ip_bucket_first_stops_username_key_growth(
+            self, client, monkeypatch):
+        # #146: with the IP bucket checked first, once it rejects a
+        # spraying flood no longer inserts fresh username keys into
+        # the per-account buckets.
+        monkeypatch.setenv('LOGIN_IP_RATE_LIMIT_PER_MINUTE', '5')
+        statuses = [
+            _login(client, username=f'user{i:04d}',
+                   password='wrong-password').status_code
+            for i in range(30)
+        ]
+        assert statuses[:5] == [401] * 5
+        assert statuses[5:] == [429] * 25
+        for (name, _limit, _window), limiter in \
+                rate_limit_module._limiters.items():
+            if name in ('login', 'login-account'):
+                assert len(limiter._hits) <= 5

@@ -1,0 +1,387 @@
+"""Agent battle API: API-key scopes, budget, idempotency (agentic CLI)."""
+import base64
+import hashlib
+import json
+import time
+from datetime import timezone
+from uuid import UUID, uuid4
+
+import pytest
+from cryptography.hazmat.primitives.asymmetric.ed25519 import (
+    Ed25519PrivateKey)
+from cryptography.hazmat.primitives.serialization import (
+    Encoding, PublicFormat)
+from flask import Flask
+
+from championship_service.api import agent_api
+from championship_service.data.events import BattleEvent
+from championship_service.domain import agent_battles, public_ladders, results
+from championship_service.infra import robot_client
+from championship_service.infra.db import db, init_db
+from championship_service.infra.web import init_web
+
+_SIGNING_KEY = Ed25519PrivateKey.from_private_bytes(
+    hashlib.sha256(b'robocode-test-signing-seed').digest())
+PUBLIC_KEY = base64.urlsafe_b64encode(
+    _SIGNING_KEY.public_key().public_bytes(
+        Encoding.Raw, PublicFormat.Raw)).rstrip(b'=').decode()
+
+OWNER_ID = str(uuid4())
+OTHER_ID = str(uuid4())
+
+
+class FakeProducer:
+    def __init__(self, fail=False):
+        self.events = []
+        self.fail = fail
+
+    def send(self, event):
+        if self.fail:
+            raise RuntimeError('kafka down')
+        self.events.append(event)
+
+
+def _robot(name, owner_id=OWNER_ID, allowed=True):
+    version_id = str(uuid4())
+    return {
+        'id': str(uuid4()),
+        'name': name,
+        'owner_id': owner_id,
+        'ai_built': False,
+        'private_ladder_allowed': allowed,
+        'active_version_id': version_id,
+        'active_version': {
+            'id': version_id,
+            'version_label': '1.0',
+            'jar_sha256': hashlib.sha256(name.encode()).hexdigest(),
+            'url': f'http://robot-service:8080/_uploads/robots/{name}.jar',
+            'is_active': True,
+        },
+    }
+
+
+@pytest.fixture()
+def env(monkeypatch):
+    monkeypatch.setenv('CHAMPIONSHIP_DATABASE_URL', 'sqlite://')
+    monkeypatch.setenv('AUTH_VERIFY_PUBLIC_KEY', PUBLIC_KEY)
+    flask_app = Flask(__name__)
+    init_db(flask_app)
+    init_web(flask_app)
+
+    mine = _robot('Mine')
+    opponent = _robot('Opponent', owner_id=OTHER_ID)
+    robots = {r['id']: r for r in (mine, opponent)}
+    producer = FakeProducer()
+
+    monkeypatch.setattr(
+        robot_client, 'get_robots',
+        lambda ids: [robots[i] for i in ids if i in robots])
+    monkeypatch.setattr(
+        agent_api, 'championship_message_sender', producer)
+    monkeypatch.setattr(
+        public_ladders, 'try_sync_memberships', lambda: None)
+
+    def get_api_key_user(key):
+        keys = {
+            'write-key': (OWNER_ID, ['battles:read', 'battles:write']),
+            'read-key': (OWNER_ID, ['battles:read']),
+            'robot-key': (OWNER_ID, ['robots:read', 'robots:write']),
+            'other-key': (OTHER_ID, ['battles:read', 'battles:write']),
+        }
+        if key not in keys:
+            raise robot_client.RobotServiceError('bad key', status=401)
+        user_id, scopes = keys[key]
+        return {'id': user_id, 'username': 'agent', 'role': 'player'}, scopes
+
+    monkeypatch.setattr(
+        robot_client, 'get_api_key_user', get_api_key_user)
+
+    with flask_app.app_context():
+        yield {
+            'app': flask_app,
+            'client': flask_app.test_client(),
+            'mine': mine,
+            'opponent': opponent,
+            'robots': robots,
+            'producer': producer,
+        }
+
+
+def _token(user_id=OWNER_ID, role='player'):
+    def encode(data):
+        raw = json.dumps(data, separators=(',', ':')).encode()
+        return base64.urlsafe_b64encode(raw).rstrip(b'=').decode()
+
+    header = encode({'alg': 'EdDSA', 'typ': 'JWT'})
+    payload = encode({'sub': user_id, 'username': 'tester',
+                      'role': role, 'exp': int(time.time()) + 3600})
+    signature = base64.urlsafe_b64encode(
+        _SIGNING_KEY.sign(f'{header}.{payload}'.encode())
+    ).rstrip(b'=').decode()
+    return f'{header}.{payload}.{signature}'
+
+
+def _post(env, key='write-key', idempotency='key-0001', **body):
+    body.setdefault('robot_id', env['mine']['id'])
+    body.setdefault('opponent_id', env['opponent']['id'])
+    headers = {'X-Api-Key': key}
+    if idempotency is not None:
+        headers['Idempotency-Key'] = idempotency
+    return env['client'].post('/battles', json=body, headers=headers)
+
+
+class TestCreateBattle:
+    def test_api_key_creates_battle_and_charges_budget(self, env):
+        resp = _post(env, rounds=10)
+        assert resp.status_code == 201, resp.data
+        body = resp.get_json()
+        assert body['idempotent_replay'] is False
+        battle = body['battles'][0]
+        assert battle['status'] == 'pending'
+        assert battle['rounds'] == 10
+        assert body['budget']['battles']['used'] == 1
+        assert body['budget']['rounds']['used'] == 10
+
+        assert len(env['producer'].events) == 1
+        event = env['producer'].events[0]
+        assert str(event.battle_id) == battle['battle_id']
+        assert str(event.championship_id) == \
+            results.AGENT_BATTLE_CHAMPIONSHIP_ID
+        assert event.ladder_contexts is None
+        assert event.rounds == 10
+        assert event.robot_1_url.endswith('Mine.jar')
+        assert event.robot_1_jar_sha256
+
+        resp = env['client'].get(
+            '/battles/' + battle['battle_id'],
+            headers={'X-Api-Key': 'read-key'})
+        assert resp.status_code == 200
+        assert resp.get_json()['status'] == 'pending'
+        assert resp.get_json()['robot_name'] == 'Mine'
+
+        resp = env['client'].get(
+            '/api/v1/budget', headers={'X-Api-Key': 'read-key'})
+        assert resp.status_code == 200
+        assert resp.get_json()['rounds']['remaining'] == 340
+
+    def test_jwt_can_create_battle(self, env):
+        resp = env['client'].post(
+            '/battles',
+            json={'robot_id': env['mine']['id'],
+                  'opponent_id': env['opponent']['id']},
+            headers={'Authorization': 'Bearer ' + _token(),
+                     'Idempotency-Key': 'jwt-key-01'})
+        assert resp.status_code == 201, resp.data
+
+    def test_scope_required(self, env):
+        resp = _post(env, key='read-key')
+        assert resp.status_code == 403
+        assert resp.get_json()['error']['code'] == \
+            'api_key_scope_required'
+        resp = _post(env, key='robot-key')
+        assert resp.status_code == 403
+        resp = _post(env, key='nope-key')
+        assert resp.status_code == 401
+        assert env['producer'].events == []
+
+    def test_api_key_not_accepted_on_existing_endpoints(self, env):
+        # A battle key must not spend compute via private ladders
+        # or admin triggers.
+        resp = env['client'].post(
+            '/championship/', json={},
+            headers={'X-Api-Key': 'write-key'})
+        assert resp.status_code == 401
+        resp = env['client'].post(
+            '/public-ladders/schedule', json={},
+            headers={'X-Api-Key': 'write-key'})
+        assert resp.status_code == 401
+
+    def test_idempotency_key_required(self, env):
+        resp = _post(env, idempotency=None)
+        assert resp.status_code == 400
+        assert resp.get_json()['error']['code'] == \
+            'idempotency_key_required'
+
+    def test_idempotent_replay_and_conflict(self, env):
+        first = _post(env)
+        assert first.status_code == 201
+        replay = _post(env)
+        assert replay.status_code == 200
+        assert replay.get_json()['idempotent_replay'] is True
+        assert replay.get_json()['battles'][0]['battle_id'] == \
+            first.get_json()['battles'][0]['battle_id']
+        assert len(env['producer'].events) == 1
+        assert replay.get_json()['budget']['battles']['used'] == 1
+
+        other = _robot('Other', owner_id=OTHER_ID)
+        env['robots'][other['id']] = other
+        conflict = _post(env, opponent_id=other['id'])
+        assert conflict.status_code == 409
+        assert conflict.get_json()['error']['code'] == \
+            'idempotency_conflict'
+        assert len(env['producer'].events) == 1
+
+    def test_validation(self, env):
+        assert _post(env, rounds=36).status_code == 400
+        assert _post(env, rounds=0).status_code == 400
+        assert _post(
+            env, opponent_id=env['mine']['id']).status_code == 400
+        resp = _post(env, opponent_id=str(uuid4()))
+        assert resp.status_code == 404
+        assert resp.get_json()['error']['code'] == 'robot_not_found'
+        resp = _post(env, robot_id=env['opponent']['id'],
+                     opponent_id=env['mine']['id'])
+        assert resp.status_code == 403
+        assert resp.get_json()['error']['code'] == 'robot_not_owned'
+
+    def test_opponent_opt_out_respected(self, env):
+        env['opponent']['private_ladder_allowed'] = False
+        resp = _post(env)
+        assert resp.status_code == 403
+        assert resp.get_json()['error']['code'] == \
+            'opponent_not_allowed'
+        assert env['producer'].events == []
+
+    def test_producer_failure_rolls_back_budget(self, env, monkeypatch):
+        monkeypatch.setattr(
+            agent_api, 'championship_message_sender',
+            FakeProducer(fail=True))
+        resp = _post(env)
+        assert resp.status_code == 503
+        assert resp.get_json()['error']['code'] == \
+            'battle_queue_unavailable'
+        assert agent_battles.budget_snapshot(
+            OWNER_ID)['battles']['used'] == 0
+        assert agent_battles.AgentBattleRequest.query.count() == 0
+
+
+class TestBudget:
+    def test_round_budget_exceeded(self, env, monkeypatch):
+        monkeypatch.setenv('AGENT_BATTLE_DAILY_ROUND_BUDGET', '15')
+        assert _post(env, rounds=10).status_code == 201
+        resp = _post(env, idempotency='key-0002', rounds=10)
+        assert resp.status_code == 429
+        error = resp.get_json()['error']
+        assert error['code'] == 'budget_exceeded'
+        assert error['retry_after'] > 0
+        assert resp.headers['Retry-After'] == str(error['retry_after'])
+        assert len(env['producer'].events) == 1
+
+    def test_zero_budget_is_kill_switch(self, env, monkeypatch):
+        monkeypatch.setenv('AGENT_BATTLE_DAILY_BATTLE_BUDGET', '0')
+        resp = _post(env)
+        assert resp.status_code == 429
+        assert resp.get_json()['error']['code'] == 'budget_exceeded'
+
+    def test_pending_cap(self, env, monkeypatch):
+        monkeypatch.setenv('AGENT_BATTLE_MAX_PENDING_PER_USER', '1')
+        assert _post(env).status_code == 201
+        resp = _post(env, idempotency='key-0002')
+        assert resp.status_code == 429
+        assert 'pending' in resp.get_json()['error']['message']
+
+
+class TestLadderSample:
+    def test_sample_from_ladder(self, env):
+        for name in ('A', 'B', 'C'):
+            robot = _robot(name, owner_id=OTHER_ID)
+            env['robots'][robot['id']] = robot
+            db.session.add(public_ladders.PublicLadderEntry(
+                ladder='human', robot_id=robot['id'], active=True,
+                owner_id=OTHER_ID, robot_name=name,
+                version_id=robot['active_version_id'],
+                url=robot['active_version']['url']))
+        db.session.commit()
+
+        resp = env['client'].post(
+            '/battles',
+            json={'robot_id': env['mine']['id'], 'ladder': 'human',
+                  'sample': 2, 'rounds': 5},
+            headers={'X-Api-Key': 'write-key',
+                     'Idempotency-Key': 'sample-001'})
+        assert resp.status_code == 201, resp.data
+        battles = resp.get_json()['battles']
+        assert len(battles) == 2
+        assert resp.get_json()['budget']['rounds']['used'] == 10
+        assert len(env['producer'].events) == 2
+        assert all(e.ladder_contexts is None
+                   for e in env['producer'].events)
+
+    def test_unknown_ladder_and_empty_sample(self, env):
+        resp = env['client'].post(
+            '/battles',
+            json={'robot_id': env['mine']['id'], 'ladder': 'nope'},
+            headers={'X-Api-Key': 'write-key',
+                     'Idempotency-Key': 'sample-002'})
+        assert resp.status_code == 404
+        assert resp.get_json()['error']['code'] == 'ladder_not_found'
+        resp = env['client'].post(
+            '/battles',
+            json={'robot_id': env['mine']['id'], 'ladder': 'ai',
+                  'sample': 3},
+            headers={'X-Api-Key': 'write-key',
+                     'Idempotency-Key': 'sample-003'})
+        assert resp.status_code == 409
+        assert resp.get_json()['error']['code'] == \
+            'no_opponents_available'
+
+
+class TestBattleReadPrivacy:
+    def test_owner_only_and_legacy_endpoint_guard(self, env):
+        battle_id = _post(env).get_json()['battles'][0]['battle_id']
+
+        resp = env['client'].get(
+            '/battles/' + battle_id,
+            headers={'X-Api-Key': 'other-key'})
+        assert resp.status_code == 404
+        # Legacy guest-readable battle endpoint must not leak it.
+        assert env['client'].get(
+            '/battle/' + battle_id).status_code == 404
+        resp = env['client'].get(
+            '/battle/' + battle_id,
+            headers={'Authorization': 'Bearer ' + _token()})
+        assert resp.status_code == 200
+
+    def test_finished_event_projects_without_championship(self, env):
+        battle_id = _post(env).get_json()['battles'][0]['battle_id']
+        event = BattleEvent(
+            id=uuid4(), battle_id=UUID(battle_id),
+            championship_id=UUID(results.AGENT_BATTLE_CHAMPIONSHIP_ID),
+            robot_1=UUID(env['mine']['id']),
+            robot_2=UUID(env['opponent']['id']),
+            battle_result_robot_1={'robot_name': 'Mine',
+                                   'score': '600'},
+            battle_result_robot_2={'robot_name': 'Opponent',
+                                   'score': '400'},
+            created_at=agent_battles._utcnow().replace(
+                tzinfo=timezone.utc),
+            event='BattleFinished')
+        results.record_battle_event(event)
+
+        assert results.get_championship(
+            results.AGENT_BATTLE_CHAMPIONSHIP_ID) is None
+        resp = env['client'].get(
+            '/battles/' + battle_id,
+            headers={'X-Api-Key': 'read-key'})
+        assert resp.get_json()['status'] == 'finished'
+        assert resp.get_json()['score'] == 600
+
+
+def test_openapi_spec(env):
+    resp = env['client'].get('/openapi.json')
+    assert resp.status_code == 200
+    spec = resp.get_json()
+    assert spec['openapi'].startswith('3.')
+    assert {'/battles', '/battles/{battle_id}', '/budget'} <= \
+        set(spec['paths'])
+    assert 'ApiKeyAuth' in spec['components']['securitySchemes']
+
+
+def test_api_key_probing_rate_limited(env, monkeypatch):
+    monkeypatch.setenv('AGENT_API_KEY_RATE_LIMIT_PER_MINUTE', '2')
+    headers = {'X-Api-Key': 'read-key'}
+    assert env['client'].get('/budget', headers=headers).status_code == 200
+    assert env['client'].get('/budget', headers=headers).status_code == 200
+    resp = env['client'].get('/budget', headers=headers)
+    assert resp.status_code == 429
+    assert resp.get_json()['error']['code'] == 'rate_limited'

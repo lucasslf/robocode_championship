@@ -243,6 +243,81 @@ class RecordingValidatorTest {
         assertRejected(dir, lines, "console text");
     }
 
+    private static List<String> schemaV2Recording() {
+        List<String> lines = new ArrayList<>(validRecording());
+        lines.set(0, lines.get(0).replace("\"battle_started\"",
+                "\"battle_started\",\"schemaVersion\":2"));
+        return lines;
+    }
+
+    private static String consoleLine(String robot, String text) {
+        return "{\"type\":\"console\",\"battleId\":\"" + BATTLE_ID
+                + "\",\"round\":1,\"turn\":0,\"robot\":\"" + robot
+                + "\",\"text\":\"" + text + "\"}";
+    }
+
+    private static String paintLine(String robot, int ops) {
+        String op = "{\"op\":\"line\",\"x1\":0,\"y1\":0,"
+                + "\"x2\":10,\"y2\":10}";
+        return "{\"type\":\"paint\",\"battleId\":\"" + BATTLE_ID
+                + "\",\"round\":1,\"turn\":0,\"robot\":\"" + robot
+                + "\",\"ops\":[" + String.join(",",
+                        java.util.Collections.nCopies(ops, op)) + "]}";
+    }
+
+    @Test
+    void paintCapIsPerRobotNotShared(@TempDir Path dir)
+            throws Exception {
+        // Issue #152: 30k ops each is inside the documented
+        // per-robot cap even though the total is 60k.
+        List<String> lines = schemaV2Recording();
+        for (int i = 0; i < 300; i++) {
+            lines.add(2, paintLine("test.A", 100));
+            lines.add(2, paintLine("test.B", 100));
+        }
+        assertEquals(2, validate(writeRecording(dir, lines),
+                CONFIG, stdoutResults()).size());
+    }
+
+    @Test
+    void paintOverPerRobotCapRejected(@TempDir Path dir)
+            throws Exception {
+        List<String> lines = schemaV2Recording();
+        for (int i = 0; i < 501; i++) {
+            lines.add(2, paintLine("test.A", 100));
+        }
+        assertRejected(dir, lines, "per-robot cap");
+    }
+
+    @Test
+    void paintPointOutOfBoundsRejected(@TempDir Path dir)
+            throws Exception {
+        List<String> lines = schemaV2Recording();
+        lines.add(2, "{\"type\":\"paint\",\"battleId\":\""
+                + BATTLE_ID + "\",\"round\":1,\"turn\":0,"
+                + "\"robot\":\"test.A\",\"ops\":[{\"op\":\"polygon\","
+                + "\"points\":[[0,0],[20000,10],[10,10]]}]}");
+        assertRejected(dir, lines, "point out of bounds");
+    }
+
+    @Test
+    void consoleBudgetChargesNewlines(@TempDir Path dir)
+            throws Exception {
+        // 63 full lines + a 448-char line charges exactly
+        // 63*513 + 449 = 32,768 with newlines: passes.
+        List<String> lines = schemaV2Recording();
+        for (int i = 0; i < 63; i++) {
+            lines.add(2, consoleLine("test.A", "x".repeat(512)));
+        }
+        lines.add(2, consoleLine("test.A", "y".repeat(448)));
+        assertEquals(2, validate(writeRecording(dir, lines),
+                CONFIG, stdoutResults()).size());
+        // One more empty line crosses the budget: empty lines are
+        // not free (issue #152 empty-console DoS).
+        lines.add(2, consoleLine("test.A", ""));
+        assertRejected(dir, lines, "per-robot cap");
+    }
+
     @Test
     void validSyntheticRecordingPasses(@TempDir Path dir) throws Exception {
         List<BattleResult> results = validate(

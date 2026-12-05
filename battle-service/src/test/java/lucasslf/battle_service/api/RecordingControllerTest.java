@@ -7,7 +7,9 @@ import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
@@ -185,11 +187,99 @@ class RecordingControllerTest {
                         + "\"turn\":0,\"robot\":\"A\",\"text\":\"hi\"}",
                 "{\"type\":\"console\",\"battleId\":\"b1\",\"round\":2,"
                         + "\"turn\":0,\"robot\":\"A\",\"text\":\"other\"}");
-        JsonNode replay = RecordingController.buildReplay("b1", events, 1, 1);
+        // Default (no asserted ownership): no capture at all.
+        JsonNode anonymous = RecordingController.buildReplay(
+                "b1", events, 1, 1);
+        assertEquals(0, anonymous.path("events").size());
+        JsonNode replay = RecordingController.buildReplay(
+                "b1", events, 1, 1, Set.of(0));
         assertEquals(2, replay.path("schemaVersion").asInt());
         assertEquals(1, replay.path("events").size());
         assertEquals("hi", replay.path("events").get(0)
                 .path("text").asText());
+    }
+
+    @Test
+    void captureGatedToAssertedParticipantOnly() {
+        // Issue #153: console/paint/debug/stack traces only for
+        // the participant the web tier asserts the viewer owns;
+        // the opponent's robot_error stays as a timeline marker
+        // with error details stripped.
+        List<String> events = List.of(
+                "{\"type\":\"battle_started\",\"schemaVersion\":2,"
+                        + "\"battleId\":\"b1\",\"config\":{},"
+                        + "\"participants\":[\"A\",\"B\"]}",
+                "{\"type\":\"round_started\",\"round\":1}",
+                turn(1, 0),
+                "{\"type\":\"console\",\"round\":1,\"turn\":0,"
+                        + "\"robot\":\"A\",\"text\":\"mine\"}",
+                "{\"type\":\"console\",\"round\":1,\"turn\":0,"
+                        + "\"robot\":\"B\",\"text\":\"theirs\"}",
+                "{\"type\":\"paint\",\"round\":1,\"turn\":0,"
+                        + "\"robot\":\"B\",\"ops\":[{\"op\":\"line\"}]}",
+                "{\"type\":\"debug_properties\",\"round\":1,"
+                        + "\"turn\":0,\"robot\":\"B\","
+                        + "\"properties\":{\"k\":\"v\"}}",
+                "{\"type\":\"robot_error\",\"round\":1,\"turn\":0,"
+                        + "\"robot\":\"A\",\"error\":\"mine-err\","
+                        + "\"stackTrace\":\"mine-trace\"}",
+                "{\"type\":\"robot_error\",\"round\":1,\"turn\":0,"
+                        + "\"robot\":\"B\",\"error\":\"theirs-err\","
+                        + "\"stackTrace\":\"theirs-trace\"}");
+        JsonNode replay = RecordingController.buildReplay(
+                "b1", events, 1, 1, Set.of(0));
+        assertEquals(2, replay.path("events").size());
+        String payload = replay.toString();
+        assertTrue(payload.contains("mine"), payload);
+        assertTrue(!payload.contains("theirs"), payload);
+        // Both errors remain timeline markers; only A's details.
+        assertEquals(2, replay.path("timelineEvents").size());
+        assertTrue(payload.contains("mine-trace"), payload);
+        // Non-owner of both: no capture payload at all.
+        JsonNode guest = RecordingController.buildReplay(
+                "b1", events, 1, 1, Set.of());
+        assertEquals(0, guest.path("events").size());
+        assertTrue(!guest.toString().contains("mine"), guest.toString());
+        assertEquals(2, guest.path("timelineEvents").size());
+    }
+
+    @Test
+    void captureDedupedCappedAndFlagged() {
+        // Issue #152: duplicated recordings must not double
+        // capture, and the payload is capped with a flag.
+        List<String> events = new ArrayList<>(List.of(
+                "{\"type\":\"battle_started\",\"schemaVersion\":2,"
+                        + "\"battleId\":\"b1\",\"config\":{},"
+                        + "\"participants\":[\"A\",\"B\"]}",
+                "{\"type\":\"round_started\",\"round\":1}",
+                turn(1, 0)));
+        String dup = "{\"type\":\"console\",\"round\":1,\"turn\":0,"
+                + "\"robot\":\"A\",\"text\":\"dup\"}";
+        events.add(dup);
+        events.add(dup);
+        for (int i = 0; i < RecordingController.MAX_CAPTURE_EVENTS;
+                i++) {
+            events.add("{\"type\":\"console\",\"round\":1,\"turn\":"
+                    + i + ",\"robot\":\"A\",\"text\":\"line-"
+                    + i + "\"}");
+        }
+        JsonNode replay = RecordingController.buildReplay(
+                "b1", events, 1, 1, Set.of(0));
+        assertEquals(RecordingController.MAX_CAPTURE_EVENTS,
+                replay.path("events").size());
+        assertTrue(replay.path("captureTruncated").asBoolean());
+    }
+
+    @Test
+    void parseCaptureRejectsAnythingButIndices() {
+        assertEquals(Set.of(), RecordingController.parseCapture(""));
+        assertEquals(Set.of(0), RecordingController.parseCapture("0"));
+        assertEquals(Set.of(0, 1),
+                RecordingController.parseCapture("0,1"));
+        assertThrows(ResponseStatusException.class,
+                () -> RecordingController.parseCapture("2"));
+        assertThrows(ResponseStatusException.class,
+                () -> RecordingController.parseCapture("all"));
     }
 
     private static RecordingController controllerCounting(
@@ -234,11 +324,15 @@ class RecordingControllerTest {
         AtomicInteger reads = new AtomicInteger();
         RecordingController controller = controllerCounting(reads);
         UUID battleId = UUID.randomUUID();
-        var first = controller.recording(battleId, 1, 2);
-        var second = controller.recording(battleId, 1, 2);
+        var first = controller.recording(battleId, 1, 2, "");
+        var second = controller.recording(battleId, 1, 2, "");
         assertEquals(first.getBody(), second.getBody());
         // Second request served from cache: recording parsed once.
         assertEquals(1, reads.get());
+        // Different capture rights are a different payload: never
+        // serve an owner's cached replay to a non-owner.
+        controller.recording(battleId, 1, 2, "0");
+        assertEquals(2, reads.get());
         String cacheControl = first.getHeaders()
                 .getCacheControl();
         assertTrue(cacheControl.contains("private"), cacheControl);
@@ -251,7 +345,7 @@ class RecordingControllerTest {
                 controllerCounting(new AtomicInteger());
         ResponseStatusException error = assertThrows(
                 ResponseStatusException.class,
-                () -> controller.recording(UUID.randomUUID(), 2, 2));
+                () -> controller.recording(UUID.randomUUID(), 2, 2, ""));
         assertEquals(HttpStatus.NOT_FOUND, error.getStatusCode());
     }
 
@@ -263,7 +357,7 @@ class RecordingControllerTest {
                 ResponseStatusException.class,
                 () -> controller.recording(
                         UUID.randomUUID(),
-                        RecordingController.MAX_ROUND + 1, 2));
+                        RecordingController.MAX_ROUND + 1, 2, ""));
         assertEquals(HttpStatus.BAD_REQUEST, error.getStatusCode());
     }
 }

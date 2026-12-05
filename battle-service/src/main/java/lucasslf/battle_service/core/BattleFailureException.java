@@ -14,13 +14,14 @@ import java.io.IOException;
  *       so no result is recorded; the battle stays pending and is
  *       retryable (scheduler pending-expiry re-emits it).</li>
  *   <li>{@link Kind#ROBOT_FAULT} — attributable to one robot
- *       (unloadable jar, instantiate failure naming it, its
+ *       (unloadable jar, load/re-instantiation failure, death
+ *       inside its constructor/static initializer, its
  *       robot_error). That robot forfeits; the opponent wins.
  *       Never a void/reroll.</li>
  *   <li>{@link Kind#UNATTRIBUTABLE_AFTER_START} — the sandbox
  *       started but the failure cannot be attributed to one robot
- *       (timeout, output flood, invalid recording, crash with no
- *       robot named). Policy: double forfeit — both robots score
+ *       (invalid recording, crash with no culprit evidence).
+ *       Policy: double forfeit — both robots score
  *       0 and are flagged, the battle counts as finished. Voiding
  *       it would reward a losing robot that crashes its way out;
  *       awarding a win to either side would be a coin flip.</li>

@@ -1,7 +1,9 @@
 package lucasslf.battle_engine;
 
+import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.PrintStream;
 import java.io.StringWriter;
 import java.nio.charset.StandardCharsets;
 import java.util.jar.JarEntry;
@@ -35,6 +37,7 @@ import lucasslf.battle_engine.test.ScanLoggerRobot;
 import lucasslf.battle_engine.test.AllEventsRobot;
 import lucasslf.battle_engine.test.ExecInStatusRobot;
 import lucasslf.battle_engine.test.GraphicsProbeRobot;
+import lucasslf.battle_engine.test.CaptureFloodRobot;
 import lucasslf.battle_engine.test.NameRecorderRobot;
 import lucasslf.battle_engine.test.StatusTimeRobot;
 import lucasslf.battle_engine.test.LeadProbeRobot;
@@ -46,6 +49,8 @@ import lucasslf.battle_engine.test.WaitScanRobot;
 import lucasslf.battle_engine.test.SkipFreezeRobot;
 import lucasslf.battle_engine.test.QuotaRobot;
 import lucasslf.battle_engine.test.OverkillRobot;
+import lucasslf.battle_engine.test.SabotageOutputRobot;
+import lucasslf.battle_engine.test.ConstructorFailRobot;
 import lucasslf.battle_engine.test.LifecycleProbeRobot;
 import lucasslf.battle_engine.test.MatesProbeRobot;
 import lucasslf.battle_engine.test.ReturnProbeRobot;
@@ -114,6 +119,7 @@ public final class EngineSelfTest {
         testEventTimeEqualsHandlerClock();
         testSetTurnReplaces();
         testGraphicsNonNull();
+        testCaptureCaps();
         testTeammatesNullForLoneRobot();
         testRunReturnStillDispatchesEvents();
         testFreshInstancePerRound();
@@ -133,6 +139,7 @@ public final class EngineSelfTest {
         testSkippedTurnRemainingFreeze();
         testDataQuotaEnforcement();
         testBulletOverkillCap();
+        testOutputSabotageRoutedAndFaultAttribution();
         if (failures == 0) {
             System.out.println("EngineSelfTest: ALL CHECKS PASSED");
         } else {
@@ -1733,6 +1740,46 @@ public final class EngineSelfTest {
     }
 
     /**
+     * Issue #152: capture caps match the validator exactly.
+     * Empty console lines charge against the budget (40,000
+     * println() records exactly 32,768 lines), a line crossing
+     * the budget clips to the remainder, and paint ops with any
+     * field beyond +/-10,000 are dropped while in-bound ops in
+     * the same onPaint still record.
+     */
+    private static void testCaptureCaps() throws Exception {
+        BattleConfig config = BattleConfig.builder().seed(5).rounds(1)
+                .maxTurnsPerRound(3).build();
+        String empty = runSpecsToString(
+                UUID.fromString("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbb1"),
+                config,
+                RobotSpec.fromInstance("Flood", new CaptureFloodRobot(
+                        CaptureFloodRobot.Mode.EMPTY_LINES)),
+                RobotSpec.fromInstance("NoOp", new NoOpRobot()));
+        check("capture caps: empty lines bounded at budget",
+                countOccurrences(empty, "\"type\":\"console\"")
+                        == 32_768);
+
+        String clipped = runSpecsToString(
+                UUID.fromString("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbb2"),
+                config,
+                RobotSpec.fromInstance("Clip", new CaptureFloodRobot(
+                        CaptureFloodRobot.Mode.CLIP_AND_PAINT)),
+                RobotSpec.fromInstance("NoOp", new NoOpRobot()));
+        check("capture caps: crossing line clipped to remainder",
+                clipped.contains("y".repeat(448))
+                        && !clipped.contains("y".repeat(449)));
+        check("capture caps: no console past budget",
+                countOccurrences(clipped, "\"type\":\"console\"")
+                        == 64);
+        check("capture caps: out-of-bound paint dropped, in-bound kept",
+                clipped.contains("\"x2\":100")
+                        && !clipped.contains("20000")
+                        && !clipped.contains("40000")
+                        && !clipped.contains("-20000"));
+    }
+
+    /**
      * Real-bot compat: getTeammates() is null for a lone robot, and
      * isTeammate() is true for the robot's own name (both
      * probe-measured on the old engine). SandboxDT null-checks
@@ -1962,9 +2009,10 @@ public final class EngineSelfTest {
      * Anti-cheat (adversarial review finding 4): the loader considers
      * every .properties entry (including under .data/), rejects
      * multiple robot.classname declarations instead of taking the
-     * first in jar order, and rejects manifest Class-Path, which
-     * URLClassLoader would honour by loading unscanned code. The
-     * upload scanner applies the same rules.
+     * first in jar order, and rejects manifest Class-Path and jar
+     * INDEX.LIST (#148), which URLClassLoader would honour by
+     * loading unscanned code. The upload scanner applies the same
+     * rules.
      */
     private static void testRobotLoaderPropertiesAndManifest() throws Exception {
         String declaration =
@@ -2025,6 +2073,20 @@ public final class EngineSelfTest {
                 "lucasslf.battle_engine.test.NoOpRobot"
                         .equals(RobotLoader.load(jar).name()));
         Files.deleteIfExists(jar);
+
+        // Jar index (issue #148): INDEX.LIST naming a sibling jar
+        // is rejected, case-insensitively, like Class-Path.
+        for (String indexName : new String[] {
+                "META-INF/INDEX.LIST", "meta-inf/index.list"}) {
+            jar = robotJar(
+                    indexName,
+                    "JarIndex-Version: 1.0\n\nsibling.jar\nfixtures\n",
+                    "lucasslf/battle_engine/test/NoOpRobot.properties",
+                    declaration);
+            check("loader: jar index rejected (" + indexName + ")",
+                    loadThrows(jar));
+            Files.deleteIfExists(jar);
+        }
     }
 
     /**
@@ -2068,6 +2130,10 @@ public final class EngineSelfTest {
                 "java.io.FileDescriptor",
                 "java.awt.Robot",
                 "java.awt.Desktop",
+                // Thread escapes (#148): common-pool stream
+                // factory and AWT dispatch queue.
+                "java.util.stream.StreamSupport",
+                "java.awt.EventQueue",
                 "lucasslf.battle_engine.BattleEngine",
                 "robocode.robotinterfaces.peer.IBasicRobotPeer",
                 // On the engine/test classpath but not in the jar:
@@ -2767,6 +2833,91 @@ public final class EngineSelfTest {
                 shooter.score() == 180);
         check("overkill: shooter firsts == 1", shooter.firsts() == 1);
         check("overkill: target seconds == 1", results.get(1).seconds() == 1);
+    }
+
+    /**
+     * Issue #149: robot stdout/stderr sabotage (fake BattleResult,
+     * forged fault marker, stream close, flood) routes to the
+     * robot's console capture and never reaches the real streams,
+     * so it cannot force a double forfeit; load and per-round
+     * re-instantiation failures attribute to the culprit's index.
+     */
+    private static void testOutputSabotageRoutedAndFaultAttribution()
+            throws Exception {
+        UUID battleId = UUID.fromString("dddddddd-dddd-dddd-dddd-ddddddddddd4");
+        BattleConfig config = BattleConfig.builder().seed(5).rounds(1)
+                .maxTurnsPerRound(30).maxTurnWaitMillis(1000).build();
+        PrintStream realOut = System.out;
+        PrintStream realErr = System.err;
+        ByteArrayOutputStream capturedOut = new ByteArrayOutputStream();
+        ByteArrayOutputStream capturedErr = new ByteArrayOutputStream();
+        PrintStream captureOut = new PrintStream(
+                capturedOut, true, StandardCharsets.UTF_8);
+        PrintStream captureErr = new PrintStream(
+                capturedErr, true, StandardCharsets.UTF_8);
+        String recording;
+        boolean streamsRestored;
+        System.setOut(captureOut);
+        System.setErr(captureErr);
+        try {
+            recording = runSpecsToString(battleId, config,
+                    RobotSpec.fromInstance("Saboteur",
+                            new SabotageOutputRobot()),
+                    RobotSpec.fromInstance("Target", new NoOpRobot()));
+            streamsRestored = System.out == captureOut
+                    && System.err == captureErr;
+        } finally {
+            System.setOut(realOut);
+            System.setErr(realErr);
+        }
+        check("sabotage: battle completes and streams restored",
+                streamsRestored
+                        && recording.contains("\"type\":\"battle_ended\""));
+        check("sabotage: fake BattleResult/flood never reach real stdout",
+                !capturedOut.toString(StandardCharsets.UTF_8)
+                        .contains("BattleResult")
+                        && !capturedOut.toString(StandardCharsets.UTF_8)
+                                .contains("flood"));
+        check("sabotage: forged markers never reach real stderr",
+                !capturedErr.toString(StandardCharsets.UTF_8)
+                        .contains("ROBOT_FAULT")
+                        && !capturedErr.toString(StandardCharsets.UTF_8)
+                                .contains("cannot instantiate"));
+        check("sabotage: robot output lands in console capture",
+                recording.contains("\"type\":\"console\"")
+                        && recording.contains("flood"));
+
+        // Load failure attributes by index (robot 2 here).
+        ConstructorFailRobot.constructions = 2;
+        RobotFaultException loadFault = null;
+        try {
+            runSpecsToString(battleId, config,
+                    RobotSpec.fromInstance("Target", new NoOpRobot()),
+                    RobotSpec.fromClass(ConstructorFailRobot.class));
+        } catch (RobotFaultException e) {
+            loadFault = e;
+        }
+        check("attribution: load failure faults robot index 1",
+                loadFault != null && loadFault.robotIndex() == 1
+                        && loadFault.reason().equals("instantiate"));
+
+        // Per-round re-instantiation failure (round 2 reset)
+        // attributes by index instead of double-forfeiting.
+        ConstructorFailRobot.constructions = 0;
+        RobotFaultException resetFault = null;
+        try {
+            runSpecsToString(battleId,
+                    BattleConfig.builder().seed(5).rounds(2)
+                            .maxTurnsPerRound(10)
+                            .maxTurnWaitMillis(1000).build(),
+                    RobotSpec.fromClass(ConstructorFailRobot.class),
+                    RobotSpec.fromInstance("Target", new NoOpRobot()));
+        } catch (RobotFaultException e) {
+            resetFault = e;
+        }
+        check("attribution: re-instantiation failure faults index 0",
+                resetFault != null && resetFault.robotIndex() == 0
+                        && resetFault.reason().equals("reinstantiate"));
     }
 
     private static void check(String name, boolean ok) {

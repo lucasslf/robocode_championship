@@ -139,6 +139,13 @@ public final class BattleEngine {
     private final List<RobotHost> hosts = new ArrayList<>();
     private final List<BulletState> bullets = new ArrayList<>();
     /**
+     * Reserves the real stdout/stderr for the engine while robot
+     * code runs (issue #149); installed for the battle in
+     * {@link #runBattle}, shared with {@link DemoBattle} in the
+     * sandbox. Null outside a battle.
+     */
+    private RobotOutputGuard outputGuard;
+    /**
      * This round's "bullets" stream (bullet processing shuffle),
      * re-derived from the secret master seed at each round start.
      * Placement uses its own per-round stream, local to runRound.
@@ -231,19 +238,33 @@ public final class BattleEngine {
      * winner if one robot dies first) and the battle plays on.
      */
     public List<BattleResult> runBattle(List<RobotSpec> specs) throws IOException {
-        loadRobots(specs);
-        writeBattleStarted();
-        consecutiveDraws = 0;
-        matchKilledReason = null;
-        for (int r = 1; r <= config.rounds(); r++) {
-            runRound(r);
-            if (matchKilledReason != null) {
-                break;
+        // Reserve the real stdout/stderr before any robot code
+        // runs: robot prints route to its console capture, so a
+        // fake BattleResult line, a closed System.out, or an
+        // output flood cannot garble the supervisor's result
+        // channel into a double forfeit (issue #149).
+        outputGuard = RobotOutputGuard.install(false);
+        try {
+            loadRobots(specs);
+            writeBattleStarted();
+            consecutiveDraws = 0;
+            matchKilledReason = null;
+            for (int r = 1; r <= config.rounds(); r++) {
+                runRound(r);
+                if (matchKilledReason != null) {
+                    break;
+                }
             }
+            List<BattleResult> results = finishBattle();
+            writeBattleEnded(results);
+            return results;
+        } finally {
+            for (RobotHost host : hosts) {
+                outputGuard.unregister(host);
+            }
+            outputGuard.close();
+            outputGuard = null;
         }
-        List<BattleResult> results = finishBattle();
-        writeBattleEnded(results);
-        return results;
     }
 
     // ------------------------------------------------------------------
@@ -252,21 +273,50 @@ public final class BattleEngine {
 
     private void loadRobots(List<RobotSpec> specs) throws IOException {
         List<_RobotHostEntry> entries = new ArrayList<>();
-        for (RobotSpec spec : specs) {
+        for (int i = 0; i < specs.size(); i++) {
+            RobotSpec spec = specs.get(i);
+            int index = i;
             _RobotHostEntry entry;
-            if (spec.jar != null) {
-                RobotLoader.LoadedRobot loaded = RobotLoader.load(spec.jar);
-                entry = new _RobotHostEntry(loaded.name(), loaded.version(),
-                        loaded.robot(), loaded.robot().getClass());
-            } else if (spec.robotClass != null) {
-                try {
-                    entry = new _RobotHostEntry(spec.name, null,
-                            spec.robotClass.getDeclaredConstructor().newInstance(), spec.robotClass);
-                } catch (ReflectiveOperationException e) {
-                    throw new IOException("cannot instantiate robot " + spec.robotClass.getName(), e);
-                }
-            } else {
-                entry = new _RobotHostEntry(spec.name, null, spec.instance, null);
+            try {
+                // Static initializers + constructor run on this
+                // engine thread: the robot context routes their
+                // output away from the real streams and, in the
+                // sandbox, brackets them with context markers so a
+                // hang/OOM/crash here attributes to this robot
+                // alone, mirror pairings included (issue #149).
+                entry = outputGuard.inRobotContext(index, "load", () -> {
+                    if (spec.jar != null) {
+                        RobotLoader.LoadedRobot loaded =
+                                RobotLoader.load(spec.jar);
+                        return new _RobotHostEntry(loaded.name(),
+                                loaded.version(), loaded.robot(),
+                                loaded.robot().getClass());
+                    } else if (spec.robotClass != null) {
+                        try {
+                            return new _RobotHostEntry(spec.name, null,
+                                    spec.robotClass.getDeclaredConstructor()
+                                            .newInstance(),
+                                    spec.robotClass);
+                        } catch (ReflectiveOperationException e) {
+                            throw new IOException(
+                                    "cannot instantiate robot "
+                                            + spec.robotClass.getName(), e);
+                        }
+                    } else {
+                        return new _RobotHostEntry(spec.name, null,
+                                spec.instance, null);
+                    }
+                });
+            } catch (RobotFaultException e) {
+                throw e;
+            } catch (Exception | Error e) {
+                // Any load failure — unloadable jar, static-init
+                // Error, constructor throwing — is this robot's
+                // fault, named by index so a mirror pairing (same
+                // classname both sides) still attributes correctly.
+                throw new RobotFaultException(index, "instantiate",
+                        "cannot instantiate robot " + specLabel(spec)
+                                + ": " + e, e);
             }
             entries.add(entry);
         }
@@ -286,8 +336,9 @@ public final class BattleEngine {
             RobotHost host = new RobotHost(this, entry.robot(), entry.name(),
                     entry.version(), entry.robotClass(), i, identity);
             host.robot.setPeer(host);
-            host.robot.setOut(System.out);
+            host.robot.setOut(host.consoleOut());
             hosts.add(host);
+            outputGuard.register(host);
         }
         if (hosts.size() < 1) {
             throw new IllegalArgumentException("a battle needs at least 1 robot");
@@ -296,6 +347,14 @@ public final class BattleEngine {
 
     private record _RobotHostEntry(String name, String version, robocode._RobotBase robot,
                                    Class<? extends robocode._RobotBase> robotClass) {
+    }
+
+    /** Best available label for a spec that failed to load. */
+    private static String specLabel(RobotSpec spec) {
+        if (spec.name != null) {
+            return spec.name;
+        }
+        return spec.jar != null ? String.valueOf(spec.jar) : "?";
     }
 
     // ------------------------------------------------------------------
@@ -388,11 +447,27 @@ public final class BattleEngine {
     long eventTime() {
         return inTurnSimulation ? turn + 1 : turn;
     }
-    private void resetRobot(RobotHost host, Random placementRandom) {
+    private void resetRobot(RobotHost host, Random placementRandom)
+            throws IOException {
         // Fresh instance per round for jar/class robots (the old
         // engine re-instantiates per round); instance robots are
         // reused. Must run before startRound spawns the thread.
-        host.resetRobotForRound();
+        // The constructor runs robot code on this engine thread:
+        // bracket it with the robot context (output routing +
+        // sandbox context markers) and attribute a failure to
+        // this host alone — a per-round re-instantiation failure
+        // previously matched no attribution pattern and double-
+        // forfeited both robots (issue #149).
+        try {
+            outputGuard.inRobotContext(host.index, "reset", () -> {
+                host.resetRobotForRound();
+                return null;
+            });
+        } catch (Exception | Error e) {
+            throw new RobotFaultException(host.index, "reinstantiate",
+                    "cannot re-instantiate robot " + host.identity
+                            + ": " + e, e);
+        }
         double margin = config.robotSize();
         double x = margin + placementRandom.nextDouble() * (config.battlefieldWidth() - 2 * margin);
         double y = margin + placementRandom.nextDouble() * (config.battlefieldHeight() - 2 * margin);
@@ -1649,8 +1724,13 @@ public final class BattleEngine {
     }
 
     void recordRobotError(RobotHost host, Throwable t) {
-        System.err.println("Robot " + host.identity + " failed: " + t);
-        t.printStackTrace(System.err);
+        // Called on the robot's own thread: System.err there is
+        // the routing stream (console capture), so engine
+        // diagnostics go to the guard's real stderr directly.
+        java.io.PrintStream err = outputGuard != null
+                ? outputGuard.realErr : System.err;
+        err.println("Robot " + host.identity + " failed: " + t);
+        t.printStackTrace(err);
         try {
             recording.writeEvent("{\"type\":\"robot_error\",\"battleId\":" + Json.string(battleId.toString())
                     + ",\"round\":" + round + ",\"turn\":" + turn

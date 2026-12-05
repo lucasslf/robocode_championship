@@ -1,6 +1,15 @@
 # Agentic flow: CLI, API, and agent docs — plan
 
-Status: proposal, 2026-12-04. Requirement from 2026-12-01: the ladder
+Status: proposal, 2026-12-04. First slice implemented
+(API-key auth on championship-service with battles:read/write
+scopes, POST /battles + GET /battles/<id> + GET /budget under
+/api/v1, daily rounds-weighted budget + pending caps enforced
+before enqueue, Idempotency-Key on battle requests, stable error
+codes, OpenAPI at /openapi.json, and the `cli/robocode.py` CLI
+with --json everywhere; see docs/agents.md). Not yet: public
+exposure of the backend APIs, llms.txt, robot template/init,
+upload idempotency, queue priority beyond pending caps, paid
+heavy use, published agent skill. Requirement from 2026-12-01: the ladder
 as a benchmark agents can work against — upload a robot, run battles,
 read results, iterate — with cost guardrails designed in before it
 opens. Sequenced after the battle-runner service

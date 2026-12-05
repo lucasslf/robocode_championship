@@ -74,15 +74,26 @@ import java.util.stream.Stream;
  * runs in its own session/process group so timeout, output-cap,
  * and normal-exit cleanup reap descendants, not just the JVM.
  * Disk use is bounded by a per-battle temp-dir quota plus the
- * compose tmpfs cap on /tmp, and the inherited container seccomp
- * filter is verified from /proc. With
+ * compose tmpfs cap on /tmp. Compose applies a custom seccomp
+ * profile to the runner container
+ * (battle-service/seccomp/battle-runner.json: Docker's default
+ * allowlist trimmed of ptrace/process_vm_*, memfd/execveat,
+ * SysV/POSIX IPC, exotic socket families, and every cap-gated
+ * escape hatch except namespace creation), which sandbox JVMs
+ * inherit. /proc only proves *a* filter is attached, so the
+ * startup probe also runs the seccomp-probe helper, which
+ * verifies syscalls the custom profile denies (but Docker's
+ * default allows) actually fail with EPERM; filters are inherited
+ * across fork/exec and cannot be removed, so a pass in the
+ * supervisor proves the sandbox denials. With
  * {@code BATTLE_SANDBOX_ISOLATION=required} (compose/prod), any
  * missing required control — UID lease pool, process group,
- * prlimit, tmpfs cap, seccomp filter — fails startup/battles
- * closed instead of degrading. Still missing: hidepid (sandbox
- * can see process metadata in /proc, though not other battles'
- * files) and a custom seccomp allowlist beyond the container
- * profile (design doc residuals).
+ * prlimit, tmpfs cap, custom seccomp profile — fails
+ * startup/battles closed instead of degrading. Still missing:
+ * hidepid (sandbox can see process metadata in /proc, though not
+ * other battles' files); the profile is container-wide, so
+ * syscalls the supervisor needs (execve, socket/connect) remain
+ * available to a sandbox escape (design doc residuals).
  *
  * <p>Containment, not trust: engine and robots still share the
  * sandbox JVM, so a tampering robot could fabricate a result
@@ -109,6 +120,11 @@ final class SandboxBattleRunner {
     static final String NETNS_ENV = "BATTLE_SANDBOX_NETNS";
     static final String ISOLATION_ENV = "BATTLE_SANDBOX_ISOLATION";
     static final String JVM_FLAGS_ENV = "BATTLE_SANDBOX_JVM_FLAGS";
+    static final String SECCOMP_PROBE_ENV =
+            "BATTLE_SANDBOX_SECCOMP_PROBE";
+    /** Helper verifying the custom seccomp profile (Dockerfile). */
+    static final String DEFAULT_SECCOMP_PROBE =
+            "/usr/local/bin/seccomp-probe";
 
     static final String DEFAULT_ENGINE_JAR = "/battle-engine.jar";
     static final long DEFAULT_DEADLINE_SECONDS = 180;
@@ -219,7 +235,9 @@ final class SandboxBattleRunner {
     record IsolationPlan(Integer sandboxUidBase, int sandboxUidCount,
                          NetnsStrategy netnsStrategy,
                          boolean usePrlimit, boolean processGroup,
-                         boolean seccompFilter, DiskQuota diskQuota,
+                         boolean seccompFilter,
+                         boolean customSeccompProfile,
+                         DiskQuota diskQuota,
                          Path setpriv, Path unshare, Path prlimit,
                          Path setsid, String summary,
                          List<String> missingRequiredControls) {
@@ -542,7 +560,17 @@ final class SandboxBattleRunner {
                 javaBinary.toString(),
                 "-Xmx" + xmx));
         command.addAll(jvmFlags);
+        // Security properties are hardcoded here, after the
+        // tunable flags, so BATTLE_SANDBOX_JVM_FLAGS=off cannot
+        // remove them (issue #148): common-pool parallelism 1
+        // makes any missed ForkJoin door sequential-ish (the
+        // scanner/loader denies are the primary guard — one
+        // common-pool worker still runs uncharged), and headless
+        // keeps AWT from reaching a display. Neither is a tuning
+        // knob.
         command.addAll(List.of(
+                "-Djava.util.concurrent.ForkJoinPool.common.parallelism=1",
+                "-Djava.awt.headless=true",
                 "-Djava.io.tmpdir=" + tempDir,
                 "-jar", engineJar.toAbsolutePath().toString(),
                 battleId.toString(),
@@ -647,6 +675,7 @@ final class SandboxBattleRunner {
                     findExecutable("setpriv"), findExecutable("unshare"),
                     findExecutable("prlimit"), findExecutable("setsid"),
                     supervisorNetns(), seccompFilterEnabled(),
+                    customSeccompProfileVerified(),
                     diskQuotaFor(sandboxTempRoot()),
                     SandboxBattleRunner::probeCommand);
             cachedPlanKey = key;
@@ -675,6 +704,7 @@ final class SandboxBattleRunner {
                                           Path prlimit, Path setsid,
                                           String supervisorNetns,
                                           boolean seccompFilter,
+                                          boolean customSeccompProfile,
                                           DiskQuota diskQuota,
                                           Function<List<String>, ProbeResult> probe) {
         List<String> notes = new ArrayList<>();
@@ -711,6 +741,12 @@ final class SandboxBattleRunner {
         if (!seccompFilter) {
             notes.add("seccomp filter NOT detected on supervisor "
                     + "(/proc/self/status); sandbox inherits none");
+        } else if (!customSeccompProfile) {
+            notes.add("custom seccomp profile NOT verified "
+                    + "(seccomp-probe: ptrace/process_vm_readv/"
+                    + "memfd_create/execveat not all denied); "
+                    + "running under a broader profile, e.g. "
+                    + "Docker's default");
         }
         if (!diskQuota.capped()) {
             notes.add("no tmpfs cap on sandbox temp filesystem; "
@@ -757,7 +793,8 @@ final class SandboxBattleRunner {
             for (Chain chain : chains) {
                 IsolationPlan plan = new IsolationPlan(uid, uidCount,
                         strategy, chain.prlimit(), chain.processGroup(),
-                        seccompFilter, diskQuota, setpriv, unshare,
+                        seccompFilter, customSeccompProfile,
+                        diskQuota, setpriv, unshare,
                         prlimit, setsid, "", List.of());
                 ProbeResult result = probe.apply(wrapCommand(
                         probeShellCommand(), plan, deadline, uid));
@@ -812,7 +849,8 @@ final class SandboxBattleRunner {
                 + "sandbox runs UNWRAPPED as supervisor uid " + supervisorUid);
         IsolationPlan plan = new IsolationPlan(null, 0,
                 NetnsStrategy.NONE, false, false, seccompFilter,
-                diskQuota, setpriv, unshare, prlimit, setsid, "",
+                customSeccompProfile, diskQuota, setpriv, unshare,
+                prlimit, setsid, "",
                 List.of());
         return finishPlan(plan, supervisorUid, notes);
     }
@@ -834,14 +872,15 @@ final class SandboxBattleRunner {
         if (!plan.diskQuota().capped()) {
             missing.add("tmpfs disk cap");
         }
-        if (!plan.seccompFilter()) {
-            missing.add("seccomp filter");
+        if (!plan.customSeccompProfile()) {
+            missing.add("custom seccomp profile");
         }
         String summary = describe(plan, supervisorUid, missing, notes);
         return new IsolationPlan(plan.sandboxUidBase(),
                 plan.sandboxUidCount(), plan.netnsStrategy(),
                 plan.usePrlimit(), plan.processGroup(),
-                plan.seccompFilter(), plan.diskQuota(), plan.setpriv(),
+                plan.seccompFilter(), plan.customSeccompProfile(),
+                plan.diskQuota(), plan.setpriv(),
                 plan.unshare(), plan.prlimit(), plan.setsid(), summary,
                 List.copyOf(missing));
     }
@@ -893,9 +932,15 @@ final class SandboxBattleRunner {
         } else {
             summary.append(" (no tmpfs cap)");
         }
-        summary.append(plan.seccompFilter()
-                ? " seccomp=filter (inherited container profile)"
-                : " seccomp=off");
+        summary.append(plan.customSeccompProfile()
+                ? " seccomp=custom-profile (probe-verified denials: "
+                        + "ptrace, process_vm_readv, memfd_create, "
+                        + "execveat)"
+                : plan.seccompFilter()
+                        ? " seccomp=filter (inherited container "
+                                + "profile, custom profile NOT "
+                                + "verified)"
+                        : " seccomp=off");
         summary.append(missing.isEmpty()
                 ? " required-controls=ok"
                 : " required-controls=MISSING" + missing);
@@ -984,6 +1029,76 @@ final class SandboxBattleRunner {
             }
         }
         return false;
+    }
+
+    /**
+     * Seccomp-probe helper path from the environment: unset means
+     * {@link #DEFAULT_SECCOMP_PROBE} (installed by the Dockerfile),
+     * {@code off} disables the check (custom profile then never
+     * verifies, so required isolation fails closed).
+     */
+    static Path seccompProbeFromEnv(Map<String, String> env) {
+        String value = env.get(SECCOMP_PROBE_ENV);
+        if (value == null || value.isBlank()) {
+            return Path.of(DEFAULT_SECCOMP_PROBE);
+        }
+        String trimmed = value.trim();
+        if (trimmed.equalsIgnoreCase("off")
+                || trimmed.equalsIgnoreCase("none")
+                || trimmed.equalsIgnoreCase("disabled")) {
+            return null;
+        }
+        return Path.of(trimmed);
+    }
+
+    /**
+     * Whether the custom seccomp profile is verified in effect:
+     * runs the seccomp-probe helper, which exits 0 only if
+     * ptrace, process_vm_readv, memfd_create, and execveat all
+     * fail with EPERM (denied by the custom profile, allowed by
+     * Docker's default). The helper runs in the supervisor's
+     * context; seccomp filters are inherited across fork/exec and
+     * UID drops and cannot be removed, so this proves the sandbox
+     * JVM children run under the same denials. A missing helper
+     * or any probe failure means NOT verified, never assumed.
+     */
+    static boolean customSeccompProfileVerified() {
+        return customSeccompProfileVerified(
+                seccompProbeFromEnv(System.getenv()));
+    }
+
+    static boolean customSeccompProfileVerified(Path probe) {
+        if (probe == null || !Files.isExecutable(probe)) {
+            return false;
+        }
+        try {
+            ProcessBuilder builder = new ProcessBuilder(
+                    probe.toString());
+            builder.environment().clear();
+            builder.environment().putAll(
+                    scrubbedEnvironment(Path.of("/tmp")));
+            builder.redirectErrorStream(true);
+            Process process = builder.start();
+            process.getOutputStream().close();
+            String output = new String(
+                    process.getInputStream().readAllBytes(),
+                    StandardCharsets.UTF_8);
+            if (!process.waitFor(10, TimeUnit.SECONDS)) {
+                process.destroyForcibly();
+                return false;
+            }
+            boolean verified = process.exitValue() == 0
+                    && output.contains(
+                            "custom-profile=verified");
+            if (!verified) {
+                System.err.println("WARNING: seccomp-probe did "
+                        + "not verify the custom profile: "
+                        + output.strip());
+            }
+            return verified;
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     /**
@@ -1511,11 +1626,13 @@ final class SandboxBattleRunner {
 
     /**
      * Classifies a failure after the sandbox started. Attribution
-     * is best-effort from supervisor-visible evidence: an
-     * instantiate failure naming a robot in stderr, or a trailing
-     * robot_error recording event naming one. Attributed failures
-     * forfeit that robot; the rest are double forfeits. Either way
-     * the battle finishes with a result — never void/reroll.
+     * is best-effort from supervisor-visible evidence (see
+     * {@link #faultRobotIndex}): the engine's structured fault /
+     * robot-context markers on stderr, an instantiate failure
+     * naming a robot, or a trailing robot_error recording event.
+     * Attributed failures forfeit that robot only; the rest are
+     * double forfeits. Either way the battle finishes with a
+     * result — never void/reroll.
      */
     static BattleFailureException afterStartFailure(
             String reason, String message, Path stderrFile,
@@ -1528,23 +1645,72 @@ final class SandboxBattleRunner {
         return BattleFailureException.unattributable(reason, message);
     }
 
+    /**
+     * Attributes an after-start failure to one participant, or -1
+     * when the evidence cannot name a culprit (double forfeit).
+     * Evidence, strongest first (issue #149):
+     *
+     * <ol>
+     *   <li>{@code ROBOT_FAULT index=<i>} — the engine's structured
+     *       marker for a load/re-instantiation failure. Index-based,
+     *       so mirror pairings (same classname both sides) attribute
+     *       correctly where a name match cannot.</li>
+     *   <li>Last {@code ROBOT_CONTEXT index=<i>} with no clear
+     *       marker after it — the sandbox died (timeout, OOM,
+     *       crash) while the engine thread was inside that robot's
+     *       static initializer or constructor.</li>
+     *   <li>Legacy instantiate/re-instantiate messages naming a
+     *       participant identity, an unambiguous classname, or the
+     *       private jar copy ({@code robot1.jar}/{@code robot2.jar}).</li>
+     *   <li>Trailing {@code robot_error} recording event naming a
+     *       participant — except {@code OutOfMemoryError}, where the
+     *       named robot may be the victim of the opponent's
+     *       allocation, not the culprit.</li>
+     * </ol>
+     *
+     * <p>Stderr evidence is trustworthy because the engine routes
+     * robot-written stdout/stderr to the robot's console capture
+     * (RobotOutputGuard): a robot cannot forge a marker or an
+     * instantiate line onto the real stderr, print a fake
+     * BattleResult onto stdout, close the engine's streams, or
+     * flood them — those sabotage paths no longer reach the
+     * supervisor at all. What remains unattributable is a failure
+     * with no culprit evidence (e.g. heap exhaustion surfacing on
+     * the engine thread mid-battle): double forfeit, documented
+     * Phase-1 residual of the shared-JVM design.
+     */
     static int faultRobotIndex(Path stderrFile, Path recordingFile,
                                List<String> expectedParticipants) {
         String stderr = readTail(stderrFile, 64 * 1024);
-        for (int i = 0; i < expectedParticipants.size(); i++) {
-            if (stderr.contains("cannot instantiate robot "
-                    + expectedParticipants.get(i))) {
-                return i;
-            }
+        int fault = markerIndex(stderr, "ROBOT_FAULT index=",
+                expectedParticipants.size());
+        if (fault >= 0) {
+            return fault;
+        }
+        int context = lastContextIndex(stderr,
+                expectedParticipants.size());
+        if (context >= 0) {
+            return context;
+        }
+        int legacy = legacyInstantiateIndex(stderr,
+                expectedParticipants);
+        if (legacy >= 0) {
+            return legacy;
         }
         // Trailing robot_error: the last recording event names the
         // robot whose thread died at the end of the battle.
         String lastLine = lastLine(recordingFile);
         if (lastLine != null && lastLine.contains("\"robot_error\"")) {
             try {
-                String robot = MAPPER.readTree(lastLine)
-                        .path("robot").asText();
-                int index = expectedParticipants.indexOf(robot);
+                JsonNode event = MAPPER.readTree(lastLine);
+                String error = event.path("error").asText();
+                if (error.contains("OutOfMemoryError")) {
+                    // The allocator is unknown; the named robot may
+                    // be the victim. Do not forfeit it alone.
+                    return -1;
+                }
+                int index = expectedParticipants.indexOf(
+                        event.path("robot").asText());
                 if (index >= 0) {
                     return index;
                 }
@@ -1553,6 +1719,145 @@ final class SandboxBattleRunner {
             }
         }
         return -1;
+    }
+
+    /**
+     * Last {@code <prefix><index>} marker in stderr naming a valid
+     * participant, or -1. Markers appear at line starts (engine
+     * diagnostics) or after the {@code battle failed: } prefix.
+     */
+    private static int markerIndex(String stderr, String prefix,
+                                   int participants) {
+        int found = -1;
+        int from = 0;
+        while (true) {
+            int at = stderr.indexOf(prefix, from);
+            if (at < 0) {
+                return found;
+            }
+            int index = parseMarkerIndex(stderr, at + prefix.length());
+            if (index >= 0 && index < participants) {
+                found = index;
+            }
+            from = at + prefix.length();
+        }
+    }
+
+    /**
+     * The robot context the sandbox died in: the last
+     * {@code ROBOT_CONTEXT} marker's index, where -1 (cleared,
+     * engine code) and out-of-range values mean no culprit.
+     */
+    private static int lastContextIndex(String stderr, int participants) {
+        String prefix = "ROBOT_CONTEXT index=";
+        int at = stderr.lastIndexOf(prefix);
+        if (at < 0) {
+            return -1;
+        }
+        int index = parseMarkerIndex(stderr, at + prefix.length());
+        return index >= 0 && index < participants ? index : -1;
+    }
+
+    /** Parses an optionally negative integer at {@code from}. */
+    private static int parseMarkerIndex(String text, int from) {
+        int i = from;
+        boolean negative = i < text.length() && text.charAt(i) == '-';
+        if (negative) {
+            i++;
+        }
+        int value = 0;
+        boolean digits = false;
+        while (i < text.length() && Character.isDigit(text.charAt(i))) {
+            value = value * 10 + (text.charAt(i) - '0');
+            digits = true;
+            i++;
+            if (value > 1000) {
+                return -1;
+            }
+        }
+        return digits ? (negative ? -value : value) : -1;
+    }
+
+    /**
+     * Pre-marker instantiate evidence: "cannot instantiate robot
+     * X" / "cannot re-instantiate robot X" where X is a participant
+     * identity ({@code test.Mirror#2}), an unambiguous classname
+     * (not shared by both participants), or the message names the
+     * private jar copy the supervisor made ({@code robot1.jar} is
+     * participant 0). A shared classname alone names nobody.
+     */
+    private static int legacyInstantiateIndex(
+            String stderr, List<String> expectedParticipants) {
+        for (String verb : List.of("cannot instantiate robot ",
+                "cannot re-instantiate robot ")) {
+            int from = 0;
+            while (true) {
+                int at = stderr.indexOf(verb, from);
+                if (at < 0) {
+                    break;
+                }
+                String rest = stderr.substring(at + verb.length());
+                int index = instantiateNameIndex(rest,
+                        expectedParticipants);
+                if (index >= 0) {
+                    return index;
+                }
+                from = at + verb.length();
+            }
+        }
+        return -1;
+    }
+
+    private static int instantiateNameIndex(
+            String rest, List<String> expectedParticipants) {
+        for (int i = 0; i < expectedParticipants.size(); i++) {
+            String identity = expectedParticipants.get(i);
+            if (rest.startsWith(identity)
+                    && isNameBoundary(rest, identity.length())) {
+                return i;
+            }
+        }
+        // Classname without the mirror suffix: only when it names
+        // exactly one participant.
+        int match = -1;
+        for (int i = 0; i < expectedParticipants.size(); i++) {
+            String className = classNameOf(
+                    expectedParticipants.get(i), i);
+            if (rest.startsWith(className)
+                    && isNameBoundary(rest, className.length())) {
+                if (match >= 0) {
+                    match = -1;
+                    break;
+                }
+                match = i;
+            }
+        }
+        if (match >= 0) {
+            return match;
+        }
+        // "cannot instantiate robot <class> from .../robot2.jar":
+        // the supervisor's private jar copies are per-participant.
+        for (int i = 0; i < expectedParticipants.size(); i++) {
+            if (rest.contains("robot" + (i + 1) + ".jar")) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    /** Strips the {@code #<index+1>} mirror suffix, if present. */
+    private static String classNameOf(String identity, int index) {
+        String suffix = "#" + (index + 1);
+        return identity.endsWith(suffix)
+                ? identity.substring(0, identity.length() - suffix.length())
+                : identity;
+    }
+
+    private static boolean isNameBoundary(String text, int length) {
+        return length >= text.length()
+                || !Character.isJavaIdentifierPart(text.charAt(length))
+                        && text.charAt(length) != '.'
+                        && text.charAt(length) != '#';
     }
 
     private static String readTail(Path file, int maxBytes) {

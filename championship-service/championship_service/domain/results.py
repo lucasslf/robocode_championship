@@ -17,6 +17,7 @@ longer listed or reachable through the API.
 
 import logging
 from datetime import timezone
+from uuid import NAMESPACE_URL, uuid5
 
 from sqlalchemy.exc import IntegrityError
 
@@ -33,6 +34,14 @@ VISIBILITY_PRIVATE = 'private'
 
 # Internal aggregate kind for private ladders (legacy column value).
 KIND_CHAMPIONSHIP = 'championship'
+
+# Agent-requested battles (docs/agentic-cli.md) belong to no
+# championship and count for no ladder. They carry this sentinel
+# championship_id on BattleCreated; the projection must not invent
+# a championship row for it (that row would aggregate every agent
+# battle into one fake, guest-readable championship).
+AGENT_BATTLE_CHAMPIONSHIP_ID = str(
+    uuid5(NAMESPACE_URL, 'agent-battles'))
 
 
 
@@ -257,7 +266,8 @@ def _record_battle_event_once(event: BattleEvent):
     contexts = getattr(event, 'ladder_contexts', None) or \
         (record.ladder_contexts if record else None)
     championship = None
-    if not contexts:
+    if not contexts and \
+            str(event.championship_id) != AGENT_BATTLE_CHAMPIONSHIP_ID:
         # Make sure the championship exists in the projection even if
         # its creation event predates this store.
         championship = _get_or_create_championship(event.championship_id)
@@ -334,15 +344,21 @@ def _maybe_finish_championship(championship):
 
 
 def record_event(event):
-    """Entry point for the Kafka listener; never raises into it."""
+    """Entry point for the Kafka listener; never raises into it.
+
+    Returns the projected record (or None on failure) so the
+    ChampionshipStarted handler can tell an already-finished battle
+    from a pending one and skip re-emitting it on replay (#150).
+    """
     try:
         if isinstance(event, BattleEvent):
-            record_battle_event(event)
+            return record_battle_event(event)
         elif isinstance(event, ChampionshipEvent):
-            record_championship_event(event)
+            return record_championship_event(event)
     except Exception:
         db.session.rollback()
         logger.exception('Failed to record %s in results store', event)
+    return None
 
 
 # --- queries -----------------------------------------------------------
