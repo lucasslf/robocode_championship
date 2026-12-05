@@ -4,6 +4,8 @@ from flask import jsonify, send_from_directory
 
 
 def init_web(app):
+    from robot_service.infra.errors import install_error_handlers
+    install_error_handlers(app)
     # Reject oversized bodies before Werkzeug spools them to disk
     # (security review #11): jars are capped at 1 MiB by the
     # scanner, so 2 MiB leaves room for multipart overhead.

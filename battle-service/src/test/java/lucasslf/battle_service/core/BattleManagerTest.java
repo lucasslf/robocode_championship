@@ -48,6 +48,9 @@ class BattleManagerTest {
         BattleManager manager = new BattleManager();
         manager.robotRepository = robotRepository;
         manager.messageSender = messageSender;
+        // Tests run without the sandbox engine jar: opt in to
+        // in-process mode explicitly (#105 fail-closed default).
+        manager.allowInProcessBattles = true;
         return manager;
     }
 
@@ -365,6 +368,30 @@ class BattleManagerTest {
                 BattleFailureException.infra("netns unavailable"));
 
         verifyNoInteractions(messageSender);
+    }
+
+
+    /** #105: missing engine jar fails closed by default. */
+    @Test
+    void missingEngineJarFailsClosedByDefault() {
+        BattleManager manager = manager();
+        manager.engineJar = Path.of("/nonexistent/battle-engine.jar");
+        manager.allowInProcessBattles = false;
+        Battle battle = new Battle(UUID.randomUUID(), UUID.randomUUID(),
+                UUID.randomUUID(), UUID.randomUUID());
+        Robot robot1 = new Robot(battle.getRobot1(), "test.A",
+                "http://x/test.A_1.0.jar");
+        Robot robot2 = new Robot(battle.getRobot2(), "test.B",
+                "http://x/test.B_1.0.jar");
+
+        manager.runBattleExecution(battle, robot1, robot2);
+
+        verifyNoInteractions(messageSender);
+        assertFalse(BattleManager.allowInProcessFromEnv(java.util.Map.of()));
+        assertFalse(BattleManager.allowInProcessFromEnv(
+                java.util.Map.of("BATTLE_ALLOW_IN_PROCESS_BATTLES", "yes")));
+        assertTrue(BattleManager.allowInProcessFromEnv(
+                java.util.Map.of("BATTLE_ALLOW_IN_PROCESS_BATTLES", "true")));
     }
 
     private static void buildRobotJar(String className, Path jarPath) throws Exception {

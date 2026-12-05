@@ -111,6 +111,22 @@ public class BattleManager {
      * tests can point at a missing jar and exercise the fallback.
      */
     Path engineJar = SandboxBattleRunner.engineJarFromEnv(System.getenv());
+
+    /**
+     * Fail-closed (#105): in-process battles (robot code sharing
+     * this JVM) require explicit opt-in via
+     * BATTLE_ALLOW_IN_PROCESS_BATTLES=true, for dev/tests only.
+     * Default false: a missing engine jar fails the battle loudly
+     * instead of silently downgrading isolation.
+     */
+    boolean allowInProcessBattles =
+            allowInProcessFromEnv(System.getenv());
+
+    static boolean allowInProcessFromEnv(Map<String, String> env) {
+        return "true".equalsIgnoreCase(
+                env.getOrDefault("BATTLE_ALLOW_IN_PROCESS_BATTLES", "")
+                        .trim());
+    }
     // Deadline scales with rounds: max(base, rounds * perRound).
     // A flat cap killed 35-round main-division battles (~320s
     // observed) at the 180s base sized for 10-round access battles.
@@ -261,16 +277,24 @@ public class BattleManager {
     /**
      * Runs one battle and sends the BattleFinished event. Normally
      * the battle runs in a sandbox JVM (SandboxBattleRunner). Only
-     * when the engine jar is missing (dev/unit tests without the
-     * Docker image) does it fall back to running in-process, loudly:
+     * when the engine jar is missing AND in-process mode was
+     * explicitly allowed does it run in-process, loudly:
      * production images always carry the jar at BATTLE_ENGINE_JAR.
      */
     void runBattleExecution(Battle battle, Robot robot1, Robot robot2) {
         if (!Files.isRegularFile(engineJar)) {
+            if (!allowInProcessBattles) {
+                System.err.println("ERROR: engine jar " + engineJar
+                        + " not found and in-process battles are not"
+                        + " allowed (BATTLE_ALLOW_IN_PROCESS_BATTLES"
+                        + " unset); battle " + battle.getId()
+                        + " FAILED without running robot code");
+                return;
+            }
             System.err.println("WARNING: engine jar " + engineJar
                     + " not found; running battle " + battle.getId()
-                    + " IN-PROCESS (dev/test fallback only — robot code"
-                    + " shares the battle-service JVM)");
+                    + " IN-PROCESS (explicitly allowed dev/test mode —"
+                    + " robot code shares the battle-service JVM)");
             runBattleInProcess(battle, robot1, robot2);
             return;
         }
