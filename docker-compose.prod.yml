@@ -152,14 +152,12 @@ services:
         # Issue #103 container hardening (see docs/security-hardening.md).
         cap_drop: [ALL]
         cap_add: [NET_ADMIN, SETUID, SETGID, KILL]
-        # security_opt replaces (not merges) the base list, so the
-        # custom seccomp profile from docker-compose.yml is
-        # repeated here; dropping it would silently fall back to
-        # Docker's default profile and the runner's probe would
-        # fail startup closed (isolation=required below).
-        security_opt:
-            - "no-new-privileges:true"
-            - "seccomp=./battle-service/seccomp/battle-runner.json"
+        # security_opt merges with the base compose list, so the
+        # custom seccomp profile + no-new-privileges from
+        # docker-compose.yml carry into prod; do not repeat them
+        # here (compose rejects duplicate items). If the profile
+        # ever stops applying, the runner probe fails startup
+        # closed (isolation=required below).
         mem_limit: 6g
         pids_limit: 1024
         restart: unless-stopped

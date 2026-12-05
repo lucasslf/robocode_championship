@@ -617,8 +617,9 @@ validation deadline are unchanged.
   `battle-service/seccomp/battle-runner.json` to the
   battle-runner container via `security_opt`
   (`seccomp=./battle-service/seccomp/battle-runner.json`, path
-  relative to the compose file; repeated in the prod override
-  because `security_opt` replaces rather than merges). Docker
+  relative to the compose file; `security_opt` merges across
+  compose files, so the prod override inherits it and must not
+  repeat it). Docker
   profiles are per-container, not per-process, so the profile
   covers the supervisor JVM, entrypoint iptables, and the
   sandbox JVMs that inherit it — it cannot deny syscalls the
