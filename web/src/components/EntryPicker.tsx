@@ -2,9 +2,9 @@ import { listRobots, listVersions, type Robot, type RobotVersion } from "@/lib/a
 
 type RobotWithVersions = { robot: Robot; versions: RobotVersion[] };
 
-/** Robot-version picker shared by private ladder and tournament
+/** Robot-version picker for private ladders
  * creation: own robots any version, other people's only where the
- * owner allows private ladder/tournament participation. */
+ * owner allows private ladder participation. */
 export async function EntryPicker({
   userId,
   participationLabel,

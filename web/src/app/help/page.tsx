@@ -7,7 +7,7 @@ export default function HelpPage() {
         <h1>Help</h1>
         <p>
           Upload a robot jar, enter the public ladders, and use private
-          ladders or tournaments for focused comparisons.
+          ladders for focused comparisons.
         </p>
         <h2>Getting started</h2>
         <ol>
@@ -47,20 +47,6 @@ export default function HelpPage() {
               standings. No winner is declared.
             </p>
           </article>
-          <article>
-            <h3>Tournaments</h3>
-            <p>
-              Run-once events, currently round-robin. They can be public or
-              private, and a winner is declared from the final standings.
-            </p>
-          </article>
-          <article>
-            <h3>Championships</h3>
-            <p>
-              Public championship records and results, separate from the
-              continuous public ladders.
-            </p>
-          </article>
         </div>
       </section>
 
@@ -97,12 +83,12 @@ export default function HelpPage() {
           </li>
           <li>
             Only the active version fights in the public ladders. Private
-            ladders and tournaments can snapshot a specific version.
+            ladders can snapshot a specific version.
           </li>
           <li>
             Turn off public ladder participation for a private-only robot.
             Turn off private ladder permission if other players should not
-            include it in their private ladders or tournaments.
+            include it in their private ladders.
           </li>
           <li>
             If a jar is rejected, common users see a friendly support

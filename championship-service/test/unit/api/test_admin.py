@@ -58,7 +58,7 @@ def _auth(user_id=None, role='player'):
     return {'Authorization': f'Bearer {_token(user_id, role)}'}
 
 
-def _seed(name='Cup', visibility='private', kind='tournament',
+def _seed(name='Cup', visibility='private', kind='championship',
           owner_id=None):
     championship_id = uuid4()
     owner_id = owner_id or uuid4()
@@ -77,7 +77,7 @@ def _seed(name='Cup', visibility='private', kind='tournament',
             event='ChampionshipCreated',
         ),
         owner_id=str(owner_id), visibility=visibility, entries=entries,
-        kind=kind, format='round_robin' if kind == 'tournament' else None,
+        kind=kind,
     )
     return championship_id, owner_id
 
@@ -102,10 +102,13 @@ def fake_repo(monkeypatch):
 
 class TestAdminList:
 
-    def test_admin_lists_every_visibility_and_kind(self, app, client):
+    def test_admin_lists_private_ladders_only(self, app, client):
         private_id, _ = _seed()
+        # Legacy rows from removed features stay in the DB but are
+        # no longer listed.
         public_id, _ = _seed(
             name='Open', visibility='public', kind='championship')
+        tournament_id, _ = _seed(name='Cup2', kind='tournament')
         deleted_id, _ = _seed(name='Stale')
         results.record_event(ChampionshipEvent.championship_deleted(
             deleted_id))
@@ -118,7 +121,8 @@ class TestAdminList:
                             headers=_auth(role='admin')).get_json()
         ids = [c['id'] for c in listed]
         assert str(private_id) in ids
-        assert str(public_id) in ids
+        assert str(public_id) not in ids
+        assert str(tournament_id) not in ids
         assert str(deleted_id) not in ids
 
         listed = client.get(
@@ -126,14 +130,11 @@ class TestAdminList:
             headers=_auth(role='admin')).get_json()
         assert str(deleted_id) in [c['id'] for c in listed]
 
-        listed = client.get('/championship/admin?kind=tournament',
-                            headers=_auth(role='admin')).get_json()
-        assert [c['id'] for c in listed] == [str(private_id)]
 
 
 class TestAdminDelete:
 
-    def test_admin_deletes_private_tournament_idempotently(
+    def test_admin_deletes_private_ladder_idempotently(
             self, app, client, fake_repo):
         championship_id, _ = _seed()
         admin = _auth(role='admin')
@@ -202,9 +203,7 @@ class TestAccountRecheck:
         monkeypatch.setattr(robot_client, 'get_current_user', unavailable)
         assert client.get('/championship/mine',
                           headers=_auth()).status_code == 503
-        # Public reads still work; private view falls back to public.
         championship_id, owner_id = _seed()
-        assert client.get('/championship/').status_code == 200
         assert client.get(
             f'/championship/{championship_id}/results',
             headers=_auth(owner_id)).status_code == 404

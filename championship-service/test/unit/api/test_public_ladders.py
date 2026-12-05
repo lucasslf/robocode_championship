@@ -185,8 +185,8 @@ class TestScheduler:
         again = public_ladders.schedule_battles(
             producer, config=config, sync=False)
         assert again['scheduled'] == 0
-        # No sentinel championship leaked into the public list.
-        assert results.list_championships() == []
+        # No sentinel championship projection for public battles.
+        assert results.ChampionshipProjection.query.count() == 0
 
     def test_missing_pairings_first_and_limit(self, app):
         robots = [_robot(f'H{i}') for i in range(4)]

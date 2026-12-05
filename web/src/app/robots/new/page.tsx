@@ -45,7 +45,7 @@ export default async function NewRobotPage({
         </label>
         <label className="checkbox">
           <input defaultChecked name="private_ladder_allowed" type="checkbox" />
-          Allow other players to include it in private ladders<HelpTip label="Private ladder permission" text="Other players can snapshot this robot into private ladders and tournaments." />
+          Allow other players to include it in private ladders<HelpTip label="Private ladder permission" text="Other players can snapshot this robot into private ladders." />
         </label>
         <button className="button" type="submit">
           Create robot
