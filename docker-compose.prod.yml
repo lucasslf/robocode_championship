@@ -116,6 +116,11 @@ services:
             # change first (docs/battle-runner-service.md).
             - BATTLE_SANDBOX_UID=10001
             - BATTLE_SANDBOX_NETNS=auto
+            # Sandbox has no network: iptables OUTPUT DROP for
+            # uid 10001, fail-closed (see docker-compose.yml).
+            - BATTLE_SANDBOX_FIREWALL=required
+        cap_add:
+            - NET_ADMIN
             # Slice 6: same S3 recording store as the API role
             # (bucket from host .env; see battle-service above).
             - RECORDING_STORE=${RECORDING_STORE:-s3}

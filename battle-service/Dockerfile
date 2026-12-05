@@ -28,7 +28,7 @@ VOLUME /tmp
 # for the UID drop, network namespace, and resource limits.
 # The supervisor itself still runs as root so it can drop.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends util-linux \
+    && apt-get install -y --no-install-recommends util-linux iptables \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 10001 sandbox \
     && useradd --uid 10001 --gid 10001 --no-create-home \
@@ -44,5 +44,7 @@ RUN chmod 644 /battle-engine.jar
 ENV BATTLE_ENGINE_JAR=/battle-engine.jar
 ENV BATTLE_SANDBOX_UID=10001
 ENV BATTLE_SANDBOX_NETNS=auto
-ENTRYPOINT ["java","-Djava.security.egd=file:/dev/./urandom","-jar","/app.jar"]
+COPY battle-service/docker-entrypoint.sh /docker-entrypoint.sh
+RUN chmod +x /docker-entrypoint.sh
+ENTRYPOINT ["/docker-entrypoint.sh"]
 EXPOSE 8081
