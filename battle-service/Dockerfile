@@ -29,12 +29,16 @@ VOLUME /tmp
 # (setpriv/unshare/prlimit/setsid) for the UID drop, network
 # namespace, resource limits, and process-group descendant kill.
 # The supervisor itself still runs as root so it can drop.
+# battleapi (10100) sits outside the 10001-10064 sandbox pool.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends util-linux iptables \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 10001 sandbox \
     && useradd --uid 10001 --gid 10001 --no-create-home \
-        --shell /usr/sbin/nologin sandbox
+        --shell /usr/sbin/nologin sandbox \
+    && groupadd --gid 10100 battleapi \
+    && useradd --uid 10100 --gid 10100 --no-create-home \
+        --shell /usr/sbin/nologin battleapi
 COPY --from=build /build/target/battle-service-0.0.1.jar app.jar
 # Battle-runner slice 1: the engine jar the per-battle sandbox JVM
 # runs (DemoBattle main). BattleManager spawns it with a scrubbed

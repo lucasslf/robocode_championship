@@ -10,6 +10,7 @@
 
 services:
     kafka:
+        networks: [events, host-access]
         container_name: robot-championship-kafka
         image: apache/kafka:4.0.0@sha256:3f7b939115cd4872e9cee9369d80bd69712fde55f9902f46d793f64848dedc75
         ports:
@@ -35,6 +36,7 @@ services:
     # NOT raise partitions on an existing topic (see
     # docs/battle-runner-service.md for the alter command).
     kafka-init:
+        networks: [events]
         image: apache/kafka:4.0.0@sha256:3f7b939115cd4872e9cee9369d80bd69712fde55f9902f46d793f64848dedc75
         depends_on:
             - kafka
@@ -46,6 +48,7 @@ services:
 
 
     database:
+        networks: [db, host-access]
         image: mysql:8.4@sha256:dda33f32f0a2dce4cdbf3ffc3ea4db2a99d8f3fa4f22ad41986995f5b9fa46e5
         container_name: robot-service-db
         restart: always
@@ -62,6 +65,7 @@ services:
 
 
     battle-service-mongo:
+        networks: [mongo, host-access]
         container_name: battle-service-mongo
         image: mongo:8@sha256:a387ca714af4a646dc05ae2006998315875726f93be45fe83be5f7076b636afa
         ports:
@@ -71,6 +75,7 @@ services:
 
 
     robot-service:
+        networks: [backend, events, db, jars, host-access]
         image: lucasslf/robot-service:${IMAGE_TAG:-local}
         restart: on-failure
         build:
@@ -87,6 +92,7 @@ services:
             # keys; production requires real ones via .env.
             - EVENT_SIGNING_KEYS=${EVENT_SIGNING_KEYS:-championship-service=dev-championship-secret-change-me,battle-service=dev-battle-secret-change-me-0000,robot-service=dev-robot-secret-change-me-00000}
             - EVENT_SIGNING_KEY_ID=robot-service
+            - DATABASE_URL=mysql+pymysql://${MYSQL_USER:-robot-service}:${MYSQL_PASSWORD:-robotsarecool}@database:3306/${MYSQL_DATABASE:-robot-service}
             - ADMIN_USERNAME=${ADMIN_USERNAME:-}
             - ADMIN_PASSWORD=${ADMIN_PASSWORD:-}
         volumes:
@@ -100,6 +106,7 @@ services:
 
 
     championship-service:
+        networks: [backend, events, host-access]
         image: lucasslf/championship-service:${IMAGE_TAG:-local}
         build:
             context: ./championship-service/
@@ -140,6 +147,7 @@ services:
 
 
     web:
+        networks: [frontend, backend]
         image: lucasslf/web:${IMAGE_TAG:-local}
         build:
             context: ./web/
@@ -169,6 +177,7 @@ services:
     # jar cache (robots/) is container-local per replica: jars
     # re-download on demand and are hash-verified before use.
     battle-service:
+        networks: [backend, mongo, egress]
         image: lucasslf/battle-service:${IMAGE_TAG:-local}
         build:
             # Repo-root context: the Dockerfile installs battle-engine
@@ -190,6 +199,7 @@ services:
 
 
     battle-runner:
+        networks: [events, mongo, jars, egress]
         image: lucasslf/battle-service:${IMAGE_TAG:-local}
         build:
             context: .
@@ -240,6 +250,31 @@ services:
                 condition: service_started
             kafka-init:
                 condition: service_completed_successfully
+
+# Segmented networks (issue #103): a compromised container only
+# reaches what it needs. frontend: caddy<->web (prod). backend:
+# web/championship -> robot/championship/battle APIs. events:
+# Kafka producers/consumers. db: robot-service<->MySQL only.
+# mongo: battle roles<->Mongo only. jars: runner fetches jars
+# from robot-service (cannot reach web/championship). egress:
+# battle roles reach S3/IMDS; everything else internal-only.
+networks:
+    frontend:
+    backend:
+        internal: true
+    events:
+        internal: true
+    db:
+        internal: true
+    mongo:
+        internal: true
+    jars:
+        internal: true
+    egress:
+    # Dev only: published ports are unreachable from the host when
+    # every attached network is internal. Prod override removes
+    # this network from every service (!override).
+    host-access:
 
 volumes:
     championship-data:

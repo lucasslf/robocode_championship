@@ -30,6 +30,13 @@ x-logging: &default-logging
 
 services:
     caddy:
+        # Issue #103 container hardening (see docs/security-hardening.md).
+        networks: [frontend]
+        cap_drop: [ALL]
+        cap_add: [NET_BIND_SERVICE]
+        security_opt: ["no-new-privileges:true"]
+        mem_limit: 256m
+        pids_limit: 128
         image: caddy:2-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
         container_name: caddy
         restart: unless-stopped
@@ -47,6 +54,14 @@ services:
             - web
 
     web:
+        networks: !override [frontend, backend]
+        # Issue #103 container hardening (see docs/security-hardening.md).
+        cap_drop: [ALL]
+        security_opt: ["no-new-privileges:true"]
+        read_only: true
+        tmpfs: [/tmp]
+        mem_limit: 512m
+        pids_limit: 256
         restart: unless-stopped
         logging: *default-logging
         environment:
@@ -55,6 +70,15 @@ services:
         ports: !override []
 
     robot-service:
+        networks: !override [backend, events, db, jars]
+        # Issue #103 container hardening (see docs/security-hardening.md).
+        cap_drop: [ALL]
+        cap_add: [CHOWN, SETUID, SETGID]
+        security_opt: ["no-new-privileges:true"]
+        read_only: true
+        tmpfs: [/tmp]
+        mem_limit: 512m
+        pids_limit: 256
         restart: unless-stopped
         logging: *default-logging
         environment:
@@ -75,6 +99,15 @@ services:
             - robot-files:/var/files
 
     championship-service:
+        networks: !override [backend, events]
+        # Issue #103 container hardening (see docs/security-hardening.md).
+        cap_drop: [ALL]
+        cap_add: [CHOWN, SETUID, SETGID]
+        security_opt: ["no-new-privileges:true"]
+        read_only: true
+        tmpfs: [/tmp]
+        mem_limit: 512m
+        pids_limit: 256
         restart: unless-stopped
         logging: *default-logging
         environment:
@@ -88,6 +121,15 @@ services:
     # Slice 4: battle-service is the API role only (recording API +
     # retention); the CPU/heap budget moved to battle-runner below.
     battle-service:
+        networks: !override [backend, mongo, egress]
+        # Issue #103 container hardening (see docs/security-hardening.md).
+        cap_drop: [ALL]
+        cap_add: [CHOWN, SETUID, SETGID]
+        security_opt: ["no-new-privileges:true"]
+        read_only: true
+        tmpfs: [/tmp]
+        mem_limit: 1536m
+        pids_limit: 512
         restart: unless-stopped
         logging: *default-logging
         cpus: 0.5
@@ -106,6 +148,13 @@ services:
         ports: !override []
 
     battle-runner:
+        networks: !override [events, mongo, jars, egress]
+        # Issue #103 container hardening (see docs/security-hardening.md).
+        cap_drop: [ALL]
+        cap_add: [NET_ADMIN, SETUID, SETGID, KILL]
+        security_opt: ["no-new-privileges:true"]
+        mem_limit: 6g
+        pids_limit: 1024
         restart: unless-stopped
         logging: *default-logging
         # Battles are CPU/GC hungry: cap CPU so the web tier stays
@@ -140,14 +189,18 @@ services:
             - RECORDING_STORE=${RECORDING_STORE:-s3}
             - RECORDING_S3_BUCKET=${RECORDING_S3_BUCKET:-}
             - RECORDING_S3_REGION=${RECORDING_S3_REGION:-ca-central-1}
-        cap_add:
-            - NET_ADMIN
         ports: !override []
 
     kafka-init:
+        networks: !override [events]
         logging: *default-logging
 
     database:
+        networks: !override [db]
+        # Issue #103 container hardening (see docs/security-hardening.md).
+        security_opt: ["no-new-privileges:true"]
+        mem_limit: 1g
+        pids_limit: 512
         restart: unless-stopped
         logging: *default-logging
         environment:
@@ -162,6 +215,11 @@ services:
             - mysql-data:/var/lib/mysql
 
     battle-service-mongo:
+        networks: !override [mongo]
+        # Issue #103 container hardening (see docs/security-hardening.md).
+        security_opt: ["no-new-privileges:true"]
+        mem_limit: 512m
+        pids_limit: 512
         restart: unless-stopped
         logging: *default-logging
         ports: !override []
@@ -169,6 +227,11 @@ services:
             - mongo-data:/data/db
 
     kafka:
+        networks: !override [events]
+        # Issue #103 container hardening (see docs/security-hardening.md).
+        security_opt: ["no-new-privileges:true"]
+        mem_limit: 1g
+        pids_limit: 512
         restart: unless-stopped
         logging: *default-logging
         ports: !override []

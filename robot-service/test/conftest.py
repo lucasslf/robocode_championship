@@ -19,3 +19,5 @@ def _event_signing_keys(monkeypatch):
     # throwaway keys for every service.
     monkeypatch.setenv('EVENT_SIGNING_KEYS', 'championship-service=test-championship-secret-0000,battle-service=test-battle-secret-0000000000,robot-service=test-robot-secret-00000000000')
     monkeypatch.setenv('EVENT_SIGNING_KEY_ID', 'robot-service')
+    # Issue #103: DATABASE_URL required, no hardcoded fallback.
+    monkeypatch.setenv('DATABASE_URL', 'sqlite://')

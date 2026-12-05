@@ -6,6 +6,8 @@ import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.GroupPrincipal;
+import java.nio.file.attribute.PosixFileAttributeView;
 import java.nio.file.attribute.PosixFilePermission;
 import java.util.ArrayList;
 import java.util.EnumSet;
@@ -46,11 +48,13 @@ public class FileSystemRecordingStore extends GzippedRecordingStore {
             throws IOException {
         Path target = pathFor(key);
         Files.createDirectories(target.getParent());
-        // Supervisor-only (#85): sandbox UIDs must not read other
-        // battles' recordings from the shared volume. Runner and
-        // API roles both run as root in compose.
-        tightenDirectory(root);
-        tightenDirectory(target.getParent());
+        // #85 + #103: sandbox UIDs must not read other battles'
+        // recordings, but the non-root API role (battleapi, uid
+        // outside the sandbox lease pool) reads and retention-
+        // prunes the shared fs volume. Group-share with battleapi
+        // only (2770); without that group (dev), owner-only.
+        shareDirectory(root);
+        shareDirectory(target.getParent());
         // Write-then-rename in the same directory: a concurrent
         // replay never sees a half-written recording.
         Path temp = Files.createTempFile(
@@ -58,6 +62,7 @@ public class FileSystemRecordingStore extends GzippedRecordingStore {
         try {
             Files.copy(gzippedFile, temp,
                     StandardCopyOption.REPLACE_EXISTING);
+            shareFile(temp);
             try {
                 Files.move(temp, target,
                         StandardCopyOption.ATOMIC_MOVE,
@@ -69,23 +74,60 @@ public class FileSystemRecordingStore extends GzippedRecordingStore {
         } finally {
             Files.deleteIfExists(temp);
         }
+        shareFile(target);
+    }
+
+    private static void shareDirectory(Path dir) {
         try {
-            Files.setPosixFilePermissions(target, EnumSet.of(
-                    PosixFilePermission.OWNER_READ,
-                    PosixFilePermission.OWNER_WRITE));
+            if (setBattleApiGroup(dir)) {
+                Files.setPosixFilePermissions(dir, EnumSet.of(
+                        PosixFilePermission.OWNER_READ,
+                        PosixFilePermission.OWNER_WRITE,
+                        PosixFilePermission.OWNER_EXECUTE,
+                        PosixFilePermission.GROUP_READ,
+                        PosixFilePermission.GROUP_WRITE,
+                        PosixFilePermission.GROUP_EXECUTE));
+                try {
+                    // setgid: new recordings inherit battleapi.
+                    Files.setAttribute(dir, "unix:mode", 02770);
+                } catch (Exception ignored) {
+                    // Group already set explicitly per file.
+                }
+            } else {
+                Files.setPosixFilePermissions(dir, EnumSet.of(
+                        PosixFilePermission.OWNER_READ,
+                        PosixFilePermission.OWNER_WRITE,
+                        PosixFilePermission.OWNER_EXECUTE));
+            }
         } catch (Exception ignored) {
             // Non-POSIX filesystem (dev).
         }
     }
 
-    private static void tightenDirectory(Path dir) {
+    private static void shareFile(Path file) {
         try {
-            Files.setPosixFilePermissions(dir, EnumSet.of(
+            EnumSet<PosixFilePermission> permissions = EnumSet.of(
                     PosixFilePermission.OWNER_READ,
-                    PosixFilePermission.OWNER_WRITE,
-                    PosixFilePermission.OWNER_EXECUTE));
+                    PosixFilePermission.OWNER_WRITE);
+            if (setBattleApiGroup(file)) {
+                permissions.add(PosixFilePermission.GROUP_READ);
+            }
+            Files.setPosixFilePermissions(file, permissions);
         } catch (Exception ignored) {
             // Non-POSIX filesystem (dev).
+        }
+    }
+
+    private static boolean setBattleApiGroup(Path path) {
+        try {
+            GroupPrincipal group = path.getFileSystem()
+                    .getUserPrincipalLookupService()
+                    .lookupPrincipalByGroupName("battleapi");
+            Files.getFileAttributeView(path,
+                    PosixFileAttributeView.class).setGroup(group);
+            return true;
+        } catch (Exception ignored) {
+            return false;
         }
     }
 

@@ -39,7 +39,7 @@ SHA being deployed):
    pre-deploy dump restores with
    `gunzip -c <dump> | docker compose ... exec -T database sh -c 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD" "$MYSQL_DATABASE"'`.
 
-## One-time AWS/GitHub setup (account 873363246122, ca-central-1)
+## One-time AWS/GitHub setup (account <aws-account-id>, ca-central-1)
 
 1. IAM OIDC provider `token.actions.githubusercontent.com`
    (audience `sts.amazonaws.com`) if not present.
@@ -48,10 +48,10 @@ SHA being deployed):
      `sub` = `repo:lucasslf/robocode_championship:ref:refs/heads/master`
      and `repo:lucasslf/robocode_championship:environment:production`.
    - Policy: `ssm:SendCommand` on the instance
-     `i-092fb5e97f0dcd2c9` and document `AWS-RunShellScript`;
+     `<instance-id>` and document `AWS-RunShellScript`;
      `ssm:GetCommandInvocation` on `*`.
 3. GitHub repo secret `AWS_DEPLOY_ROLE_ARN` = role ARN.
-4. GitHub repo variable `ROBOCODE_INSTANCE_ID` = `i-092fb5e97f0dcd2c9`.
+4. GitHub repo variable `ROBOCODE_INSTANCE_ID` = `<instance-id>`.
 5. GitHub environment `production` (no required reviewers, or
    deploys wait for approval — that defeats auto-deploy).
 
@@ -108,7 +108,7 @@ battles continue):
 
 3. Raise the instance metadata hop limit to 2
    (`aws ec2 modify-instance-metadata-options --instance-id
-   i-092fb5e97f0dcd2c9 --http-put-response-hop-limit 2
+   <instance-id> --http-put-response-hop-limit 2
    --http-endpoint enabled`), or containers on the Docker bridge
    cannot reach IMDS and the SDK credential chain finds no
    instance-role credentials.

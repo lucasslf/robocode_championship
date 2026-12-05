@@ -7,7 +7,10 @@ RUN apt-get update \
  && apt-get install media-types -y \
  && apt-get clean
 
-RUN mkdir /var/files
+RUN mkdir /var/files \
+ && groupadd --gid 10001 app \
+ && useradd --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin app \
+ && chown app:app /var/files
 
 # set working directory
 WORKDIR /code
@@ -23,11 +26,13 @@ RUN python -m pip install --upgrade pip \
 
 # add app
 COPY . ./
+RUN chmod +x /code/docker-entrypoint.sh && cp /code/docker-entrypoint.sh /docker-entrypoint.sh
 
 # start app
 # No --preload: app import starts Kafka consumer threads and DB pools;
 # loading in the master before fork can deadlock worker boot (threads do
 # not survive fork, inherited locks/connections do). Load in the worker.
+ENTRYPOINT ["/docker-entrypoint.sh"]
 CMD ["gunicorn", "-b=0.0.0.0:8081", "--timeout=60", "--workers=1", "championship_service.app:app"]
 
 EXPOSE 8081
