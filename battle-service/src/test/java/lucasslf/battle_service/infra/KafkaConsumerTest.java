@@ -135,8 +135,14 @@ class KafkaConsumerTest {
     }
 
     @Test
-    void malformedJsonThrows() {
-        assertThrows(Exception.class,
+    void malformedJsonIsSkippedAsPoison() {
+        // Poison-message policy: logged and skipped, never thrown
+        // into the listener container to stall/redeliver forever.
+        assertDoesNotThrow(
                 () -> consumer().listenToChampionshipEvents("not json"));
+        assertDoesNotThrow(
+                () -> consumer().listenToBattleEvents("not json"));
+        assertDoesNotThrow(
+                () -> consumer().listenToRobotsEvents("not json"));
     }
 }
