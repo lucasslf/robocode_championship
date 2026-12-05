@@ -884,8 +884,13 @@ final class RecordingValidator {
         private double checkPower(JsonNode node, String field, long line)
                 throws IOException {
             double power = number(node, field, line);
-            if (power < 0.1 - EPS || power > 3.0 + EPS) {
-                throw fail(line, field + " " + power + " outside [0.1, 3]");
+            // Lower bound is 0, not the 0.1 minimum bullet power:
+            // the engine caps a shot at the shooter's remaining
+            // energy, so a nearly-dead robot fires power < 0.1
+            // (recorded as 0.0 after rounding). CI smoke caught a
+            // legit battle rejected for exactly this.
+            if (power < -EPS || power > 3.0 + EPS) {
+                throw fail(line, field + " " + power + " outside [0, 3]");
             }
             return power;
         }
