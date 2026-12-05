@@ -8,7 +8,10 @@ import { getCurrentUser } from "@/lib/session";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Robocode Championship",
+  title: {
+    default: "Robocode Championship",
+    template: "%s | Robocode Championship",
+  },
   description: "Upload robot jars and compete in public and private ladders.",
 };
 
