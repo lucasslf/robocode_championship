@@ -24,7 +24,7 @@ export function AdminInviteForm() {
       }}
     >
       <label>
-        Expires in days (optional)
+        Expires in days (default 7)
         <input
           defaultValue={state.expiresInDays ?? ""}
           min="1"

@@ -7,7 +7,8 @@ from flask import Flask
 from werkzeug.security import generate_password_hash
 
 from robot_service.api import robot as robot_api
-from robot_service.auth_tokens import issue_token
+from robot_service.auth_tokens import (
+    derive_private_key, issue_token)
 from robot_service.domain.account import User
 from robot_service.domain.repository import Repository
 from robot_service.infra.db import db
@@ -30,7 +31,7 @@ def client(tmp_path, monkeypatch):
                     password_hash=generate_password_hash('password-123'))
         db.session.add(user)
         db.session.commit()
-        token = issue_token({'sub': str(user.id)}, SECRET, 3600)
+        token = issue_token({'sub': str(user.id)}, derive_private_key(SECRET), 3600)
     return app.test_client(), tmp_path, {'Authorization': 'Bearer ' + token}
 
 
@@ -90,7 +91,7 @@ class TestUploadScanAtTheRoute:
                          password_hash=generate_password_hash('password-123'))
             db.session.add(admin)
             db.session.commit()
-            token = issue_token({'sub': str(admin.id)}, SECRET, 3600)
+            token = issue_token({'sub': str(admin.id)}, derive_private_key(SECRET), 3600)
         jar = (FIXTURES / 'NetworkRobot.jar').read_bytes()
         resp = test_client.post(
             '/robots/',
@@ -126,7 +127,7 @@ class TestUploadScanAtTheRoute:
                          password_hash=generate_password_hash('password-123'))
             db.session.add(admin)
             db.session.commit()
-            token = issue_token({'sub': str(admin.id)}, SECRET, 3600)
+            token = issue_token({'sub': str(admin.id)}, derive_private_key(SECRET), 3600)
         jar = (FIXTURES / 'FileAccessRobot.jar').read_bytes()
         data = _upload_data('Legacy', jar, 'legacy.jar')
         data['legacy_import'] = 'true'
@@ -150,7 +151,7 @@ class TestUploadScanAtTheRoute:
                          password_hash=generate_password_hash('password-123'))
             db.session.add_all([admin, owner])
             db.session.commit()
-            token = issue_token({'sub': str(admin.id)}, SECRET, 3600)
+            token = issue_token({'sub': str(admin.id)}, derive_private_key(SECRET), 3600)
             owner_id = str(owner.id)
         jar = (FIXTURES / 'FileAccessRobot.jar').read_bytes()
         data = _upload_data('Legacy', jar, 'legacy.jar')

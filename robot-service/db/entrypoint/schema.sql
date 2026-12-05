@@ -7,6 +7,7 @@ CREATE TABLE `user` (
   `password_hash` varchar(255) NOT NULL,
   `role` varchar(16) NOT NULL,
   `is_active` tinyint(1) NOT NULL,
+  `token_version` int NOT NULL DEFAULT 0,
   `created_at` datetime NOT NULL,
   PRIMARY KEY (`id`),
   UNIQUE KEY `uq_username` (`username`)
@@ -32,6 +33,8 @@ CREATE TABLE `api_key` (
   `name` varchar(64) NOT NULL,
   `key_prefix` varchar(16) NOT NULL,
   `key_hash` varchar(64) NOT NULL,
+  `scopes` varchar(255) DEFAULT NULL,
+  `expires_at` datetime DEFAULT NULL,
   `created_at` datetime NOT NULL,
   `last_used_at` datetime DEFAULT NULL,
   `revoked_at` datetime DEFAULT NULL,
@@ -67,4 +70,18 @@ CREATE TABLE `robot_version` (
   PRIMARY KEY (`id`),
   KEY `ix_robot_version_robot_id` (`robot_id`),
   CONSTRAINT `fk_robot_version_robot` FOREIGN KEY (`robot_id`) REFERENCES `robot` (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE `password_reset_token` (
+  `id` varbinary(16) NOT NULL,
+  `user_id` varbinary(16) NOT NULL,
+  `token_hash` varchar(64) NOT NULL,
+  `created_by` varbinary(16) NOT NULL,
+  `created_at` datetime NOT NULL,
+  `expires_at` datetime NOT NULL,
+  `used_at` datetime DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_reset_token_hash` (`token_hash`),
+  CONSTRAINT `fk_reset_user` FOREIGN KEY (`user_id`) REFERENCES `user` (`id`),
+  CONSTRAINT `fk_reset_created_by` FOREIGN KEY (`created_by`) REFERENCES `user` (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
