@@ -2571,8 +2571,7 @@ final class SandboxBattleRunner {
             }
             for (Path entry : topLevel) {
                 Path absolute = entry.toAbsolutePath().normalize();
-                if (excluded != null && (absolute.equals(excluded)
-                        || excluded.startsWith(absolute))) {
+                if (excluded != null && absolute.equals(excluded)) {
                     continue;
                 }
                 try {
@@ -2590,6 +2589,10 @@ final class SandboxBattleRunner {
                             .iterator();
                     while (iterator.hasNext()) {
                         Path path = iterator.next();
+                        if (excluded != null && path.toAbsolutePath()
+                                .normalize().startsWith(excluded)) {
+                            continue;
+                        }
                         try {
                             BasicFileAttributes attributes =
                                     Files.readAttributes(path,

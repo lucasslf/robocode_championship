@@ -153,7 +153,9 @@ services:
 
 
     web:
-        networks: [frontend, backend]
+        # host-access is dev-only (published 3000; frontend is
+        # internal since #155) and removed by the prod override.
+        networks: [frontend, backend, host-access]
         image: lucasslf/web:${IMAGE_TAG:-local}
         build:
             context: ./web/
