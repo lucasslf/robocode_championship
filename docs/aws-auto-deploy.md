@@ -4,9 +4,40 @@
 (i.e. every merged PR) to the robocode EC2 host: GitHub OIDC
 assumes an AWS role, which sends an SSM Run Command that checks
 out the merged SHA in `/opt/robocode` and runs
-`docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build`,
-then health-checks the site. No SSH, no stored AWS keys.
-Deploys are serialized (`concurrency: deploy-production`).
+`docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build`.
+No SSH, no stored AWS keys. Deploys are serialized
+(`concurrency: deploy-production`), and `workflow_dispatch` is
+guarded to the `master` ref only — dispatching from any other
+branch skips the job instead of shipping unreviewed code.
+
+The host runs `scripts/deploy-host.sh`, embedded verbatim in the
+SSM command by the workflow (so the script version matches the
+SHA being deployed):
+
+1. Records the previous SHA.
+2. **Pre-deploy backup**: `mysqldump` (single-transaction, from
+   inside the database container) gzipped to
+   `/opt/robocode/backups/predeploy-<utc>-<prev-sha>.sql.gz`,
+   pruned after 14 days. A failed dump aborts the deploy before
+   anything changes. Set `DEPLOY_BACKUP_S3_BUCKET=<bucket>` in
+   the host `.env` (the existing backups bucket) to also copy
+   each dump to `s3://<bucket>/predeploy/`; that copy is
+   best-effort and the host file is authoritative.
+3. Checks out the target SHA and `compose up -d --build`.
+4. **Deep health check** (up to 300s): every long-running
+   service running; robot/championship API round-trips and web
+   answering inside the compose network; battle API accepting
+   HTTP; MySQL ping; Kafka listing the battles topic; Mongo
+   ping; battle-runner logs showing `SANDBOX ISOLATION: uid=10001`
+   and the sandbox firewall `OUTPUT DROP installed`. The
+   workflow then also checks the public HTTPS root.
+5. **Automatic rollback**: any failure after checkout redeploys
+   the previous SHA (checkout + build + same health check) and
+   the workflow run fails. If rollback also fails, recovery is
+   manual: SSM to the host, `cd /opt/robocode`,
+   `git checkout -f <last-good-sha>`, compose up as above; the
+   pre-deploy dump restores with
+   `gunzip -c <dump> | docker compose ... exec -T database sh -c 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD" "$MYSQL_DATABASE"'`.
 
 ## One-time AWS/GitHub setup (account 873363246122, ca-central-1)
 

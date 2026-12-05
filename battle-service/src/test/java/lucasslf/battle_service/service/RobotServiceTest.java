@@ -55,6 +55,10 @@ class RobotServiceTest {
             }
         });
         server.start();
+        // Downloads only go to the configured robot-service
+        // origin (SSRF guard), never the event URL's host.
+        System.setProperty("ROBOT_SERVICE_ORIGIN",
+                "http://127.0.0.1:" + server.getAddress().getPort());
         try {
             // The downloader writes into robots/ relative to the working
             // directory and never creates it; in compose the directory
@@ -79,6 +83,7 @@ class RobotServiceTest {
             assertTrue(Files.exists(downloadedFile));
             assertArrayEquals(jarBytes, Files.readAllBytes(downloadedFile));
         } finally {
+            System.clearProperty("ROBOT_SERVICE_ORIGIN");
             server.stop(0);
         }
     }
@@ -112,6 +117,8 @@ class RobotServiceTest {
             }
         });
         server.start();
+        System.setProperty("ROBOT_SERVICE_ORIGIN",
+                "http://127.0.0.1:" + server.getAddress().getPort());
         try {
             Files.deleteIfExists(Paths.get("robots", "smoke.TestBot_1.0.jar"));
             try {
@@ -130,6 +137,7 @@ class RobotServiceTest {
             downloadedFile = Paths.get("robots", "smoke.TestBot_1.0.jar");
             assertTrue(Files.exists(downloadedFile));
         } finally {
+            System.clearProperty("ROBOT_SERVICE_ORIGIN");
             server.stop(0);
         }
     }
