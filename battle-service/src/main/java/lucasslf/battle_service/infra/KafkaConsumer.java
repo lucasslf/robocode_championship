@@ -46,14 +46,30 @@ public class KafkaConsumer {
     // queue unbounded-round battles.
     static final int MAX_ROUNDS = 100;
 
+    // Poison-message policy (adversarial review 2026-12-04): a
+    // malformed message is logged with its stack trace and skipped,
+    // never thrown into the listener container to stall/redeliver
+    // forever. The container thread itself is Spring-supervised.
+    // Listeners take the whole ConsumerRecord so the signature
+    // headers can be verified before trusting the payload (#83).
     @KafkaListener(topics = "robot-championship.battles", groupId = "battle-service")
-    public void listenToBattleEvents(ConsumerRecord<String, String> record) throws Exception {
-        handleChampionshipEvent(record);
+    public void listenToBattleEvents(ConsumerRecord<String, String> record) {
+        try {
+            handleChampionshipEvent(record);
+        } catch (Exception e) {
+            System.err.println("Skipping poison battles message: " + e);
+            e.printStackTrace(System.err);
+        }
     }
 
     @KafkaListener(topics = "robot-championship.championships", groupId = "battle-service")
-    public void listenToChampionshipEvents(ConsumerRecord<String, String> record) throws Exception {
-        handleChampionshipEvent(record);
+    public void listenToChampionshipEvents(ConsumerRecord<String, String> record) {
+        try {
+            handleChampionshipEvent(record);
+        } catch (Exception e) {
+            System.err.println("Skipping poison championships message: " + e);
+            e.printStackTrace(System.err);
+        }
     }
 
     private void handleChampionshipEvent(ConsumerRecord<String, String> record) throws Exception {
@@ -105,7 +121,16 @@ public class KafkaConsumer {
     }
 
     @KafkaListener(topics = "robot-championship.robots", groupId = "battle-service")
-    public void listenToRobotsEvents(ConsumerRecord<String, String> record) throws Exception {
+    public void listenToRobotsEvents(ConsumerRecord<String, String> record) {
+        try {
+            handleRobotsEvent(record);
+        } catch (Exception e) {
+            System.err.println("Skipping poison robots message: " + e);
+            e.printStackTrace(System.err);
+        }
+    }
+
+    private void handleRobotsEvent(ConsumerRecord<String, String> record) throws Exception {
         String event = record.value();
         ObjectMapper mapper = new ObjectMapper();
         Map<String, String> map = mapper.readValue(event, new TypeReference<Map<String, String>>() {

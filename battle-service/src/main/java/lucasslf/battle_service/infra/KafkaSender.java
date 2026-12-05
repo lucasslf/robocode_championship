@@ -14,9 +14,10 @@ public class KafkaSender {
     private KafkaTemplate<String, String> kafkaTemplate;
 
     public void sendBattleFinishedEvent(BattleFinishedEvent event) {
-        System.out.println("Sending Battle Finished event: "+event.toString());
+        String json = event.toJson();
+        System.out.println("Sending Battle Finished event: "+json);
         ProducerRecord<String, String> record = new ProducerRecord<>(
-                "robot-championship.championships", event.toString());
+                "robot-championship.championships", json);
         // Sign the exact payload bytes (issue #83).
         EventSigning.sign(record);
         kafkaTemplate.send(record);
