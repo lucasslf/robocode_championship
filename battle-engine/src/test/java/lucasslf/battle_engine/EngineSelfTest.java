@@ -35,6 +35,7 @@ import lucasslf.battle_engine.test.ScanLoggerRobot;
 import lucasslf.battle_engine.test.AllEventsRobot;
 import lucasslf.battle_engine.test.ExecInStatusRobot;
 import lucasslf.battle_engine.test.GraphicsProbeRobot;
+import lucasslf.battle_engine.test.CaptureFloodRobot;
 import lucasslf.battle_engine.test.NameRecorderRobot;
 import lucasslf.battle_engine.test.StatusTimeRobot;
 import lucasslf.battle_engine.test.LeadProbeRobot;
@@ -114,6 +115,7 @@ public final class EngineSelfTest {
         testEventTimeEqualsHandlerClock();
         testSetTurnReplaces();
         testGraphicsNonNull();
+        testCaptureCaps();
         testTeammatesNullForLoneRobot();
         testRunReturnStillDispatchesEvents();
         testFreshInstancePerRound();
@@ -1730,6 +1732,46 @@ public final class EngineSelfTest {
         check("schema v2: debug properties captured",
                 recording.contains("\"type\":\"debug_properties\"")
                         && recording.contains("probe-value"));
+    }
+
+    /**
+     * Issue #152: capture caps match the validator exactly.
+     * Empty console lines charge against the budget (40,000
+     * println() records exactly 32,768 lines), a line crossing
+     * the budget clips to the remainder, and paint ops with any
+     * field beyond +/-10,000 are dropped while in-bound ops in
+     * the same onPaint still record.
+     */
+    private static void testCaptureCaps() throws Exception {
+        BattleConfig config = BattleConfig.builder().seed(5).rounds(1)
+                .maxTurnsPerRound(3).build();
+        String empty = runSpecsToString(
+                UUID.fromString("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbb1"),
+                config,
+                RobotSpec.fromInstance("Flood", new CaptureFloodRobot(
+                        CaptureFloodRobot.Mode.EMPTY_LINES)),
+                RobotSpec.fromInstance("NoOp", new NoOpRobot()));
+        check("capture caps: empty lines bounded at budget",
+                countOccurrences(empty, "\"type\":\"console\"")
+                        == 32_768);
+
+        String clipped = runSpecsToString(
+                UUID.fromString("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbb2"),
+                config,
+                RobotSpec.fromInstance("Clip", new CaptureFloodRobot(
+                        CaptureFloodRobot.Mode.CLIP_AND_PAINT)),
+                RobotSpec.fromInstance("NoOp", new NoOpRobot()));
+        check("capture caps: crossing line clipped to remainder",
+                clipped.contains("y".repeat(448))
+                        && !clipped.contains("y".repeat(449)));
+        check("capture caps: no console past budget",
+                countOccurrences(clipped, "\"type\":\"console\"")
+                        == 64);
+        check("capture caps: out-of-bound paint dropped, in-bound kept",
+                clipped.contains("\"x2\":100")
+                        && !clipped.contains("20000")
+                        && !clipped.contains("40000")
+                        && !clipped.contains("-20000"));
     }
 
     /**
