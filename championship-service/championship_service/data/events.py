@@ -2,7 +2,7 @@ from datetime import datetime, timezone
 from dataclasses import dataclass, field
 from logging import getLogger
 from typing import Optional
-from uuid import UUID, uuid4
+from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 
 @dataclass
@@ -44,11 +44,21 @@ class BattleEvent:
                        robot_1_name=None, robot_2_name=None,
                        rounds=None, ladder_contexts=None,
                        robot_1_version_id=None, robot_2_version_id=None,
-                       robot_1_jar_sha256=None, robot_2_jar_sha256=None):
-
+                       robot_1_jar_sha256=None, robot_2_jar_sha256=None,
+                       battle_id=None):
+        # Issue #150: private-ladder battles pass a deterministic
+        # battle_id (derived from championship + pairing + index)
+        # so a retried/redelivered ChampionshipStarted re-emits the
+        # SAME battles and every downstream dedupe (results recorder
+        # on battle_id, battle-service seenBattles) collapses them
+        # instead of running duplicates. The event id derives from
+        # it too, so replays are recognisable as the same event.
+        # Public-ladder battles keep fresh random ids: each
+        # scheduling decision is a genuinely new battle.
         return cls(
-            id=uuid4(),
-            battle_id=uuid4(),
+            id=(uuid5(NAMESPACE_URL, f'battle-created:{battle_id}')
+                if battle_id is not None else uuid4()),
+            battle_id=battle_id if battle_id is not None else uuid4(),
             championship_id=championship_id,
             robot_1=robot_1,
             robot_2=robot_2,

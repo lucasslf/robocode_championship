@@ -334,15 +334,21 @@ def _maybe_finish_championship(championship):
 
 
 def record_event(event):
-    """Entry point for the Kafka listener; never raises into it."""
+    """Entry point for the Kafka listener; never raises into it.
+
+    Returns the projected record (or None on failure) so the
+    ChampionshipStarted handler can tell an already-finished battle
+    from a pending one and skip re-emitting it on replay (#150).
+    """
     try:
         if isinstance(event, BattleEvent):
-            record_battle_event(event)
+            return record_battle_event(event)
         elif isinstance(event, ChampionshipEvent):
-            record_championship_event(event)
+            return record_championship_event(event)
     except Exception:
         db.session.rollback()
         logger.exception('Failed to record %s in results store', event)
+    return None
 
 
 # --- queries -----------------------------------------------------------

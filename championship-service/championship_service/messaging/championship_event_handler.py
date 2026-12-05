@@ -1,7 +1,9 @@
 import logging
+import os
 import threading
 import time
 from datetime import datetime, timezone
+from uuid import NAMESPACE_URL, uuid5
 
 from championship_service.data.events import ChampionshipEvent, BattleEvent, decode_message
 from championship_service.infra.event_signing import verify_event
@@ -12,6 +14,13 @@ from championship_service.utils.serializer import loads
 # inject unbounded rounds or scores into the standings.
 MAX_ROUNDS = 100
 MAX_SCORE = 100_000
+# Private-ladder shape caps, mirroring the API quotas
+# (championship_api._check_ladder_quotas, same env overrides): a
+# signed-but-buggy/compromised producer must not make this consumer
+# emit an unbounded round-robin (issue #150 / security review #5).
+MAX_ENTRIES = 32
+MAX_BATTLES_PER_PAIRING = 10
+MAX_BATTLES_PER_LADDER = 500
 
 logger = logging.getLogger(__name__)
 
@@ -166,8 +175,17 @@ class ChampionshipKafkaListener(threading.Thread):
             ]
             per_pairing = event.battles_per_pairing or 1
             for pair in _get_pairings(entries):
-                for _ in range(per_pairing):
+                for index in range(per_pairing):
                     battle_created = BattleEvent.battle_created(
+                        # Deterministic id (issue #150): retrying or
+                        # redelivering this ChampionshipStarted (or
+                        # replaying a captured one) re-emits the same
+                        # battle ids, which the recorder and
+                        # battle-service dedupe. Pair ids are sorted
+                        # so entry order cannot mint a second battle
+                        # for the same pairing.
+                        battle_id=_private_battle_id(
+                            event.championship_id, pair, index),
                         championship_id=event.championship_id,
                         robot_1=_entry_uuid(pair[0]),
                         robot_2=_entry_uuid(pair[1]),
@@ -182,8 +200,25 @@ class ChampionshipKafkaListener(threading.Thread):
                     # topic, which this listener does not consume,
                     # so record the pending battle directly (the
                     # public-ladder path already does the same).
+                    recorded = None
                     if self._recorder is not None:
-                        self._recorder(battle_created)
+                        recorded = self._recorder(battle_created)
+                    if getattr(recorded, 'status', None) == 'finished':
+                        # Replay of an old ChampionshipStarted: this
+                        # battle already ran. Re-emitting it would
+                        # rerun it once battle-service's in-process
+                        # dedupe has forgotten the id (restart), and
+                        # overwrite the recorded result.
+                        logger.info(
+                            'Skipping already-finished battle %s '
+                            'from replayed ChampionshipStarted %s',
+                            battle_created.battle_id,
+                            event.championship_id)
+                        continue
+                    # Producer send awaits broker ack (issue #150):
+                    # a failure here raises into the supervised
+                    # retry, which re-emits the same deterministic
+                    # ids for the pairings already sent.
                     self._producer.send(battle_created)
         if 'BattleFinished' == event.event:
             logger.info('-----------------battle result --------------')
@@ -205,7 +240,47 @@ def _entry_uuid(entry):
     return UUID(str(entry['entry_id']))
 
 
+def _private_battle_id(championship_id, pair, index):
+    entry_ids = sorted(str(entry['entry_id']) for entry in pair)
+    return uuid5(
+        NAMESPACE_URL,
+        'private-ladder-battle:{}:{}:{}:{}'.format(
+            championship_id, entry_ids[0], entry_ids[1], index))
+
+
+def _env_cap(name, default):
+    try:
+        return max(1, int(os.environ.get(name, default)))
+    except (TypeError, ValueError):
+        return default
+
+
+def _started_within_bounds(payload):
+    entries = payload.get('entries')
+    robots = payload.get('robots')
+    if entries is not None and not isinstance(entries, list):
+        return False
+    if robots is not None and not isinstance(robots, list):
+        return False
+    entry_count = len(entries) if entries else len(robots or [])
+    if entry_count > _env_cap('PRIVATE_LADDER_MAX_ENTRIES', MAX_ENTRIES):
+        return False
+    per_pairing = payload.get('battles_per_pairing') or 1
+    if isinstance(per_pairing, bool) or not isinstance(per_pairing, int):
+        return False
+    if not 1 <= per_pairing <= _env_cap(
+            'PRIVATE_LADDER_MAX_BATTLES_PER_PAIRING',
+            MAX_BATTLES_PER_PAIRING):
+        return False
+    total = entry_count * (entry_count - 1) // 2 * per_pairing
+    return total <= _env_cap(
+        'PRIVATE_LADDER_MAX_BATTLES', MAX_BATTLES_PER_LADDER)
+
+
 def _within_bounds(payload):
+    if payload.get('event') == 'ChampionshipStarted':
+        if not _started_within_bounds(payload):
+            return False
     rounds = payload.get('rounds')
     if rounds is not None and not (
             isinstance(rounds, int) and 1 <= rounds <= MAX_ROUNDS):
