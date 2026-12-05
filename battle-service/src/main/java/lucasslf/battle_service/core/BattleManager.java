@@ -89,7 +89,12 @@ public class BattleManager {
      * tests can point at a missing jar and exercise the fallback.
      */
     Path engineJar = SandboxBattleRunner.engineJarFromEnv(System.getenv());
+    // Deadline scales with rounds: max(base, rounds * perRound).
+    // A flat cap killed 35-round main-division battles (~320s
+    // observed) at the 180s base sized for 10-round access battles.
     Duration battleDeadline = SandboxBattleRunner.deadlineFromEnv(System.getenv());
+    Duration battleDeadlinePerRound =
+            SandboxBattleRunner.deadlinePerRoundFromEnv(System.getenv());
     String sandboxXmx = SandboxBattleRunner.xmxFromEnv(System.getenv());
     List<String> sandboxJvmFlags =
             SandboxBattleRunner.jvmFlagsFromEnv(System.getenv());
@@ -229,8 +234,9 @@ public class BattleManager {
                 ? battleConfig.withRounds(battle.getRounds())
                 : battleConfig;
         SandboxBattleRunner runner = new SandboxBattleRunner(
-                engineJar, battleDeadline, sandboxXmx, recordingStore,
-                sandboxUid, sandboxNetnsMode, sandboxJvmFlags);
+                engineJar, battleDeadline, battleDeadlinePerRound,
+                sandboxXmx, recordingStore, sandboxUid, sandboxNetnsMode,
+                sandboxJvmFlags);
         List<BattleResult> results;
         try {
             results = runner.run(battle.getId(),

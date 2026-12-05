@@ -95,6 +95,18 @@ class SandboxBattleRunnerTest {
         assertEquals(Duration.ofSeconds(180), SandboxBattleRunner.deadlineFromEnv(
                 Map.of("BATTLE_DEADLINE_SECONDS", "-5")));
 
+        assertEquals(Duration.ofSeconds(25),
+                SandboxBattleRunner.deadlinePerRoundFromEnv(Map.of()));
+        assertEquals(Duration.ofSeconds(10),
+                SandboxBattleRunner.deadlinePerRoundFromEnv(
+                        Map.of("BATTLE_DEADLINE_PER_ROUND_SECONDS", "10")));
+        assertEquals(Duration.ofSeconds(25),
+                SandboxBattleRunner.deadlinePerRoundFromEnv(
+                        Map.of("BATTLE_DEADLINE_PER_ROUND_SECONDS", "soon")));
+        assertEquals(Duration.ofSeconds(25),
+                SandboxBattleRunner.deadlinePerRoundFromEnv(
+                        Map.of("BATTLE_DEADLINE_PER_ROUND_SECONDS", "0")));
+
         assertEquals("512m", SandboxBattleRunner.xmxFromEnv(Map.of()));
         assertEquals("1g", SandboxBattleRunner.xmxFromEnv(
                 Map.of("BATTLE_SANDBOX_XMX", "1g")));
@@ -123,6 +135,34 @@ class SandboxBattleRunnerTest {
                             Map.of("BATTLE_SANDBOX_JVM_FLAGS", bad)),
                     bad);
         }
+    }
+
+    @Test
+    void effectiveDeadlineScalesWithRounds() {
+        Duration base = Duration.ofSeconds(180);
+        Duration perRound = Duration.ofSeconds(25);
+        // Access division: per-round term already above the base.
+        assertEquals(Duration.ofSeconds(250),
+                SandboxBattleRunner.effectiveDeadline(base, perRound, 10));
+        // Main division regression: 35 rounds at ~9s/round observed
+        // (~320s) must fit; the old flat 180s cap killed these.
+        assertEquals(Duration.ofSeconds(875),
+                SandboxBattleRunner.effectiveDeadline(base, perRound, 35));
+        assertEquals(Duration.ofSeconds(1250),
+                SandboxBattleRunner.effectiveDeadline(base, perRound, 50));
+        // Base is a floor for short battles / startup overhead.
+        assertEquals(base,
+                SandboxBattleRunner.effectiveDeadline(base, perRound, 1));
+        assertEquals(base,
+                SandboxBattleRunner.effectiveDeadline(base, perRound, 0));
+        // Env overrides compose the same way.
+        assertEquals(Duration.ofSeconds(350),
+                SandboxBattleRunner.effectiveDeadline(
+                        Duration.ofSeconds(45), Duration.ofSeconds(10), 35));
+        // prlimit CPU cap derives from the effective deadline.
+        assertEquals(1780, SandboxBattleRunner.cpuLimitSeconds(
+                SandboxBattleRunner.effectiveDeadline(base, perRound, 35)));
+        assertEquals(390, SandboxBattleRunner.cpuLimitSeconds(base));
     }
 
     @Test
@@ -210,6 +250,16 @@ class SandboxBattleRunnerTest {
                 "--fsize=" + SandboxBattleRunner.MAX_RECORDING_BYTES,
                 "--nproc=1024", "--nofile=512", "--core=0",
                 "/usr/bin/java", "-jar", "/battle-engine.jar"), wrapped);
+
+        // Rounds-scaled deadline scales the prlimit CPU cap too:
+        // 35 rounds -> 875s deadline -> 2*875+30 CPU seconds.
+        List<String> mainWrapped = SandboxBattleRunner.wrapCommand(
+                List.of("java"),
+                plan(10001, SandboxBattleRunner.NetnsStrategy.NONE, true),
+                SandboxBattleRunner.effectiveDeadline(
+                        Duration.ofSeconds(180), Duration.ofSeconds(25), 35));
+        assertTrue(mainWrapped.contains("--cpu=1780"),
+                mainWrapped.toString());
     }
 
     @Test

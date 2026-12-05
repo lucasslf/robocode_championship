@@ -29,7 +29,8 @@ import java.util.stream.Stream;
  * fresh sandbox JVM running the engine jar's DemoBattle main, with
  * a scrubbed environment (no inherited env, so no Kafka/Mongo
  * credentials, no JAVA_TOOL_OPTIONS), a heap cap, and a wall-clock
- * deadline enforced with destroyForcibly. Stdout/stderr/recording
+ * deadline scaled by rounds (see {@link #effectiveDeadline})
+ * enforced with destroyForcibly. Stdout/stderr/recording
  * go to per-battle temp files with size caps; the supervisor
  * (this class) parses the BattleResult JSON lines, stores the
  * recording, and deletes the temp dir.
@@ -64,6 +65,8 @@ final class SandboxBattleRunner {
 
     static final String ENGINE_JAR_ENV = "BATTLE_ENGINE_JAR";
     static final String DEADLINE_ENV = "BATTLE_DEADLINE_SECONDS";
+    static final String DEADLINE_PER_ROUND_ENV =
+            "BATTLE_DEADLINE_PER_ROUND_SECONDS";
     static final String XMX_ENV = "BATTLE_SANDBOX_XMX";
     static final String UID_ENV = "BATTLE_SANDBOX_UID";
     static final String NETNS_ENV = "BATTLE_SANDBOX_NETNS";
@@ -71,6 +74,11 @@ final class SandboxBattleRunner {
 
     static final String DEFAULT_ENGINE_JAR = "/battle-engine.jar";
     static final long DEFAULT_DEADLINE_SECONDS = 180;
+    // A 35-round main-division battle between top robots took
+    // ~9s/round on shared CPU (~320s total), so a flat 180s cap
+    // killed every main battle. 25s/round gives 875s for 35
+    // rounds: generous headroom over observed pace, still bounded.
+    static final long DEFAULT_DEADLINE_PER_ROUND_SECONDS = 25;
     static final String DEFAULT_XMX = "512m";
     /**
      * C1-only compilation: the sandbox JVM is short-lived and
@@ -145,32 +153,38 @@ final class SandboxBattleRunner {
     }
 
     private final Path engineJar;
-    private final Duration deadline;
+    private final Duration baseDeadline;
+    private final Duration deadlinePerRound;
     private final String xmx;
     private final RecordingStore recordingStore;
     private final Integer sandboxUid;
     private final NetnsMode netnsMode;
     private final List<String> jvmFlags;
 
-    SandboxBattleRunner(Path engineJar, Duration deadline, String xmx,
+    SandboxBattleRunner(Path engineJar, Duration baseDeadline,
+                        Duration deadlinePerRound, String xmx,
                         RecordingStore recordingStore) {
-        this(engineJar, deadline, xmx, recordingStore,
+        this(engineJar, baseDeadline, deadlinePerRound, xmx, recordingStore,
                 DEFAULT_SANDBOX_UID, NetnsMode.AUTO);
     }
 
-    SandboxBattleRunner(Path engineJar, Duration deadline, String xmx,
+    SandboxBattleRunner(Path engineJar, Duration baseDeadline,
+                        Duration deadlinePerRound, String xmx,
                         RecordingStore recordingStore,
                         Integer sandboxUid, NetnsMode netnsMode) {
-        this(engineJar, deadline, xmx, recordingStore,
-                sandboxUid, netnsMode, DEFAULT_JVM_FLAGS);
+        this(engineJar, baseDeadline, deadlinePerRound, xmx,
+                recordingStore, sandboxUid, netnsMode,
+                DEFAULT_JVM_FLAGS);
     }
 
-    SandboxBattleRunner(Path engineJar, Duration deadline, String xmx,
+    SandboxBattleRunner(Path engineJar, Duration baseDeadline,
+                        Duration deadlinePerRound, String xmx,
                         RecordingStore recordingStore,
                         Integer sandboxUid, NetnsMode netnsMode,
                         List<String> jvmFlags) {
         this.engineJar = engineJar;
-        this.deadline = deadline;
+        this.baseDeadline = baseDeadline;
+        this.deadlinePerRound = deadlinePerRound;
         this.xmx = xmx;
         this.recordingStore = recordingStore;
         this.sandboxUid = sandboxUid;
@@ -182,10 +196,23 @@ final class SandboxBattleRunner {
         return Path.of(env.getOrDefault(ENGINE_JAR_ENV, DEFAULT_ENGINE_JAR));
     }
 
+    /** Base (floor) wall-clock deadline: {@code BATTLE_DEADLINE_SECONDS}. */
     static Duration deadlineFromEnv(Map<String, String> env) {
-        String value = env.get(DEADLINE_ENV);
+        return positiveSecondsFromEnv(env, DEADLINE_ENV,
+                DEFAULT_DEADLINE_SECONDS);
+    }
+
+    /** Per-round deadline allowance: {@code BATTLE_DEADLINE_PER_ROUND_SECONDS}. */
+    static Duration deadlinePerRoundFromEnv(Map<String, String> env) {
+        return positiveSecondsFromEnv(env, DEADLINE_PER_ROUND_ENV,
+                DEFAULT_DEADLINE_PER_ROUND_SECONDS);
+    }
+
+    private static Duration positiveSecondsFromEnv(
+            Map<String, String> env, String name, long defaultSeconds) {
+        String value = env.get(name);
         if (value == null || value.isBlank()) {
-            return Duration.ofSeconds(DEFAULT_DEADLINE_SECONDS);
+            return Duration.ofSeconds(defaultSeconds);
         }
         try {
             long seconds = Long.parseLong(value.trim());
@@ -195,9 +222,37 @@ final class SandboxBattleRunner {
         } catch (NumberFormatException ignored) {
             // fall through to the default
         }
-        System.err.println("WARNING: ignoring invalid " + DEADLINE_ENV
-                + "=" + value + ", using " + DEFAULT_DEADLINE_SECONDS + "s");
-        return Duration.ofSeconds(DEFAULT_DEADLINE_SECONDS);
+        System.err.println("WARNING: ignoring invalid " + name
+                + "=" + value + ", using " + defaultSeconds + "s");
+        return Duration.ofSeconds(defaultSeconds);
+    }
+
+    /**
+     * Effective wall-clock deadline for one battle:
+     * {@code max(base, rounds * perRound)}. The base is a floor for
+     * short battles (JVM startup + JIT dominate); the per-round
+     * term keeps long main-division battles (35 rounds, ~320s
+     * observed for top robots on shared CPU) from being killed by
+     * a cap sized for 10-round access battles. Defaults: 10 rounds
+     * -&gt; 250s, 35 rounds -&gt; 875s, 50 rounds -&gt; 1250s.
+     */
+    static Duration effectiveDeadline(Duration base, Duration perRound,
+                                      int rounds) {
+        Duration scaled;
+        try {
+            scaled = perRound.multipliedBy(Math.max(1, rounds));
+        } catch (ArithmeticException overflow) {
+            scaled = Duration.ofSeconds(Long.MAX_VALUE);
+        }
+        return scaled.compareTo(base) > 0 ? scaled : base;
+    }
+
+    /** prlimit CPU-seconds cap derived from the effective deadline. */
+    static long cpuLimitSeconds(Duration deadline) {
+        long seconds = deadline.toSeconds();
+        // Saturate instead of overflowing on absurd env values.
+        return seconds > (Long.MAX_VALUE - 30) / 2
+                ? Long.MAX_VALUE : seconds * 2 + 30;
     }
 
     static String xmxFromEnv(Map<String, String> env) {
@@ -375,10 +430,11 @@ final class SandboxBattleRunner {
         }
         if (plan.usePrlimit()) {
             // CPU seconds across all JVM threads: the container CPU
-            // cap (1.5) bounds the rate, so 2x the wall deadline
-            // plus slack never fires on a legit battle but stops a
-            // CPU burn that somehow evades the deadline kill.
-            long cpuSeconds = deadline.toSeconds() * 2 + 30;
+            // cap (1.5) bounds the rate, so 2x the effective
+            // (rounds-scaled) wall deadline plus slack never fires
+            // on a legit battle but stops a CPU burn that somehow
+            // evades the deadline kill.
+            long cpuSeconds = cpuLimitSeconds(deadline);
             wrapped.addAll(List.of(plan.prlimit().toString(),
                     "--cpu=" + cpuSeconds,
                     "--fsize=" + MAX_RECORDING_BYTES,
@@ -409,7 +465,11 @@ final class SandboxBattleRunner {
     static synchronized IsolationPlan isolationPlan(Integer sandboxUid,
                                                     NetnsMode netnsMode,
                                                     Duration deadline) {
-        String key = sandboxUid + "/" + netnsMode + "/" + deadline.toSeconds();
+        // The plan itself does not depend on the deadline (only the
+        // prlimit CPU cap in wrapCommand does, computed per battle
+        // from the effective deadline), so cache per uid/mode only:
+        // rounds-scaled deadlines must not re-probe per battle size.
+        String key = sandboxUid + "/" + netnsMode;
         if (cachedPlan == null || !key.equals(cachedPlanKey)) {
             cachedPlan = resolveIsolation(sandboxUid, netnsMode, deadline,
                     supervisorUid(),
@@ -509,7 +569,7 @@ final class SandboxBattleRunner {
                     notes.add("prlimit chain failed probe; running "
                             + "without prlimit caps");
                 }
-                String summary = describe(plan, supervisorUid, deadline, notes);
+                String summary = describe(plan, supervisorUid, notes);
                 return new IsolationPlan(uid, strategy, withPrlimit,
                         setpriv, unshare, prlimit, summary);
             }
@@ -525,11 +585,11 @@ final class SandboxBattleRunner {
                 false, setpriv, unshare, prlimit, "");
         return new IsolationPlan(null, NetnsStrategy.NONE, false,
                 setpriv, unshare, prlimit,
-                describe(plan, supervisorUid, deadline, notes));
+                describe(plan, supervisorUid, notes));
     }
 
     private static String describe(IsolationPlan plan, int supervisorUid,
-                                   Duration deadline, List<String> notes) {
+                                   List<String> notes) {
         StringBuilder summary = new StringBuilder();
         if (plan.sandboxUid() != null) {
             summary.append("uid=").append(plan.sandboxUid())
@@ -543,9 +603,10 @@ final class SandboxBattleRunner {
                 ? " netns=on (" + plan.netnsStrategy() + ")"
                 : " netns=off");
         if (plan.usePrlimit()) {
-            summary.append(" prlimit=cpu")
-                    .append(deadline.toSeconds() * 2 + 30)
-                    .append("s,fsize").append(MAX_RECORDING_BYTES / (1024 * 1024))
+            // CPU cap is per battle: 2x its effective
+            // (rounds-scaled) deadline + 30s (cpuLimitSeconds).
+            summary.append(" prlimit=cpu(2*deadline+30s),fsize")
+                    .append(MAX_RECORDING_BYTES / (1024 * 1024))
                     .append("MiB,nproc").append(LIMIT_NPROC)
                     .append(",nofile").append(LIMIT_NOFILE).append(",core0");
         } else {
@@ -695,6 +756,8 @@ final class SandboxBattleRunner {
      */
     List<BattleResult> run(UUID battleId, Path robotJar1, Path robotJar2,
                            BattleConfig config) throws IOException {
+        Duration deadline = effectiveDeadline(
+                baseDeadline, deadlinePerRound, config.rounds());
         IsolationPlan plan = isolationPlan(sandboxUid, netnsMode, deadline);
         if (netnsMode == NetnsMode.REQUIRED && !plan.netns()) {
             throw new IOException("BATTLE_SANDBOX_NETNS=required but no "
@@ -723,7 +786,10 @@ final class SandboxBattleRunner {
                     stdoutFile, stderrFile, recordingFile);
             if (outcome.timedOut()) {
                 throw new IOException("sandbox timed out after "
-                        + deadline.toSeconds() + "s and was killed"
+                        + deadline.toSeconds() + "s (" + config.rounds()
+                        + " rounds, base " + baseDeadline.toSeconds()
+                        + "s, " + deadlinePerRound.toSeconds()
+                        + "s/round) and was killed"
                         + stderrSuffix(stderrFile));
             }
             if (outcome.outputTooLarge()) {
