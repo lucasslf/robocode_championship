@@ -1,5 +1,6 @@
 """Robot ownership and versions (app slice 2)."""
 
+import os
 from datetime import datetime, timezone
 from uuid import UUID
 
@@ -8,7 +9,9 @@ from robot_service.domain.repository import Repository
 from robot_service.domain.robot import Robot, RobotVersion
 from robot_service.infra.db import db
 from robot_service.infra.scanner import extract_robot_metadata
-from robot_service.infra.upload import robot_file_sha256, save_robot_file
+from robot_service.infra.upload import (
+    robot_file_sha256, save_robot_file, stored_robot_file_size,
+    uploaded_file_size)
 
 
 class RobotError(Exception):
@@ -16,6 +19,62 @@ class RobotError(Exception):
         super().__init__(message)
         self.message = message
         self.status = status
+
+
+def _env_int(name, default):
+    try:
+        return int(os.environ.get(name, default))
+    except (TypeError, ValueError):
+        return default
+
+
+# Per-user quotas (security review #4/#11). 0 disables a cap.
+# Defaults are generous for friends/family use but stop one
+# account looping uploads into disk/compute exhaustion.
+def _quota(name, default):
+    return _env_int(name, default)
+
+
+def _check_robot_quota(owner_id):
+    limit = _quota('MAX_ROBOTS_PER_USER', 20)
+    if limit <= 0:
+        return
+    count = db.session.execute(
+        db.select(db.func.count(Robot.id)).where(
+            Robot.owner_id == owner_id,
+            Robot.deleted_at.is_(None))).scalar_one()
+    if count >= limit:
+        raise RobotError(
+            f'robot quota reached ({limit} robots per user); '
+            'delete a robot or contact support', status=403)
+
+
+def _check_version_quota(robot):
+    limit = _quota('MAX_VERSIONS_PER_ROBOT', 100)
+    if limit <= 0:
+        return
+    count = db.session.execute(
+        db.select(db.func.count(RobotVersion.id)).where(
+            RobotVersion.robot_id == robot.id)).scalar_one()
+    if count >= limit:
+        raise RobotError(
+            f'version quota reached ({limit} versions per robot)',
+            status=403)
+
+
+def _check_storage_quota(owner_id, incoming_bytes):
+    limit = _quota('MAX_ROBOT_STORAGE_BYTES_PER_USER', 100 * 1024 * 1024)
+    if limit <= 0 or owner_id is None:
+        return
+    file_names = db.session.execute(
+        db.select(RobotVersion.file_name)
+        .join(Robot, RobotVersion.robot_id == Robot.id)
+        .where(Robot.owner_id == owner_id)).scalars()
+    used = sum(stored_robot_file_size(name) for name in file_names)
+    if used + incoming_bytes > limit:
+        raise RobotError(
+            f'storage quota reached ({limit} bytes of robot jars '
+            'per user)', status=403)
 
 
 def _utcnow():
@@ -69,6 +128,8 @@ def add_robot(owner, data, file):
     metadata = extract_robot_metadata(file)
     name = _validate_name(data.get('name') or metadata['name'])
     _check_name_available(owner.id, name)
+    _check_robot_quota(owner.id)
+    _check_storage_quota(owner.id, uploaded_file_size(file))
 
     file_name = save_robot_file(file)
     robot = Robot(
@@ -169,6 +230,8 @@ def update_robot(user, robot_id, data):
 def add_version(user, robot_id, file, activate=True):
     robot = get_robot(robot_id)
     _require_owner_or_admin(user, robot)
+    _check_version_quota(robot)
+    _check_storage_quota(robot.owner_id, uploaded_file_size(file))
     metadata = extract_robot_metadata(file)
     file_name = save_robot_file(file)
     version = RobotVersion(
