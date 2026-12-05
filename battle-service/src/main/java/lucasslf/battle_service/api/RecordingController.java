@@ -13,6 +13,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -67,18 +68,112 @@ public class RecordingController {
     // behind the single API-role instance. Cache hits bypass the
     // semaphore. Sizes are env-tunable; 0 disables the cache.
     static final int MAX_ROUND = 200;
-    private final int cacheMaxEntries = envInt(
-            "RECORDING_CACHE_MAX_ENTRIES", 32);
+    private final int cacheMaxEntries;
+    // Byte bound as well as entry bound (#162): 32 replay bodies
+    // of several MB each pressured the API role's 1g heap. Body
+    // length approximates bytes (JSON is near-ASCII). TTL matches
+    // the Cache-Control max-age so a pruned/replaced recording is
+    // not served forever.
+    private final long cacheMaxBytes;
+    private final long cacheTtlMillis = envInt(
+            "RECORDING_CACHE_TTL_SECONDS", 300) * 1000L;
     private final Semaphore buildPermits = new Semaphore(
             Math.max(1, envInt("RECORDING_MAX_CONCURRENT", 4)));
-    private final Map<String, String> cache =
-            new LinkedHashMap<>(16, 0.75f, true) {
-                @Override
-                protected boolean removeEldestEntry(
-                        Map.Entry<String, String> eldest) {
-                    return size() > cacheMaxEntries;
+    private record CachedReplay(String body, String etag,
+                                long expiresAtMillis) {
+    }
+    private final Map<String, CachedReplay> cache =
+            new LinkedHashMap<>(16, 0.75f, true);
+    private long cacheBytes;
+    // Striped locks coalesce concurrent builds of the same replay
+    // instead of 429-ing the duplicates (F12).
+    private final Object[] buildLocks = new Object[64];
+    {
+        for (int i = 0; i < buildLocks.length; i++) {
+            buildLocks[i] = new Object();
+        }
+    }
+
+    @Autowired
+    public RecordingController() {
+        this(envInt("RECORDING_CACHE_MAX_ENTRIES", 32),
+                envLong("RECORDING_CACHE_MAX_BYTES",
+                        64L * 1024 * 1024));
+    }
+
+    RecordingController(int cacheMaxEntries, long cacheMaxBytes) {
+        this.cacheMaxEntries = cacheMaxEntries;
+        this.cacheMaxBytes = cacheMaxBytes;
+    }
+
+    private CachedReplay cachedReplay(String key) {
+        synchronized (cache) {
+            CachedReplay hit = cacheMaxEntries > 0
+                    && cacheMaxBytes > 0 ? cache.get(key) : null;
+            if (hit != null
+                    && hit.expiresAtMillis() <= System.currentTimeMillis()) {
+                cache.remove(key);
+                cacheBytes -= hit.body().length();
+                return null;
+            }
+            return hit;
+        }
+    }
+
+    /** Test-facing body view of the cache (#162). */
+    String cacheGet(String key) {
+        CachedReplay hit = cachedReplay(key);
+        return hit == null ? null : hit.body();
+    }
+
+    /** Test-facing put (#162); production builds use CachedReplay. */
+    void cachePut(String key, String body) {
+        cachePut(key, new CachedReplay(body, etagOf(body),
+                System.currentTimeMillis() + cacheTtlMillis));
+    }
+
+    private void cachePut(String key, CachedReplay value) {
+        if (cacheMaxEntries <= 0 || cacheMaxBytes <= 0
+                || value.body().length() > cacheMaxBytes) {
+            return;
+        }
+        synchronized (cache) {
+            CachedReplay previous = cache.put(key, value);
+            cacheBytes += value.body().length()
+                    - (previous == null ? 0 : previous.body().length());
+            var iterator = cache.entrySet().iterator();
+            while ((cache.size() > cacheMaxEntries
+                    || cacheBytes > cacheMaxBytes)
+                    && iterator.hasNext()) {
+                Map.Entry<String, CachedReplay> eldest =
+                        iterator.next();
+                if (eldest.getKey().equals(key)
+                        && cache.size() == 1) {
+                    break;
                 }
-            };
+                cacheBytes -= eldest.getValue().body().length();
+                iterator.remove();
+            }
+        }
+    }
+
+    long cacheBytes() {
+        synchronized (cache) {
+            return cacheBytes;
+        }
+    }
+
+    private static String etagOf(String body) {
+        try {
+            byte[] digest = java.security.MessageDigest
+                    .getInstance("SHA-256").digest(body.getBytes(
+                            java.nio.charset.StandardCharsets.UTF_8));
+            return "\"" + java.util.HexFormat.of()
+                    .formatHex(digest) + "\"";
+        } catch (java.security.NoSuchAlgorithmException e) {
+            return "\"replay\"";
+        }
+    }
 
     @Autowired
     RecordingStore recordingStore;
@@ -89,7 +184,9 @@ public class RecordingController {
             @PathVariable UUID battleId,
             @RequestParam(defaultValue = "1") int round,
             @RequestParam(defaultValue = "2") int stride,
-            @RequestParam(defaultValue = "") String capture) {
+            @RequestParam(defaultValue = "") String capture,
+            @RequestHeader(value = "If-None-Match", required = false)
+            String ifNoneMatch) {
         if (round < 1 || round > MAX_ROUND) {
             throw new ResponseStatusException(
                     HttpStatus.BAD_REQUEST,
@@ -106,48 +203,74 @@ public class RecordingController {
         // cache, or vice versa.
         String cacheKey = battleId + "/" + round + "/" + stride
                 + "/" + new java.util.TreeSet<>(captureParticipants);
-        String body;
-        synchronized (cache) {
-            body = cacheMaxEntries > 0 ? cache.get(cacheKey) : null;
-        }
-        if (body == null) {
-            if (!buildPermits.tryAcquire()) {
-                throw new ResponseStatusException(
-                        HttpStatus.TOO_MANY_REQUESTS,
-                        "too many replay requests, retry shortly");
-            }
-            try {
-                JsonNode replay;
-                try (Stream<String> events =
-                        recordingStore.readLines(battleId)) {
-                    replay = buildReplay(battleId.toString(), events,
-                            round, stride, captureParticipants);
-                }
-                if (replay == null) {
-                    throw new ResponseStatusException(
-                            HttpStatus.NOT_FOUND,
-                            "recording or round not found");
-                }
-                // Return the Jackson 2 tree as raw JSON: Boot 4's
-                // web layer serializes with Jackson 3, which does
-                // not understand Jackson 2 JsonNode internals.
-                body = replay.toString();
-            } finally {
-                buildPermits.release();
-            }
-            if (cacheMaxEntries > 0) {
-                synchronized (cache) {
-                    cache.put(cacheKey, body);
+        CachedReplay cached = cachedReplay(cacheKey);
+        if (cached == null) {
+            Object lock = buildLocks[Math.floorMod(
+                    cacheKey.hashCode(), buildLocks.length)];
+            synchronized (lock) {
+                cached = cachedReplay(cacheKey);
+                if (cached == null) {
+                    cached = buildAndCache(battleId, round, stride,
+                            captureParticipants, cacheKey);
                 }
             }
         }
         // Private: battle-service is internal and the web tier
         // authorizes each viewer (private ladders stay private);
         // the header only lets that tier reuse a replay briefly.
+        CacheControl cacheControl = CacheControl
+                .maxAge(Duration.ofMinutes(5)).cachePrivate();
+        if (cached.etag().equals(ifNoneMatch)) {
+            return ResponseEntity.status(HttpStatus.NOT_MODIFIED)
+                    .cacheControl(cacheControl)
+                    .eTag(cached.etag())
+                    .build();
+        }
         return ResponseEntity.ok()
-                .cacheControl(CacheControl.maxAge(Duration.ofMinutes(5))
-                        .cachePrivate())
-                .body(body);
+                .cacheControl(cacheControl)
+                .eTag(cached.etag())
+                .body(cached.body());
+    }
+
+    /** Test-friendly overload without conditional-request header. */
+    ResponseEntity<String> recording(
+            UUID battleId, int round, int stride, String capture) {
+        return recording(battleId, round, stride, capture, null);
+    }
+
+    private CachedReplay buildAndCache(
+            UUID battleId, int round, int stride,
+            java.util.Set<Integer> captureParticipants,
+            String cacheKey) {
+        if (!buildPermits.tryAcquire()) {
+            throw new ResponseStatusException(
+                    HttpStatus.TOO_MANY_REQUESTS,
+                    "too many replay requests, retry shortly");
+        }
+        String body;
+        try {
+            JsonNode replay;
+            try (Stream<String> events =
+                    recordingStore.readLines(battleId)) {
+                replay = buildReplay(battleId.toString(), events,
+                        round, stride, captureParticipants);
+            }
+            if (replay == null) {
+                throw new ResponseStatusException(
+                        HttpStatus.NOT_FOUND,
+                        "recording or round not found");
+            }
+            // Return the Jackson 2 tree as raw JSON: Boot 4's
+            // web layer serializes with Jackson 3, which does
+            // not understand Jackson 2 JsonNode internals.
+            body = replay.toString();
+        } finally {
+            buildPermits.release();
+        }
+        CachedReplay built = new CachedReplay(body, etagOf(body),
+                System.currentTimeMillis() + cacheTtlMillis);
+        cachePut(cacheKey, built);
+        return built;
     }
 
     /** Participant indices allowed capture data, from the
@@ -223,6 +346,84 @@ public class RecordingController {
      * there is no battle_started event or the requested round was
      * never started. Consumes the stream; the caller closes it.
      */
+    // Timeline types that must survive the cap (F8): in a spammy
+    // round the death/error/round-end at the tail are exactly what
+    // a first-N cap dropped.
+    private static final Set<String> IMPORTANT_TIMELINE_TYPES = Set.of(
+            "death", "robot_error", "round_ended", "match_killed");
+
+    private record TimedNode(long seq, JsonNode node) {
+    }
+
+    /** Bounded timeline with important-event priority (F8). */
+    private static final class Timeline {
+        private final Map<String, TimedNode> important =
+                new LinkedHashMap<>();
+        private final Map<String, TimedNode> ordinary =
+                new LinkedHashMap<>();
+        private long seq;
+        boolean truncated;
+
+        void add(JsonNode node) {
+            String key = node.toString();
+            if (important.containsKey(key)
+                    || ordinary.containsKey(key)) {
+                return; // duplicate recording dedupe
+            }
+            boolean isImportant = IMPORTANT_TIMELINE_TYPES.contains(
+                    node.path("type").asText(""));
+            if (isImportant) {
+                while (important.size() + ordinary.size()
+                        >= MAX_TIMELINE_EVENTS
+                        && !ordinary.isEmpty()) {
+                    String eldest = ordinary.keySet().iterator().next();
+                    ordinary.remove(eldest);
+                    truncated = true;
+                }
+                if (important.size() + ordinary.size()
+                        >= MAX_TIMELINE_EVENTS) {
+                    truncated = true;
+                    return;
+                }
+                important.put(key, new TimedNode(seq++, node));
+            } else {
+                if (important.size() + ordinary.size()
+                        >= MAX_TIMELINE_EVENTS) {
+                    truncated = true;
+                    return;
+                }
+                ordinary.put(key, new TimedNode(seq++, node));
+            }
+        }
+
+        ArrayNode toArray() {
+            java.util.List<TimedNode> all =
+                    new java.util.ArrayList<>(ordinary.values());
+            all.addAll(important.values());
+            all.sort(java.util.Comparator
+                    .comparingLong((TimedNode t) ->
+                            t.node().path("turn").asLong(0))
+                    .thenComparingLong(TimedNode::seq));
+            ArrayNode array = MAPPER.createArrayNode();
+            all.forEach(t -> array.add(t.node()));
+            return array;
+        }
+    }
+
+    /** round_ended records `turns`, not `turn` (F8); normalize so
+     * markers/seek land at the round end, old recordings included. */
+    private static JsonNode normalizeTimelineNode(JsonNode node) {
+        if ("round_ended".equals(node.path("type").asText(""))
+                && node.isObject()
+                && !node.has("turn")
+                && node.has("turns")) {
+            ObjectNode copy = ((ObjectNode) node).deepCopy();
+            copy.put("turn", node.path("turns").asLong(0));
+            return copy;
+        }
+        return node;
+    }
+
     static JsonNode buildReplay(
             String battleId, Stream<String> events, int round, int stride,
             java.util.Set<Integer> captureParticipants) {
@@ -233,16 +434,17 @@ public class RecordingController {
         java.util.List<String> participants =
                 new java.util.ArrayList<>();
         boolean[] captureTruncated = {false};
-        // One frame per turn, in turn order. A battle executed twice
-        // (duplicate BattleCreated delivery) once stored two
-        // recordings under the same battleId with overlapping seq
-        // numbers; interleaving them made the replay flicker between
-        // two timelines. First frame per turn wins; timeline events
-        // dedupe on their full content for the same reason.
-        TreeMap<Integer, JsonNode> byTurn = new TreeMap<>();
-        Map<String, JsonNode> timeline = new LinkedHashMap<>();
-        // Dedupe on full content like the timeline: a duplicated
-        // recording must not double console/paint (issue #152).
+        boolean[] battleEndedSeen = {false};
+        JsonNode[] battleResults = {null};
+        // Only stride-selected frames are retained (plus the last),
+        // not every frame of the round (F12). First frame per turn
+        // wins: a duplicated recording interleaving two timelines
+        // must not flicker. Timeline/capture dedupe on full content
+        // for the same reason.
+        TreeMap<Integer, JsonNode> selectedFrames = new TreeMap<>();
+        JsonNode[] lastFrame = {null};
+        int[] lastFrameTurn = {-1};
+        Timeline timeline = new Timeline();
         Map<String, JsonNode> captureEvents = new LinkedHashMap<>();
         // Issue #98: recordings are round-ordered and tens of MB;
         // once a later round starts, nothing for the requested
@@ -250,8 +452,6 @@ public class RecordingController {
         // whole battle per replay. Only when battle_started's
         // config carries the total rounds (the round picker needs
         // it); legacy recordings without it scan fully as before.
-        // Scan events stay in the recording: the validator checks
-        // them and the visualizer scan arc (#97) will read them.
         java.util.Iterator<String> iterator = events.iterator();
         while (iterator.hasNext()) {
             String event = iterator.next();
@@ -265,6 +465,7 @@ public class RecordingController {
                     || "debug_properties".equals(type);
             boolean wanted = "battle_started".equals(type)
                     || "round_started".equals(type)
+                    || "battle_ended".equals(type)
                     || (eventRound != null && eventRound == round
                             && ("turn".equals(type)
                                     || TIMELINE_TYPES.contains(type)
@@ -280,7 +481,9 @@ public class RecordingController {
             }
             switch (type) {
                 case "battle_started" -> {
-                    if (started[0] == null) {
+                    // A non-object battle_started is corrupt: skip
+                    // it instead of ClassCast-ing (F12).
+                    if (started[0] == null && node.isObject()) {
                         started[0] = (ObjectNode) node;
                         for (JsonNode name
                                 : node.path("participants")) {
@@ -290,9 +493,22 @@ public class RecordingController {
                 }
                 case "round_started" -> rounds[0] = Math.max(
                         rounds[0], node.path("round").asInt(0));
+                case "battle_ended" -> {
+                    battleEndedSeen[0] = true;
+                    if (node.path("results").isArray()) {
+                        battleResults[0] = node.path("results");
+                    }
+                }
                 case "turn" -> {
                     rounds[0] = Math.max(rounds[0], round);
-                    byTurn.putIfAbsent(node.path("turn").asInt(0), node);
+                    int turn = node.path("turn").asInt(0);
+                    if (turn % stride == 0) {
+                        selectedFrames.putIfAbsent(turn, node);
+                    }
+                    if (turn > lastFrameTurn[0]) {
+                        lastFrameTurn[0] = turn;
+                        lastFrame[0] = node;
+                    }
                 }
                 case "console", "paint", "debug_properties" ->
                         addCapture(captureEvents, node, participants,
@@ -303,19 +519,11 @@ public class RecordingController {
                     // everyone, error/stackTrace owner-only).
                     addCapture(captureEvents, node, participants,
                             captureParticipants, captureTruncated);
-                    JsonNode timelineNode = captureAllowed(node,
+                    timeline.add(captureAllowed(node,
                             participants, captureParticipants)
-                            ? node : stripErrorDetails(node);
-                    if (timeline.size() < MAX_TIMELINE_EVENTS) {
-                        timeline.putIfAbsent(
-                                timelineNode.toString(), timelineNode);
-                    }
+                            ? node : stripErrorDetails(node));
                 }
-                default -> {
-                    if (timeline.size() < MAX_TIMELINE_EVENTS) {
-                        timeline.putIfAbsent(node.toString(), node);
-                    }
-                }
+                default -> timeline.add(normalizeTimelineNode(node));
             }
             if ("round_started".equals(type)
                     && node.path("round").asInt(0) > round
@@ -329,22 +537,11 @@ public class RecordingController {
             return null;
         }
         ArrayNode frames = MAPPER.createArrayNode();
-        long frameIndex = 0;
-        for (JsonNode node : byTurn.values()) {
-            if (frameIndex % stride == 0) {
-                frames.add(node);
-            }
-            frameIndex++;
+        selectedFrames.values().forEach(frames::add);
+        if (lastFrame[0] != null
+                && !selectedFrames.containsKey(lastFrameTurn[0])) {
+            frames.add(lastFrame[0]);
         }
-        if (!byTurn.isEmpty()) {
-            JsonNode lastFrame = byTurn.lastEntry().getValue();
-            if (frames.isEmpty()
-                    || frames.get(frames.size() - 1) != lastFrame) {
-                frames.add(lastFrame);
-            }
-        }
-        ArrayNode timelineEvents = MAPPER.createArrayNode();
-        timeline.values().forEach(timelineEvents::add);
         ObjectNode replay = MAPPER.createObjectNode();
         replay.put("battle_id", battleId);
         replay.set("config", started[0].path("config"));
@@ -352,11 +549,22 @@ public class RecordingController {
         replay.set("participantDetails",
                 participantDetails(started[0]));
         replay.put("round", round);
-        replay.put("rounds", Math.max(Math.max(rounds[0], round),
-                started[0].path("config").path("rounds").asInt(0)));
+        // Actual rounds once battle_ended proves the battle is
+        // over (a match-killed battle must not offer rounds that
+        // never started, F11); before that, the configured total
+        // is the best available for the round picker.
+        int configRounds = started[0].path("config").path("rounds")
+                .asInt(0);
+        replay.put("rounds", battleEndedSeen[0]
+                ? Math.max(rounds[0], round)
+                : Math.max(Math.max(rounds[0], round), configRounds));
         replay.put("stride", stride);
         replay.set("frames", frames);
-        replay.set("timelineEvents", timelineEvents);
+        replay.set("timelineEvents", timeline.toArray());
+        replay.put("timelineTruncated", timeline.truncated);
+        if (battleResults[0] != null) {
+            replay.set("battleResults", battleResults[0]);
+        }
         replay.put("schemaVersion",
                 started[0].path("schemaVersion").asInt(1));
         ArrayNode capture = MAPPER.createArrayNode();
@@ -420,12 +628,21 @@ public class RecordingController {
         ArrayNode details = MAPPER.createArrayNode();
         for (JsonNode name : started.path("participants")) {
             ObjectNode detail = MAPPER.createObjectNode();
+            detail.put("identity", name.asText());
             detail.put("name", name.asText());
             detail.putNull("version");
             detail.put("displayName", name.asText());
             details.add(detail);
         }
         return details;
+    }
+
+    private static long envLong(String name, long fallback) {
+        try {
+            return Long.parseLong(System.getenv(name));
+        } catch (RuntimeException e) {
+            return fallback;
+        }
     }
 
     private static int envInt(String name, int fallback) {

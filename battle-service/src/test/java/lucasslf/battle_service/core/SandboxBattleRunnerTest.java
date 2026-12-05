@@ -921,4 +921,60 @@ class SandboxBattleRunnerTest {
         assertEquals(0, failure.faultRobotIndex());
         assertEquals("unloadable_jar", failure.reason());
     }
+
+    /** #162: supervisor reads are bounded regardless of file size. */
+    @Test
+    void boundedSupervisorReads(@TempDir Path dir) throws Exception {
+        Path file = dir.resolve("stderr.log");
+        Files.writeString(file, "x".repeat(100_000) + "TAIL");
+        assertEquals("TAIL", SandboxBattleRunner.readTail(file, 4)
+                .substring(0, 4));
+        assertThrows(IOException.class, () ->
+                SandboxBattleRunner.readLinesCapped(file, 1024));
+        assertEquals(1, SandboxBattleRunner
+                .readLinesCapped(file, 1_000_000).size());
+    }
+
+    /** #162: a quarantined UID is never leased again. */
+    @Test
+    void uidPoolQuarantine() throws Exception {
+        SandboxBattleRunner.UidPool pool =
+                new SandboxBattleRunner.UidPool(20001, 2);
+        SandboxBattleRunner.UidLease first = pool.lease();
+        int quarantinedUid = first.uid;
+        first.quarantine();
+        assertTrue(pool.isQuarantined(quarantinedUid));
+        SandboxBattleRunner.UidLease second = pool.lease();
+        assertNotEquals(quarantinedUid, second.uid);
+        second.close();
+        // Only the surviving UID circulates now.
+        SandboxBattleRunner.UidLease third = pool.lease();
+        assertEquals(second.uid, third.uid);
+        third.close();
+    }
+
+    /** #162: scratch bytes owned by the leased UID outside the
+     * temp dir count toward the disk quota. */
+    @Test
+    void scratchBytesOwnedByCountsUidFiles() throws Exception {
+        // Directly under /tmp, the scratch area the quota now
+        // accounts (@TempDir may live elsewhere in CI).
+        Path dir = Files.createTempDirectory(
+                Path.of("/tmp"), "scratch-quota-test-");
+        try {
+            Path scratchFile = dir.resolve("scratch.bin");
+            Files.write(scratchFile, new byte[4096]);
+            int uid = (Integer) Files.getAttribute(dir, "unix:uid");
+            long counted = SandboxBattleRunner.scratchBytesOwnedBy(
+                    uid, dir.resolve("elsewhere"), Long.MAX_VALUE);
+            assertTrue(counted >= 4096, "counted " + counted);
+            long excluded = SandboxBattleRunner.scratchBytesOwnedBy(
+                    uid, dir, Long.MAX_VALUE);
+            assertTrue(excluded < counted,
+                    "excluded " + excluded + " counted " + counted);
+        } finally {
+            Files.deleteIfExists(dir.resolve("scratch.bin"));
+            Files.deleteIfExists(dir);
+        }
+    }
 }

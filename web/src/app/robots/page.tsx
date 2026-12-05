@@ -13,7 +13,7 @@ export default async function RobotsPage({
 }: {
   searchParams: Promise<{ deleted?: string }>;
 }) {
-  const { user } = await requireUser();
+  const { user } = await requireUser("/robots");
   const [robots, ladders] = await Promise.all([
     listRobots(user.id),
     getPublicLadders().catch(() => null),

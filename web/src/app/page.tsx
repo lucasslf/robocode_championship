@@ -3,13 +3,32 @@ import Link from "next/link";
 
 import { ErrorState } from "@/components/PageState";
 import { StandingsExplorer } from "@/components/StandingsExplorer";
-import { ApiError, getPublicLadders, type PublicLadders } from "@/lib/api";
+import {
+  ApiError,
+  getPublicLadders,
+  registrationInviteRequired,
+  type PublicLadders,
+} from "@/lib/api";
+import { registerLinkLabel } from "@/lib/registration";
 import { getCurrentUser } from "@/lib/session";
 
 export const metadata: Metadata = { title: "Standings" };
 
-export default async function HomePage() {
+function formatUtc(value: string | null): string | null {
+  if (!value) return null;
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return null;
+  return `${date.toISOString().slice(0, 16).replace("T", " ")} UTC`;
+}
+
+export default async function HomePage({
+  searchParams,
+}: {
+  searchParams: Promise<{ ladder?: string; q?: string; mine?: string }>;
+}) {
+  const query = await searchParams;
   const user = await getCurrentUser().catch(() => null);
+  const inviteRequired = user ? true : await registrationInviteRequired();
   let publicLadders: PublicLadders | null = null;
   let error: string | null = null;
   try {
@@ -43,7 +62,7 @@ export default async function HomePage() {
             <Link className="button" href="/login">
               Log in
             </Link>{" "}
-            <Link href="/register">Register with an invite code</Link>
+            <Link href="/register">{registerLinkLabel(inviteRequired)}</Link>
           </p>
         )}
       </section>
@@ -60,12 +79,35 @@ export default async function HomePage() {
             <p className="muted">
               Main division capped at {publicLadders.config.main_cap} robots;
               promotion every {publicLadders.config.promotion_interval_days}{" "}
-              days. Access battles run {publicLadders.config.access_rounds}{" "}
-              rounds, main battles {publicLadders.config.main_rounds}.
+              days ({publicLadders.config.promotion_count} robot
+              {publicLadders.config.promotion_count === 1 ? "" : "s"} per
+              cycle). Access battles run{" "}
+              {publicLadders.config.access_rounds} rounds, main battles{" "}
+              {publicLadders.config.main_rounds}.
+            </p>
+            <p className="muted">
+              {formatUtc(publicLadders.last_schedule_at)
+                ? `Standings updated ${formatUtc(publicLadders.last_schedule_at)}. `
+                : "No battles scheduled yet. "}
+              {formatUtc(publicLadders.last_promotion_at)
+                ? `Last promotion ${formatUtc(publicLadders.last_promotion_at)}; next promotion around ${formatUtc(
+                    new Date(
+                      new Date(publicLadders.last_promotion_at as string).getTime() +
+                        publicLadders.config.promotion_interval_days *
+                          24 *
+                          60 *
+                          60 *
+                          1000,
+                    ).toISOString(),
+                  )}.`
+                : "No promotion has run yet."}
             </p>
             <StandingsExplorer
               currentUserId={user?.id ?? null}
               ladders={publicLadders.ladders}
+              initialLadder={query.ladder}
+              initialQuery={query.q ?? ""}
+              initialMineOnly={query.mine === "1"}
             />
           </>
         ) : null}

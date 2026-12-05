@@ -1,6 +1,7 @@
 package lucasslf.battle_engine.test;
 
 import java.awt.Color;
+import java.awt.Font;
 import java.awt.Graphics2D;
 import robocode.AdvancedRobot;
 
@@ -44,7 +45,22 @@ public class GraphicsProbeRobot extends AdvancedRobot {
     public void onPaint(Graphics2D g) {
         g.setColor(Color.MAGENTA);
         g.drawLine(0, 0, 100, 100);
+        // Alpha + font size capture (F6).
+        g.setColor(new Color(255, 0, 0, 128));
+        g.setFont(new Font("SansSerif", Font.PLAIN, 20));
         g.drawString("paint-text", 10, 10);
+        // Paint-phase guard (F7): gameplay calls are no-ops, so
+        // this must not produce a shot.
+        setFireBullet(1);
+        setAhead(100);
+    }
+
+    @Override
+    public void onRoundEnded(robocode.RoundEndedEvent event) {
+        // Debug snapshot is after end handlers (F9); a null key
+        // must not crash the round.
+        setDebugProperty("end-key", "end-value");
+        setDebugProperty(null, "ignored");
     }
 
     /** True if getGraphics() returned a non-null Graphics2D. */

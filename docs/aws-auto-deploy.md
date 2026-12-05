@@ -152,7 +152,15 @@ battles continue):
    <instance-id> --http-put-response-hop-limit 2
    --http-endpoint enabled`), or containers on the Docker bridge
    cannot reach IMDS and the SDK credential chain finds no
-   instance-role credentials.
+   instance-role credentials. Only battle-role containers may
+   use that path: `frontend` is internal (web has no egress),
+   and each deploy installs a `DOCKER-USER` firewall chain
+   dropping container traffic to the metadata addresses except
+   from the battle `egress` subnet (#155). Verify after a
+   deploy: `docker compose exec web node -e
+   "fetch('http://169.254.169.254/latest/meta-data/')" ` must
+   fail (the deploy health check asserts this), while
+   battle-service S3 recording writes keep working.
 4. Add `RECORDING_S3_BUCKET=<bucket>` to `/opt/robocode/.env`
    (region defaults to ca-central-1;
    `RECORDING_S3_REGION` overrides) and redeploy. Startup logs

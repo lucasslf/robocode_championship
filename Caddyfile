@@ -2,5 +2,7 @@
 # $DOMAIN (from .env via docker-compose.prod.yml), everything else
 # stays on the internal compose network.
 {$DOMAIN} {
+	# HSTS (#162): Caddy automatic HTTPS does not add it.
+	header Strict-Transport-Security "max-age=31536000; includeSubDomains"
 	reverse_proxy web:3000
 }
