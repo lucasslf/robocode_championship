@@ -64,6 +64,10 @@ class PublicLadderEntry(db.Model):
     ai_built = db.Column(db.Boolean, nullable=False, default=False)
     owner_id = db.Column(db.String(36), nullable=True)
     owner_username = db.Column(db.String(64), nullable=True)
+    # Original author for legacy imports, synced from robot-service
+    # so unclaimed robots (owner null) still show clear attribution
+    # in standings. See docs/unclaimed-legacy.md.
+    author_name = db.Column(db.String(128), nullable=True)
     robot_name = db.Column(db.String(255), nullable=True)
     version_id = db.Column(db.String(36), nullable=True)
     version_label = db.Column(db.String(64), nullable=True)
@@ -160,6 +164,7 @@ def sync_memberships(robots=None):
             entry.ai_built = ai_built
             entry.owner_id = robot.get('owner_id')
             entry.owner_username = robot.get('owner_username')
+            entry.author_name = robot.get('author_name')
             entry.robot_name = robot.get('name')
             entry.version_id = str(version['id'])
             entry.version_label = version.get('version_label')
@@ -314,6 +319,8 @@ def ladder_standings(ladder, records=None):
                 'robot_name': entry.robot_name,
                 'owner_id': entry.owner_id,
                 'owner_username': entry.owner_username,
+                'author_name': entry.author_name,
+                'unclaimed': entry.owner_id is None,
                 'ai_built': bool(entry.ai_built),
                 'version_id': entry.version_id,
                 'version_label': entry.version_label,
@@ -440,6 +447,8 @@ def robot_details(ladder, robot_id):
                              or (entry.version_label if entry else None),
             'owner_username': opponent.get('owner_username')
                               or (entry.owner_username if entry else None),
+            'author_name': opponent.get('author_name')
+                           or (entry.author_name if entry else None),
             'division': opponent.get('division'),
             'aps': aps,
             'survival': _share(row['own_survival'],

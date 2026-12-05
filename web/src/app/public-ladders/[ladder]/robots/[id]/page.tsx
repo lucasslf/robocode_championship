@@ -5,6 +5,7 @@ import { notFound } from "next/navigation";
 import { EmptyState } from "@/components/PageState";
 import { ResponsiveTable } from "@/components/ResponsiveTable";
 import { ApiError, getPublicLadderRobotDetails } from "@/lib/api";
+import { attributionLabel } from "@/lib/attribution";
 
 export const metadata: Metadata = { title: "Robot standings detail" };
 
@@ -45,7 +46,7 @@ export default async function PublicLadderRobotPage({
         <h1>{name}</h1>
         <p className="muted">
           {details.ladder_name} · {robot.division} division · rank #
-          {robot.rank} · owner {robot.owner_username ?? "—"}
+          {robot.rank} · owner / author {attributionLabel(robot)}
           {robot.provisional ? ` · provisional (faced ${robot.pairings} of ${robot.pairings_possible} opponents; rank uses coverage-adjusted APS)` : ""}
         </p>
         <p className="tip">

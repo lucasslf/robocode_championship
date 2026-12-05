@@ -27,6 +27,8 @@ export type Robot = {
   url: string;
   owner_id: string | null;
   owner_username?: string | null;
+  author_name?: string | null;
+  unclaimed?: boolean;
   ai_built: boolean;
   ladder_participation: boolean;
   private_ladder_allowed: boolean;
@@ -367,6 +369,8 @@ export type PublicLadderStanding = {
   robot_name: string | null;
   owner_id: string | null;
   owner_username: string | null;
+  author_name?: string | null;
+  unclaimed?: boolean;
   ai_built: boolean;
   version_id: string | null;
   version_label: string | null;
@@ -415,6 +419,7 @@ export type PublicLadderOpponent = {
   robot_name: string | null;
   version_label: string | null;
   owner_username: string | null;
+  author_name?: string | null;
   division: string | null;
   aps: number | null;
   survival: number | null;
