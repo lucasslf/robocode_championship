@@ -956,20 +956,25 @@ class SandboxBattleRunnerTest {
     /** #162: scratch bytes owned by the leased UID outside the
      * temp dir count toward the disk quota. */
     @Test
-    void scratchBytesOwnedByCountsUidFiles(@TempDir Path dir)
-            throws Exception {
-        // @TempDir lives under /tmp, i.e. in the scratch area the
-        // quota now accounts; exclude a different dir so this
-        // battle's files are counted as scratch.
-        Path scratchFile = dir.resolve("scratch.bin");
-        Files.write(scratchFile, new byte[4096]);
-        int uid = (Integer) Files.getAttribute(dir, "unix:uid");
-        long counted = SandboxBattleRunner.scratchBytesOwnedBy(
-                uid, dir.resolve("elsewhere"), Long.MAX_VALUE);
-        assertTrue(counted >= 4096, "counted " + counted);
-        long excluded = SandboxBattleRunner.scratchBytesOwnedBy(
-                uid, dir, Long.MAX_VALUE);
-        assertTrue(excluded < counted,
-                "excluded " + excluded + " counted " + counted);
+    void scratchBytesOwnedByCountsUidFiles() throws Exception {
+        // Directly under /tmp, the scratch area the quota now
+        // accounts (@TempDir may live elsewhere in CI).
+        Path dir = Files.createTempDirectory(
+                Path.of("/tmp"), "scratch-quota-test-");
+        try {
+            Path scratchFile = dir.resolve("scratch.bin");
+            Files.write(scratchFile, new byte[4096]);
+            int uid = (Integer) Files.getAttribute(dir, "unix:uid");
+            long counted = SandboxBattleRunner.scratchBytesOwnedBy(
+                    uid, dir.resolve("elsewhere"), Long.MAX_VALUE);
+            assertTrue(counted >= 4096, "counted " + counted);
+            long excluded = SandboxBattleRunner.scratchBytesOwnedBy(
+                    uid, dir, Long.MAX_VALUE);
+            assertTrue(excluded < counted,
+                    "excluded " + excluded + " counted " + counted);
+        } finally {
+            Files.deleteIfExists(dir.resolve("scratch.bin"));
+            Files.deleteIfExists(dir);
+        }
     }
 }
