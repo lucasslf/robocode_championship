@@ -124,6 +124,16 @@ def sync_memberships(robots=None):
     """
     if robots is None:
         robots = robot_client.list_robots()
+    # Validate the whole payload before touching memberships: a
+    # malformed reply must keep the stored ladder, not deactivate
+    # everyone (or half-sync then raise on a missing id).
+    if not isinstance(robots, list) or any(
+            not isinstance(robot, dict) or not robot.get('id')
+            or (robot.get('active_version') is not None
+                and not isinstance(robot.get('active_version'), dict))
+            for robot in robots):
+        raise robot_client.RobotServiceError(
+            'robot-service returned a malformed robot list')
     now = _utcnow()
     eligible = {}
     for robot in robots or []:
@@ -590,6 +600,17 @@ def plan_battles(config, limit):
         entries = _entries(ladder, active_only=False)
         memberships[ladder] = {entry.robot_id: entry for entry in entries}
     counts = _pairing_counts_by_ladder(memberships)
+    # Per-robot battle load in each ladder (pending+finished,
+    # current versions). Tie-breaking on this spreads missing
+    # pairings across the field; the old pairing-tuple tie-break
+    # filled pairings row-by-row in robot-id order, so the first
+    # robots reached full coverage while the last sat at zero.
+    robot_loads = {ladder: {} for ladder in LADDERS}
+    for ladder, ladder_counts in counts.items():
+        for (id_1, id_2), count in ladder_counts.items():
+            loads = robot_loads[ladder]
+            loads[id_1] = loads.get(id_1, 0) + count
+            loads[id_2] = loads.get(id_2, 0) + count
 
     # Per (ladder, division): sorted members, their pairings, and
     # the summed pairing counts behind the mean-load tie-break.
@@ -633,7 +654,11 @@ def plan_battles(config, limit):
                 count = counts[ladder].get(pairing, 0)
                 if count >= config.battles_per_pairing:
                     continue
-                key = (count, load, data['division_index'], pairing)
+                loads = robot_loads[ladder]
+                degree = (loads.get(id_1, 0) + loads.get(id_2, 0),
+                          max(loads.get(id_1, 0), loads.get(id_2, 0)))
+                key = (count, load, data['division_index'],
+                       degree, pairing)
                 if best is None or key < best[0]:
                     best = (key, ladder, data['division'],
                             entry_1, entry_2)
@@ -645,6 +670,9 @@ def plan_battles(config, limit):
         pairing = tuple(sorted((entry_1.robot_id, entry_2.robot_id)))
         for context in contexts:
             counts[context][pairing] = counts[context].get(pairing, 0) + 1
+            for robot_id in pairing:
+                loads = robot_loads[context]
+                loads[robot_id] = loads.get(robot_id, 0) + 1
             # Keep that ladder's division load in sync when both
             # robots share a division there (divisions can differ
             # per ladder; a cross-division pairing is in no
@@ -674,8 +702,13 @@ def schedule_battles(producer, config=None, limit=None, sync=True):
     BattleCreated events. Returns a summary; a producer failure drops
     that battle's pending record instead of leaving a phantom."""
     config = config or LadderConfig.from_env()
-    if sync:
-        try_sync_memberships()
+    if sync and try_sync_memberships() is None:
+        # Memberships may be stale (opt-outs, deletions, new
+        # versions unseen): do not schedule from them. Standings
+        # stay readable from stored memberships; scheduling is a
+        # write and fails closed until robot-service answers.
+        return {'scheduled': 0, 'errors': 1, 'battles': [],
+                'reason': 'membership sync failed'}
     # Expire stale pending battles: a battle-service restart (e.g.
     # auto-deploy) can lose in-flight battles, leaving records
     # pending forever; with the max-pending cap a few deploys could
@@ -789,8 +822,11 @@ def run_promotion(config=None, force=False, now=None, sync=True):
     """
     config = config or LadderConfig.from_env()
     now = now or _utcnow()
-    if sync:
-        try_sync_memberships()
+    if sync and try_sync_memberships() is None:
+        # Do not promote/relegate from stale memberships, and do
+        # not advance the weekly clock: the next tick retries.
+        return {'ran': False, 'reason': 'membership sync failed',
+                'changes': []}
     state = _state()
     if not force:
         if state.last_promotion_at is None:

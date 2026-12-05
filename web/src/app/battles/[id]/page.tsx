@@ -81,6 +81,11 @@ export default async function BattlePage({
         {replay ? (
           <>
             <BattleVisualizer
+              // Remount per round/stride: frame, playing and filter
+              // state are per-replay, and carrying a frame index
+              // into a shorter round left a blank canvas. Speed /
+              // paused travel in the URL and re-apply on mount.
+              key={`${id}:${round}:${stride}`}
               replay={replay}
               battleId={id}
               initialSpeed={speed}

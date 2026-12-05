@@ -110,6 +110,22 @@ class TestProjection:
         # All pairings done -> championship finished.
         assert results.get_championship(championship_id)['status'] == 'finished'
 
+    def test_deleted_is_terminal(self, app):
+        # Janitor delete must survive replayed/late events: a
+        # Started or Finished after Deleted used to resurrect the
+        # ladder (deleted and finished shared a status rank).
+        robot_1, robot_2 = uuid4(), uuid4()
+        championship_id = _seed_championship([robot_1, robot_2])
+        results.record_event(
+            ChampionshipEvent.championship_deleted(championship_id))
+        results.record_event(ChampionshipEvent.championship_started(
+            championship_id, [robot_1, robot_2]))
+        results.record_event(_finished(
+            championship_id, robot_1, robot_2, 600, 400))
+        assert results.get_championship(
+            championship_id)['status'] == 'deleted'
+        assert results.list_all_championships() == []
+
     def test_redelivered_battle_finished_is_idempotent(self, app):
         robot_1, robot_2 = uuid4(), uuid4()
         championship_id = _seed_championship([robot_1, robot_2])
