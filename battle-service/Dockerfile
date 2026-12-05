@@ -10,7 +10,7 @@
 # lucasslf:battle-engine:1.0-SNAPSHOT artifact and it is never
 # published anywhere. The engine has zero dependencies, so this is
 # fast and needs no network beyond the base image.
-FROM maven:3.9-eclipse-temurin-21@sha256:99e61abcff91a9b1333463bd8451fb18495d6eba9250ac66a338b518f8278320 AS build
+FROM maven:3.10.0-eclipse-temurin-27@sha256:a83dca2f65c72ace081f55a63231adbd6d88741caa4fdc68f7d5c9e450d1070c AS build
 WORKDIR /build
 COPY battle-engine/pom.xml battle-engine/
 COPY battle-engine/src battle-engine/src
@@ -30,7 +30,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 # Runtime stage: JRE 21 only, no build tools.
-FROM eclipse-temurin:21-jre@sha256:6685f53f44eb3e4878625c6995e05384066e9d400df2eb18fcc7888740492ec7
+FROM eclipse-temurin:25-jre@sha256:9d77fb5aea608a432ba5d27f56955e785b8f7f2f646672f702d1c662d4de556c
 VOLUME /tmp
 # Battle-runner slice 5 + #85: unprivileged sandbox UID pool
 # (base uid/gid 10001, nologin, no home; battles lease distinct
