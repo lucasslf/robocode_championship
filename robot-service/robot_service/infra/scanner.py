@@ -20,8 +20,11 @@ matters for what comes next):
 - Obfuscated or encrypted payloads decrypted at runtime are invisible.
 - Pure-computation abuse (spin loops, huge plain allocations) is
   not detectable here. Thread creation is denylisted by reference
-  (``java/lang/Thread``, executors, timers, parallel streams), but
-  that only sees literal references, like everything else here.
+  (``java/lang/Thread``, executors, timers, parallel streams, the
+  ForkJoin common-pool doors in ``StreamSupport`` /
+  ``ConcurrentHashMap`` bulk operations, ``EventQueue``, and
+  declared ``finalize()``), but that only sees literal references,
+  like everything else here.
 - Logic-level cheating that stays inside the public Robocode API is
   out of scope.
 The runtime backstop is the engine's allowlist classloader
@@ -32,8 +35,8 @@ strictly anti-cheating; that needs Phase 2 out-of-process robots.
 
 import io
 import logging
-import re
 import struct
+import time
 import zipfile
 
 logger = logging.getLogger(__name__)
@@ -41,6 +44,12 @@ logger = logging.getLogger(__name__)
 MAX_JAR_BYTES = 1_048_576
 MAX_TOTAL_UNCOMPRESSED_BYTES = 10 * 1_048_576
 MAX_ENTRIES = 5000
+# Backstop for the single-worker service (#146): the size caps above
+# bound the work a scan can do, but if some future parsing path turns
+# super-linear on a crafted jar, reject it instead of blocking every
+# other request (including logins) behind it. Generous versus a
+# legitimate scan, which is well under a second.
+MAX_SCAN_SECONDS = 10.0
 
 _ROBOT_BASE_CLASSES = frozenset({
     'robocode/Robot',
@@ -118,10 +127,17 @@ _DENYLIST_CLASSES = frozenset({
     # locks and atomics stay allowed; anything that starts work on
     # another thread is denied (see _is_denied_class for the
     # Executor*/ForkJoin* family in java/util/concurrent).
+    # StreamSupport's only factories take a parallel flag and run
+    # on the ForkJoin common pool when it is set (the descriptor
+    # cannot distinguish true from false, so the class goes);
+    # EventQueue.invokeLater runs robot code on the AWT dispatch
+    # thread. Both escape the robot thread-group CPU accounting.
     'java/lang/Thread',
     'java/lang/ThreadGroup',
     'java/util/Timer',
     'java/util/TimerTask',
+    'java/util/stream/StreamSupport',
+    'java/awt/EventQueue',
     'java/lang/Process',
     'java/lang/ProcessBuilder',
     'java/lang/ProcessHandle',
@@ -317,6 +333,23 @@ _LEGACY_IMPORT_WAIVED_MEMBER_DESCRIPTORS = frozenset(
 )
 
 
+# ConcurrentHashMap bulk operations (forEach/search/reduce and the
+# Key/Value/Entry and ToDouble/Long/Int variants) take a
+# parallelism threshold as their first argument and run on the
+# ForkJoin common pool past it — uncharged CPU outside the robot's
+# thread group. The threshold-first descriptor '(J...' is what
+# separates them from the sequential Map operations
+# (forEach(BiConsumer), replaceAll, compute*), which stay allowed.
+_CONCURRENT_HASH_MAP = 'java/util/concurrent/ConcurrentHashMap'
+_CHM_BULK_MEMBER_PREFIXES = ('forEach', 'search', 'reduce')
+
+
+def _is_chm_bulk_member(member, descriptor):
+    """True if name+descriptor spell a CHM bulk operation."""
+    return (descriptor.startswith('(J')
+            and member.startswith(_CHM_BULK_MEMBER_PREFIXES))
+
+
 def _denied_member(owner, member, descriptor):
     """True if a member reference is a rejection.
 
@@ -339,6 +372,28 @@ def _denied_member(owner, member, descriptor):
         return True
     if member == 'parallel' and owner.startswith('java/util/stream/'):
         return True
+    if owner == _CONCURRENT_HASH_MAP \
+            and _is_chm_bulk_member(member, descriptor):
+        return True
+    return False
+
+
+def _inherits_concurrent_hash_map(owner, parsed_by_name):
+    """True if a jar class inherits ConcurrentHashMap.
+
+    A subclass calling the inherited bulk operation names itself
+    as the member owner (``this.forEach(1, ...)``), so the direct
+    owner check in _denied_member would miss it; walk the jar's
+    superclass chain to the JDK class.
+    """
+    seen = set()
+    current = owner.split('$', 1)[0]
+    while current in parsed_by_name and current not in seen:
+        seen.add(current)
+        super_name = parsed_by_name[current].super_name
+        if super_name == _CONCURRENT_HASH_MAP:
+            return True
+        current = super_name
     return False
 
 
@@ -396,12 +451,31 @@ def _skip_members(data, pos):
     return pos, descriptor_indices
 
 
-_DESCRIPTOR_CLASS_RE = re.compile(r'L([^;]+);')
-
-
 def _descriptor_classes(descriptor):
-    """Class names named by a field/method descriptor."""
-    return _DESCRIPTOR_CLASS_RE.findall(descriptor)
+    """Class names named by a field/method descriptor.
+
+    Linear scan (#146): the obvious regex ``L([^;]+);`` backtracks
+    quadratically on a descriptor of nothing but ``L`` characters —
+    a 65,535-byte Utf8 entry (the class-file maximum) took ~26s, and
+    a 1 MiB jar can carry ~150 such classes under the uncompressed
+    cap. ``str.find`` never rescans: each search starts after the
+    previous ``;``, and a descriptor with no ``;`` at all fails its
+    first search and stops. The result matches the regex exactly,
+    including malformed descriptors (``L;`` names nothing, ``LL;``
+    names ``L``, an unterminated ``Lfoo`` names nothing).
+    """
+    classes = []
+    pos = 0
+    while True:
+        start = descriptor.find('L', pos)
+        if start < 0:
+            return classes
+        end = descriptor.find(';', start + 1)
+        if end < 0:
+            return classes
+        if end > start + 1:
+            classes.append(descriptor[start + 1:end])
+        pos = end + 1
 
 
 def _normalize_class_name(name):
@@ -527,12 +601,19 @@ def _parse_class_unsafe(data):
     referenced_classes = {
         _normalize_class_name(_class_name(index)) for index in classes
     }
-    descriptors = [_utf(desc_index)
-                   for _name_index, desc_index in name_and_type.values()]
-    descriptors += [_utf(index) for index in method_type_descriptors]
-    descriptors += [_utf(index) for index in declared_descriptors]
-    for descriptor in descriptors:
-        referenced_classes.update(_descriptor_classes(descriptor))
+    # Dedupe by constant-pool index before scanning (#146): tens of
+    # thousands of NameAndType/field/method entries can all point at
+    # one 65k descriptor, and rescanning it per reference would
+    # multiply the work far past the class file's own size. Distinct
+    # descriptors are bounded by the Utf8 bytes in the jar, which the
+    # uncompressed-size cap already bounds.
+    descriptor_indices = {
+        desc_index for _name_index, desc_index in name_and_type.values()
+    }
+    descriptor_indices.update(method_type_descriptors)
+    descriptor_indices.update(declared_descriptors)
+    for desc_index in descriptor_indices:
+        referenced_classes.update(_descriptor_classes(_utf(desc_index)))
     members = set()
     for class_index, nt_index in refs:
         nt = name_and_type.get(nt_index)
@@ -813,6 +894,15 @@ def scan_jar_bytes(data, legacy_import=False):
 
 
 def _scan_jar_bytes(data, legacy_import=False):
+    deadline = time.monotonic() + MAX_SCAN_SECONDS
+
+    def _over_time_budget():
+        return time.monotonic() > deadline
+
+    def _time_budget_finding():
+        return [f'jar scan exceeded the {MAX_SCAN_SECONDS:g} second '
+                'time budget']
+
     if len(data) > MAX_JAR_BYTES:
         return [f'jar size {len(data)} exceeds the {MAX_JAR_BYTES} byte limit']
     try:
@@ -850,6 +940,16 @@ def _scan_jar_bytes(data, legacy_import=False):
                 # JDK SPI: trusted code (ServiceLoader, charset /
                 # image providers) instantiates providers by name.
                 findings.append(f'SPI service entry {name!r}')
+            if name.lower() == 'meta-inf/index.list':
+                # Jar index: URLClassLoader historically honoured
+                # it by adding the indexed (sibling/absolute) jars
+                # to the search path — unscanned code, same as
+                # manifest Class-Path. Ignored at runtime since
+                # JDK 18 (probe-verified on Temurin 21), but the
+                # jar-only invariant should not depend on that.
+                findings.append(
+                    f'jar index entry {name!r} would load '
+                    'unscanned code')
             if name.lower().endswith(_NATIVE_EXTENSIONS):
                 findings.append(f'native library entry {name!r}')
             if name.startswith((
@@ -877,6 +977,8 @@ def _scan_jar_bytes(data, legacy_import=False):
         # budget bounds them at 10 MiB) and reused below.
         contents = {}
         for info in infos:
+            if _over_time_budget():
+                return _time_budget_finding()
             if info.filename.endswith('/'):
                 continue
             try:
@@ -930,6 +1032,8 @@ def _scan_jar_bytes(data, legacy_import=False):
         # the superclass-chain check and the denylist scan.
         parsed = {}
         for entry in sorted(class_names):
+            if _over_time_budget():
+                return _time_budget_finding()
             try:
                 parsed[entry] = _parse_class(contents[entry])
             except ValueError as err:
@@ -998,7 +1102,10 @@ def _scan_jar_bytes(data, legacy_import=False):
         if findings:
             return findings
 
+        parsed_by_name = {info.name: info for info in parsed.values()}
         for entry, info in sorted(parsed.items()):
+            if _over_time_budget():
+                return _time_budget_finding()
             for cls in sorted(info.classes):
                 if legacy_import and cls.split('$', 1)[0] \
                         in _LEGACY_IMPORT_WAIVED_CLASSES:
@@ -1012,6 +1119,11 @@ def _scan_jar_bytes(data, legacy_import=False):
                         in _LEGACY_IMPORT_WAIVED_MEMBER_DESCRIPTORS):
                     continue
                 denied = _denied_member(cls, member, descriptor)
+                if not denied \
+                        and _is_chm_bulk_member(member, descriptor) \
+                        and _inherits_concurrent_hash_map(
+                            cls, parsed_by_name):
+                    denied = True
                 if denied == 'descriptor':
                     findings.append(
                         f'references {cls}.{member}{descriptor}')
@@ -1021,6 +1133,15 @@ def _scan_jar_bytes(data, legacy_import=False):
                 findings.append(
                     f'declares native method {native} in {info.name}'
                 )
+            # A declared finalize() runs on the JVM Finalizer
+            # thread — robot code outside its thread group and
+            # CPU accounting, persisting across turns. Never
+            # waived for legacy imports (thread escape, not a
+            # data-file use).
+            if any(name == 'finalize' and descriptor == '()V'
+                   for _access, name, descriptor in info.methods):
+                findings.append(
+                    f'declares finalize() in {info.name}')
         return findings
 
 

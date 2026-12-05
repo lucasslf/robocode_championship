@@ -81,7 +81,10 @@ def _error(message, status, code, nested=False):
 def _set_current_user(user, method, scopes=None):
     g.current_user_id = str(user['id'])
     g.current_username = user.get('username')
-    g.current_role = user.get('role')
+    # API keys never carry admin powers (issue #147): an admin's key
+    # acts as an ordinary owner, session login keeps the role.
+    role = user.get('role')
+    g.current_role = 'player' if method == 'api_key' and role == 'admin' else role
     g.auth_method = method
     g.api_key_scopes = scopes
 
@@ -214,7 +217,8 @@ def optional_scoped_claims(scope):
     return {
         'sub': str(user['id']),
         'username': user.get('username'),
-        'role': user.get('role'),
+        # API keys never carry admin powers (issue #147).
+        'role': 'player' if user.get('role') == 'admin' else user.get('role'),
     }
 
 

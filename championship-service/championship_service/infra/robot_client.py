@@ -7,6 +7,7 @@ layer, so direct API callers cannot bypass the permission check.
 Stdlib urllib only — no new dependency.
 """
 
+import http.client
 import json
 import os
 import urllib.error
@@ -38,7 +39,10 @@ def _get_json(path, headers=None):
         raise RobotServiceError(
             f'robot-service returned {error.code}',
             status=error.code) from error
-    except (urllib.error.URLError, TimeoutError, ValueError) as error:
+    except (OSError, http.client.HTTPException, ValueError) as error:
+        # OSError covers URLError and connection resets
+        # (RemoteDisconnected); callers fail closed on
+        # RobotServiceError, so transport errors must not leak.
         raise RobotServiceError('robot-service is unavailable') from error
 
 

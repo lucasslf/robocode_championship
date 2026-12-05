@@ -157,7 +157,12 @@ revokes all existing JWTs. Programmatic access uses scoped
 (`robots:read`/`robots:write`, plus opt-in
 `battles:read`/`battles:write` for the agent battle API —
 see `docs/agents.md`), expirable per-user API keys
-(hash-only storage, shown once at creation).
+(hash-only storage, shown once at creation). API keys never carry
+admin powers, even on an admin account: credential management, the
+admin endpoints, legacy-import waivers, owner assignment, `ai_built`
+correction, and acting on another user's robot all require a
+session (JWT) login, so a leaked key keeps only ordinary owner
+powers over its owner's own robots.
 Endpoints: `POST /auth/register`, `POST /auth/login`, `GET /auth/me`,
 `POST /auth/password`, `POST /auth/password-reset` (admin-issued
 one-time token via `POST /admin/users/<id>/password-reset`),

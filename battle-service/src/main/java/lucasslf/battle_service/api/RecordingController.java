@@ -42,6 +42,16 @@ import java.util.stream.Stream;
  * result for the viewer (private ladders stay private);
  * battle-service itself is not published outside the compose
  * network.
+ *
+ * <p>Capture data (console/paint/debug properties/stack traces,
+ * issue #153) is robot-owner-only: it reveals a bot's internal
+ * model, so it is included only for the participant indices the
+ * web tier lists in {@code capture} (comma-separated, e.g.
+ * {@code capture=0}), which it derives from the viewer's identity
+ * via championship-service. The default is no capture at all —
+ * a caller that does not assert ownership gets none, and
+ * {@code robot_error} timeline markers for other robots have
+ * their error/stackTrace stripped.
  */
 @RestController
 @lucasslf.battle_service.ApiRole
@@ -78,7 +88,8 @@ public class RecordingController {
     public ResponseEntity<String> recording(
             @PathVariable UUID battleId,
             @RequestParam(defaultValue = "1") int round,
-            @RequestParam(defaultValue = "2") int stride) {
+            @RequestParam(defaultValue = "2") int stride,
+            @RequestParam(defaultValue = "") String capture) {
         if (round < 1 || round > MAX_ROUND) {
             throw new ResponseStatusException(
                     HttpStatus.BAD_REQUEST,
@@ -88,7 +99,13 @@ public class RecordingController {
             throw new ResponseStatusException(
                     HttpStatus.BAD_REQUEST, "stride must be between 1 and 10");
         }
-        String cacheKey = battleId + "/" + round + "/" + stride;
+        java.util.Set<Integer> captureParticipants =
+                parseCapture(capture);
+        // Capture rights are part of the payload identity: an
+        // owner's replay must never be served to a non-owner from
+        // cache, or vice versa.
+        String cacheKey = battleId + "/" + round + "/" + stride
+                + "/" + new java.util.TreeSet<>(captureParticipants);
         String body;
         synchronized (cache) {
             body = cacheMaxEntries > 0 ? cache.get(cacheKey) : null;
@@ -103,8 +120,8 @@ public class RecordingController {
                 JsonNode replay;
                 try (Stream<String> events =
                         recordingStore.readLines(battleId)) {
-                    replay = buildReplay(
-                            battleId.toString(), events, round, stride);
+                    replay = buildReplay(battleId.toString(), events,
+                            round, stride, captureParticipants);
                 }
                 if (replay == null) {
                     throw new ResponseStatusException(
@@ -133,9 +150,45 @@ public class RecordingController {
                 .body(body);
     }
 
+    /** Participant indices allowed capture data, from the
+     * {@code capture} query parameter ("0", "1", "0,1", or empty
+     * for none). Anything else is a caller bug: 400, never a
+     * silently wider grant. */
+    static java.util.Set<Integer> parseCapture(String capture) {
+        java.util.Set<Integer> allowed = new java.util.HashSet<>();
+        if (capture == null || capture.isBlank()) {
+            return allowed;
+        }
+        for (String part : capture.split(",")) {
+            String trimmed = part.trim();
+            if (!trimmed.equals("0") && !trimmed.equals("1")) {
+                throw new ResponseStatusException(
+                        HttpStatus.BAD_REQUEST,
+                        "capture must list participant indices 0/1");
+            }
+            allowed.add(Integer.parseInt(trimmed));
+        }
+        return allowed;
+    }
+
     static JsonNode buildReplay(
             String battleId, List<String> events, int round, int stride) {
-        return buildReplay(battleId, events.stream(), round, stride);
+        return buildReplay(battleId, events.stream(), round, stride,
+                java.util.Set.of());
+    }
+
+    static JsonNode buildReplay(
+            String battleId, List<String> events, int round, int stride,
+            java.util.Set<Integer> captureParticipants) {
+        return buildReplay(battleId, events.stream(), round, stride,
+                captureParticipants);
+    }
+
+    static JsonNode buildReplay(
+            String battleId, Stream<String> events, int round,
+            int stride) {
+        return buildReplay(battleId, events, round, stride,
+                java.util.Set.of());
     }
 
     /**
@@ -155,6 +208,11 @@ public class RecordingController {
             "match_killed");
     // Bound the timeline payload even for a pathological round.
     private static final int MAX_TIMELINE_EVENTS = 10_000;
+    // Bound the capture payload the same way (issue #152): engine
+    // budgets bound new recordings, but legacy/duplicated ones
+    // must not produce an unbounded replay. Excess is dropped and
+    // flagged via captureTruncated in the payload.
+    static final int MAX_CAPTURE_EVENTS = 10_000;
 
     /**
      * Build the visualizer payload from a stream of recording event
@@ -166,9 +224,15 @@ public class RecordingController {
      * never started. Consumes the stream; the caller closes it.
      */
     static JsonNode buildReplay(
-            String battleId, Stream<String> events, int round, int stride) {
+            String battleId, Stream<String> events, int round, int stride,
+            java.util.Set<Integer> captureParticipants) {
         ObjectNode[] started = {null};
         int[] rounds = {0};
+        // Participant identities in battle order (robot_1, robot_2);
+        // capture rights are asserted per index (issue #153).
+        java.util.List<String> participants =
+                new java.util.ArrayList<>();
+        boolean[] captureTruncated = {false};
         // One frame per turn, in turn order. A battle executed twice
         // (duplicate BattleCreated delivery) once stored two
         // recordings under the same battleId with overlapping seq
@@ -177,7 +241,9 @@ public class RecordingController {
         // dedupe on their full content for the same reason.
         TreeMap<Integer, JsonNode> byTurn = new TreeMap<>();
         Map<String, JsonNode> timeline = new LinkedHashMap<>();
-        ArrayNode captureEvents = MAPPER.createArrayNode();
+        // Dedupe on full content like the timeline: a duplicated
+        // recording must not double console/paint (issue #152).
+        Map<String, JsonNode> captureEvents = new LinkedHashMap<>();
         // Issue #98: recordings are round-ordered and tens of MB;
         // once a later round starts, nothing for the requested
         // round follows, so stop reading instead of gunzipping the
@@ -216,6 +282,10 @@ public class RecordingController {
                 case "battle_started" -> {
                     if (started[0] == null) {
                         started[0] = (ObjectNode) node;
+                        for (JsonNode name
+                                : node.path("participants")) {
+                            participants.add(name.asText());
+                        }
                     }
                 }
                 case "round_started" -> rounds[0] = Math.max(
@@ -225,13 +295,20 @@ public class RecordingController {
                     byTurn.putIfAbsent(node.path("turn").asInt(0), node);
                 }
                 case "console", "paint", "debug_properties" ->
-                        captureEvents.add(node);
+                        addCapture(captureEvents, node, participants,
+                                captureParticipants, captureTruncated);
                 case "robot_error" -> {
-                    // Both a capture event (console panel) and a
-                    // timeline event (marker/list).
-                    captureEvents.add(node);
+                    // Both a capture event (console panel, owner
+                    // only) and a timeline event (marker/list for
+                    // everyone, error/stackTrace owner-only).
+                    addCapture(captureEvents, node, participants,
+                            captureParticipants, captureTruncated);
+                    JsonNode timelineNode = captureAllowed(node,
+                            participants, captureParticipants)
+                            ? node : stripErrorDetails(node);
                     if (timeline.size() < MAX_TIMELINE_EVENTS) {
-                        timeline.putIfAbsent(node.toString(), node);
+                        timeline.putIfAbsent(
+                                timelineNode.toString(), timelineNode);
                     }
                 }
                 default -> {
@@ -282,8 +359,52 @@ public class RecordingController {
         replay.set("timelineEvents", timelineEvents);
         replay.put("schemaVersion",
                 started[0].path("schemaVersion").asInt(1));
-        replay.set("events", captureEvents);
+        ArrayNode capture = MAPPER.createArrayNode();
+        captureEvents.values().forEach(capture::add);
+        replay.set("events", capture);
+        replay.put("captureTruncated", captureTruncated[0]);
         return replay;
+    }
+
+    /** True when the web tier asserted capture rights for the
+     * robot this event belongs to. Unknown robots and a missing
+     * battle_started fail closed. */
+    private static boolean captureAllowed(
+            JsonNode node, java.util.List<String> participants,
+            java.util.Set<Integer> captureParticipants) {
+        int index = participants.indexOf(
+                node.path("robot").asText(null));
+        return index >= 0 && captureParticipants.contains(index);
+    }
+
+    private static void addCapture(
+            Map<String, JsonNode> captureEvents, JsonNode node,
+            java.util.List<String> participants,
+            java.util.Set<Integer> captureParticipants,
+            boolean[] captureTruncated) {
+        if (!captureAllowed(node, participants, captureParticipants)) {
+            return;
+        }
+        String key = node.toString();
+        if (captureEvents.containsKey(key)) {
+            return;
+        }
+        if (captureEvents.size() >= MAX_CAPTURE_EVENTS) {
+            captureTruncated[0] = true;
+            return;
+        }
+        captureEvents.put(key, node);
+    }
+
+    /** robot_error without the owner-only error/stackTrace. */
+    private static JsonNode stripErrorDetails(JsonNode node) {
+        if (!node.isObject()) {
+            return node;
+        }
+        ObjectNode stripped = ((ObjectNode) node).deepCopy();
+        stripped.remove("error");
+        stripped.remove("stackTrace");
+        return stripped;
     }
 
     /**
