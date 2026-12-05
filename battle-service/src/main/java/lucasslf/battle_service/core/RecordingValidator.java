@@ -123,7 +123,12 @@ final class RecordingValidator {
             "battle_started", "round_started", "turn", "shot",
             "bullet_hit", "bullet_hit_bullet", "bullet_missed", "scan",
             "robot_hit", "wall_hit", "death", "skipped_turn",
-            "round_ended", "match_killed", "robot_error", "battle_ended");
+            "round_ended", "match_killed", "robot_error", "battle_ended",
+            // Schema v2 capture events (docs/recording-schema.md).
+            "console", "paint", "debug_properties");
+    private static final Set<String> PAINT_OPS = Set.of(
+            "line", "rect", "oval", "arc", "polygon", "polyline", "text");
+    private static final int MAX_SCHEMA_VERSION = 2;
     private static final Set<String> DEATH_CAUSES = Set.of(
             "bullet", "ram", "wall", "inactivity");
 
@@ -338,6 +343,9 @@ final class RecordingValidator {
         private final Map<String, Score> scores = new LinkedHashMap<>();
         private final Map<String, Model> models = new LinkedHashMap<>();
         private boolean battleStarted;
+        private int schemaVersion = 1;
+        private final Map<String, Long> consoleChars = new HashMap<>();
+        private long paintOps;
         private boolean battleEnded;
         private long eventCount;
         private String endReason;
@@ -401,7 +409,10 @@ final class RecordingValidator {
             // interleave anywhere.
             if (!fatalWallDeathDue.isEmpty()
                     && !"death".equals(type)
-                    && !"robot_error".equals(type)) {
+                    && !"robot_error".equals(type)
+                    && !"console".equals(type)
+                    && !"paint".equals(type)
+                    && !"debug_properties".equals(type)) {
                 throw fail(line, type + " after fatal wall_hit without "
                         + "the death of " + fatalWallDeathDue);
             }
@@ -422,6 +433,9 @@ final class RecordingValidator {
                 case "scan" -> scan(event, line);
                 case "skipped_turn" -> skippedTurn(event, line);
                 case "robot_error" -> robotError(event, line);
+                case "console" -> console(event, line);
+                case "paint" -> paint(event, line);
+                case "debug_properties" -> debugProperties(event, line);
                 default -> throw fail(line, "unhandled event type " + type);
             }
         }
@@ -478,6 +492,16 @@ final class RecordingValidator {
             }
             if (eventCount != 1) {
                 throw fail(line, "battle_started is not the first event");
+            }
+            JsonNode version = event.path("schemaVersion");
+            if (!version.isMissingNode()) {
+                if (!version.isIntegralNumber()
+                        || version.asLong() < 1
+                        || version.asLong() > MAX_SCHEMA_VERSION) {
+                    throw fail(line, "unsupported recording schemaVersion "
+                            + version.asText());
+                }
+                schemaVersion = version.asInt();
             }
             JsonNode recorded = event.path("config");
             if (!recorded.isObject()) {
@@ -1016,6 +1040,117 @@ final class RecordingValidator {
                 throw fail(line, "robot_error with negative turn");
             }
             requireParticipant(text(event, "robot"), line, "robot_error");
+            JsonNode trace = event.path("stackTrace");
+            if (!trace.isMissingNode()
+                    && (!trace.isTextual()
+                            || trace.asText().length() > 4096)) {
+                throw fail(line, "robot_error stackTrace over 4096 chars");
+            }
+        }
+
+        private void requireSchemaV2(JsonNode event, String type, long line)
+                throws IOException {
+            if (!battleStarted) {
+                throw fail(line, type + " before battle_started");
+            }
+            if (schemaVersion < 2) {
+                throw fail(line, type + " in schema v" + schemaVersion
+                        + " recording");
+            }
+            int round = intField(event, "round", line);
+            if (round < 1 || round > config.rounds()) {
+                throw fail(line, type + " for round " + round);
+            }
+            if (longField(event, "turn", line) < 0) {
+                throw fail(line, type + " with negative turn");
+            }
+        }
+
+        private void console(JsonNode event, long line) throws IOException {
+            requireSchemaV2(event, "console", line);
+            String robot = text(event, "robot");
+            requireParticipant(robot, line, "console");
+            String text = text(event, "text");
+            if (text == null || text.length() > 512) {
+                throw fail(line, "console text missing or over 512 chars");
+            }
+            long total = consoleChars.merge(robot,
+                    (long) text.length(), Long::sum);
+            if (total > 32_768) {
+                throw fail(line, "console output over per-robot cap for "
+                        + robot);
+            }
+        }
+
+        private void paint(JsonNode event, long line) throws IOException {
+            requireSchemaV2(event, "paint", line);
+            requireParticipant(text(event, "robot"), line, "paint");
+            JsonNode ops = event.path("ops");
+            if (!ops.isArray() || ops.size() > 100) {
+                throw fail(line, "paint ops missing or over 100");
+            }
+            paintOps += ops.size();
+            if (paintOps > 50_000) {
+                throw fail(line, "paint ops over per-battle cap");
+            }
+            for (JsonNode op : ops) {
+                String kind = text(op, "op");
+                if (kind == null || !PAINT_OPS.contains(kind)) {
+                    throw fail(line, "unknown paint op " + kind);
+                }
+                checkPaintColor(op, line);
+                for (String field : List.of("x", "y", "x1", "y1", "x2",
+                        "y2", "w", "h", "width", "start", "extent")) {
+                    JsonNode value = op.path(field);
+                    if (!value.isMissingNode()
+                            && (!value.isNumber()
+                                    || Math.abs(value.asDouble()) > 10_000)) {
+                        throw fail(line, "paint op " + kind + " field "
+                                + field + " out of bounds");
+                    }
+                }
+                if ("text".equals(kind)) {
+                    String text = text(op, "text");
+                    if (text == null || text.length() > 128) {
+                        throw fail(line, "paint text over 128 chars");
+                    }
+                }
+                JsonNode points = op.path("points");
+                if (!points.isMissingNode()
+                        && (!points.isArray() || points.size() > 64)) {
+                    throw fail(line, "paint points over 64");
+                }
+            }
+        }
+
+        private void debugProperties(JsonNode event, long line)
+                throws IOException {
+            requireSchemaV2(event, "debug_properties", line);
+            requireParticipant(text(event, "robot"), line,
+                    "debug_properties");
+            JsonNode props = event.path("properties");
+            if (!props.isObject() || props.size() > 32) {
+                throw fail(line, "debug properties missing or over 32");
+            }
+            var fields = props.fields();
+            while (fields.hasNext()) {
+                var entry = fields.next();
+                if (entry.getKey().length() > 128
+                        || !entry.getValue().isTextual()
+                        || entry.getValue().asText().length() > 128) {
+                    throw fail(line, "debug property over bounds");
+                }
+            }
+        }
+
+        private void checkPaintColor(JsonNode op, long line)
+                throws IOException {
+            JsonNode color = op.path("color");
+            if (!color.isMissingNode()
+                    && (!color.isTextual()
+                            || !color.asText().matches("#[0-9a-fA-F]{6}"))) {
+                throw fail(line, "paint color not #rrggbb");
+            }
         }
 
         private void turn(JsonNode event, long line) throws IOException {
@@ -1121,6 +1256,25 @@ final class RecordingValidator {
                                            Boolean drainChosen)
                 throws IOException {
             Model model = models.get(name);
+            JsonNode colors = robot.path("colors");
+            if (!colors.isMissingNode()) {
+                if (schemaVersion < 2 || !colors.isObject()) {
+                    throw fail(line, name + " colors in schema v"
+                            + schemaVersion + " recording");
+                }
+                var colorFields = colors.fields();
+                while (colorFields.hasNext()) {
+                    var entry = colorFields.next();
+                    if (!Set.of("body", "gun", "radar", "bullet", "scan")
+                            .contains(entry.getKey())
+                            || !entry.getValue().isTextual()
+                            || !entry.getValue().asText()
+                                    .matches("#[0-9a-fA-F]{6}")) {
+                        throw fail(line, name + " invalid color "
+                                + entry.getKey());
+                    }
+                }
+            }
             boolean robotAlive = boolField(robot, "alive", line);
             if (robotAlive != alive.contains(name)) {
                 throw fail(line, name + " alive=" + robotAlive

@@ -83,6 +83,10 @@ jobs:
         working-directory: web
         run: npm run typecheck
 
+      - name: Test web
+        working-directory: web
+        run: npm test
+
       - name: Build web
         working-directory: web
         run: npm run build
