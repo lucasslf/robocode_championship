@@ -11,7 +11,9 @@ import {
   getPublicLadders,
   getRobot,
   listVersions,
+  supportContact,
 } from "@/lib/api";
+import { supportContactHref } from "@/lib/contact";
 import { attributionLabel } from "@/lib/attribution";
 import { getCurrentUser } from "@/lib/session";
 
@@ -47,6 +49,7 @@ export default async function RobotPage({
   }
 
   const ladders = await getPublicLadders().catch(() => null);
+  const contact = robot.unclaimed ? await supportContact() : null;
   const canManage =
     user !== null && (user.role === "admin" || robot.owner_id === user.id);
 
@@ -76,6 +79,25 @@ export default async function RobotPage({
             ? " — legacy robot, not yet claimed by its author"
             : ""}
         </p>
+        {robot.unclaimed ? (
+          <p className="muted">
+            Are you the original author? You can claim this robot,
+            ask for the attribution to be corrected, or ask for it
+            to be removed — see{" "}
+            <Link href="/help#claim-takedown">
+              legacy robot claims
+            </Link>
+            {contact ? (
+              <>
+                {" "}or contact{" "}
+                <a href={supportContactHref(contact)}>{contact}</a>
+              </>
+            ) : (
+              " (a public contact channel has not been published yet)"
+            )}
+            .
+          </p>
+        ) : null}
         <p className="muted">
           Active version: {robot.active_version?.version_label ?? "none"}
           {robot.active_version?.classname
@@ -113,8 +135,8 @@ export default async function RobotPage({
         <RobotLadderStatus ladders={ladders} robot={robot} />
         {robot.ladder_participation ? (
           <p className="muted">
-            Ranking stays provisional while the robot has faced under half
-            of its division; rank uses coverage-adjusted APS (rank score)
+            Ranking is provisional until faced at least half of division
+            opponents; rank uses coverage-adjusted APS (rank score)
             until coverage grows.
           </p>
         ) : null}

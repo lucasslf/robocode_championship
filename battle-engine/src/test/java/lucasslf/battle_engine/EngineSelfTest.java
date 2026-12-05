@@ -143,6 +143,8 @@ public final class EngineSelfTest {
         testBulletOverkillCap();
         testOutputSabotageRoutedAndFaultAttribution();
         testEngineResiduals156();
+        check("phase2 protocol conformance (slice 1)",
+                ProtocolSelfTest.runAll() == 0);
         if (failures == 0) {
             System.out.println("EngineSelfTest: ALL CHECKS PASSED");
         } else {
