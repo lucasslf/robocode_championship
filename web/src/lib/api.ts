@@ -364,6 +364,7 @@ export type ChampionshipStatus =
   | "invalid"
   | "started"
   | "finished"
+  | "failed"
   | "deleted";
 
 export type Championship = {
@@ -385,12 +386,20 @@ export type BattleResult = {
   championship_id: string;
   robot_1: string;
   robot_2: string;
-  status: "pending" | "finished" | "failed";
+  status: "pending" | "retrying" | "finished" | "failed";
   robot_1_name: string | null;
   robot_2_name: string | null;
   score_1: number | null;
   score_2: number | null;
   finished_at: string | null;
+  /** Private-ladder battle retry state; absent on older
+   * championship-service payloads. attempts counts emitted
+   * attempts (1 = original), failure_reason is the last
+   * infra-before-start reason code, next_retry_at is set while
+   * a retry is scheduled but not yet emitted. */
+  attempts?: number;
+  failure_reason?: string | null;
+  next_retry_at?: string | null;
   /** Capture (console/paint/debug/stack traces) is owner-only
    * (issue #153); absent on older championship-service payloads,
    * which means no capture. */

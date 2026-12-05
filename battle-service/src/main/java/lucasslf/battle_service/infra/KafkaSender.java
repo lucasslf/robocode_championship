@@ -3,6 +3,7 @@ package lucasslf.battle_service.infra;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import lucasslf.battle_service.event.BattleFailedEvent;
 import lucasslf.battle_service.event.BattleFinishedEvent;
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.springframework.kafka.core.KafkaTemplate;
@@ -46,8 +47,21 @@ public class KafkaSender {
      * and exhausting the attempts throws instead of vanishing.
      */
     public void sendBattleFinishedEvent(BattleFinishedEvent event) {
-        String json = event.toJson();
-        log.info("Sending Battle Finished event: " + json);
+        sendEvent("BattleFinished", event.toJson());
+    }
+
+    /**
+     * Infra-before-start failure signal driving bounded
+     * private-ladder retries. Same acked/retrying delivery as
+     * BattleFinished: losing it silently would leave the battle
+     * pending until the stale-battle backstop notices.
+     */
+    public void sendBattleFailedEvent(BattleFailedEvent event) {
+        sendEvent("BattleFailed", event.toJson());
+    }
+
+    private void sendEvent(String eventName, String json) {
+        log.info("Sending " + eventName + " event: " + json);
         Exception lastFailure = null;
         for (int attempt = 1; attempt <= maxAttempts; attempt++) {
             // Fresh record per attempt; same payload bytes, so the
@@ -68,30 +82,30 @@ public class KafkaSender {
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 throw new IllegalStateException(
-                        "Interrupted sending BattleFinished event", e);
+                        "Interrupted sending " + eventName + " event", e);
             } catch (ExecutionException | TimeoutException
                      | RuntimeException e) {
                 lastFailure = e;
-                log.error("ERROR: BattleFinished delivery "
+                log.error("ERROR: " + eventName + " delivery "
                         + "failed (attempt " + attempt + "/"
                         + maxAttempts + "): " + e);
                 if (attempt < maxAttempts) {
-                    sleepBeforeRetry(attempt);
+                    sleepBeforeRetry(eventName, attempt);
                 }
             }
         }
         throw new IllegalStateException(
-                "BattleFinished delivery failed after " + maxAttempts
+                eventName + " delivery failed after " + maxAttempts
                         + " attempts", lastFailure);
     }
 
-    private void sleepBeforeRetry(int attempt) {
+    private void sleepBeforeRetry(String eventName, int attempt) {
         try {
             Thread.sleep(retryDelayMillis * attempt);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new IllegalStateException(
-                    "Interrupted retrying BattleFinished send", e);
+                    "Interrupted retrying " + eventName + " send", e);
         }
     }
 }

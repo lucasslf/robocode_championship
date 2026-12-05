@@ -11,6 +11,7 @@ import lucasslf.battle_engine.recording.RecordingWriter;
 import lucasslf.battle_service.domain.Battle;
 import lucasslf.battle_service.domain.Robot;
 import lucasslf.battle_service.domain.RobotRepository;
+import lucasslf.battle_service.event.BattleFailedEvent;
 import lucasslf.battle_service.event.BattleFinishedEvent;
 import lucasslf.battle_service.infra.BufferingRecordingWriter;
 import lucasslf.battle_service.infra.KafkaSender;
@@ -139,38 +140,116 @@ public class BattleManager {
         }
     }
 
-    // Battle ids already accepted by this process, with acceptance
-    // time: a duplicate BattleCreated delivery must not run (and
-    // record) the same battle twice. Bounded (#155): entries older
-    // than the TTL expire and the map is capped, so a long-lived
+    // Battles already accepted by this process, fenced by attempt
+    // number (private-ladder battle retry): a duplicate
+    // BattleCreated delivery must not run (and record) the same
+    // battle twice, and a bounded retry (same battle id,
+    // attempt+1) may only supersede an attempt that has not
+    // started. Once an attempt starts, every later attempt is
+    // rejected — no reroll after start. An infra failure before
+    // start releases the fence (releaseForRetry) so the next
+    // attempt can be accepted. Bounded (#155): entries older than
+    // the TTL expire and the map is capped, so a long-lived
     // runner does not leak one entry per battle forever. The
-    // championship recorder remains the durable dedupe.
-    private final Map<UUID, Long> seenBattles = new ConcurrentHashMap<>();
+    // championship recorder remains the durable dedupe, and
+    // BattleCreated is keyed by battle id so attempts of one
+    // battle reach the same runner replica.
+    private static final class SeenBattle {
+        int attempt;
+        boolean started;
+        long acceptedAt;
+
+        SeenBattle(int attempt, long acceptedAt) {
+            this.attempt = attempt;
+            this.acceptedAt = acceptedAt;
+        }
+    }
+
+    private final Map<UUID, SeenBattle> seenBattles =
+            new ConcurrentHashMap<>();
     int maxSeenBattles = 10_000;
     long seenBattleTtlMillis = Duration.ofHours(24).toMillis();
 
-    /** True when this battle id is new (and now recorded seen). */
-    boolean markSeen(UUID battleId) {
+    /**
+     * True when this attempt is accepted: a new battle, or a
+     * higher attempt superseding one that never started.
+     * Duplicates, superseded attempts, and any attempt after the
+     * battle started are rejected.
+     */
+    boolean markSeen(UUID battleId, int attempt) {
         long now = System.currentTimeMillis();
-        if (seenBattles.putIfAbsent(battleId, now) != null) {
-            return false;
-        }
-        if (seenBattles.size() > maxSeenBattles) {
+        boolean[] accepted = {false};
+        seenBattles.compute(battleId, (id, seen) -> {
+            if (seen == null) {
+                accepted[0] = true;
+                return new SeenBattle(attempt, now);
+            }
+            if (!seen.started && attempt > seen.attempt) {
+                seen.attempt = attempt;
+                seen.acceptedAt = now;
+                accepted[0] = true;
+            }
+            return seen;
+        });
+        if (accepted[0] && seenBattles.size() > maxSeenBattles) {
             pruneSeenBattles(now);
         }
-        return true;
+        return accepted[0];
+    }
+
+    /**
+     * Execution fence: true only for the currently accepted
+     * attempt, exactly once. A queued attempt superseded by a
+     * retry fails here and never runs; the winning attempt marks
+     * the battle started, after which markSeen rejects every
+     * further attempt.
+     */
+    boolean tryMarkStarted(UUID battleId, int attempt) {
+        boolean[] started = {false};
+        seenBattles.compute(battleId, (id, seen) -> {
+            if (seen == null) {
+                SeenBattle created = new SeenBattle(
+                        attempt, System.currentTimeMillis());
+                created.started = true;
+                started[0] = true;
+                return created;
+            }
+            if (!seen.started && seen.attempt == attempt) {
+                seen.started = true;
+                started[0] = true;
+            }
+            return seen;
+        });
+        return started[0];
+    }
+
+    /**
+     * Infra failure before start: the battle never ran, so clear
+     * the started fence for this attempt. The attempt number
+     * stays recorded, so a duplicate of the failed attempt is
+     * still rejected and only attempt+1 (the bounded retry) is
+     * accepted.
+     */
+    void releaseForRetry(UUID battleId, int attempt) {
+        seenBattles.computeIfPresent(battleId, (id, seen) -> {
+            if (seen.attempt == attempt) {
+                seen.started = false;
+            }
+            return seen;
+        });
     }
 
     private void pruneSeenBattles(long now) {
         long cutoff = now - seenBattleTtlMillis;
         seenBattles.entrySet().removeIf(
-                entry -> entry.getValue() < cutoff);
+                entry -> entry.getValue().acceptedAt < cutoff);
         while (seenBattles.size() > maxSeenBattles) {
             UUID oldest = null;
             long oldestAt = Long.MAX_VALUE;
-            for (Map.Entry<UUID, Long> entry : seenBattles.entrySet()) {
-                if (entry.getValue() < oldestAt) {
-                    oldestAt = entry.getValue();
+            for (Map.Entry<UUID, SeenBattle> entry
+                    : seenBattles.entrySet()) {
+                if (entry.getValue().acceptedAt < oldestAt) {
+                    oldestAt = entry.getValue().acceptedAt;
                     oldest = entry.getKey();
                 }
             }
@@ -270,8 +349,10 @@ public class BattleManager {
     }
 
     public void runBattle(Battle battle){
-        if (!markSeen(battle.getId())) {
-            log.info("Ignoring duplicate battle " + battle.getId());
+        if (!markSeen(battle.getId(), battle.getAttempt())) {
+            log.info("Ignoring duplicate/superseded battle "
+                    + battle.getId() + " attempt "
+                    + battle.getAttempt());
             return;
         }
         log.info("Preparing battle "+battle);
@@ -323,6 +404,7 @@ public class BattleManager {
                     Thread.currentThread().interrupt();
                     log.info("BATTLE " + battle
                             + " FAILED! Robot lookup interrupted; skipping battle.");
+                    notifyBattleFailed(battle, "robot_lookup_failed");
                     return;
                 }
             }
@@ -340,6 +422,7 @@ public class BattleManager {
             UUID missingId = robot1 == null ? battle.getRobot1() : battle.getRobot2();
             log.info("BATTLE " + battle + " FAILED! Robot " + missingId
                     + " not found in repository; skipping battle.");
+            notifyBattleFailed(battle, "robot_lookup_failed");
             return;
         }
 
@@ -359,20 +442,26 @@ public class BattleManager {
             ensureJarVerified(robot1, battle.getRobot1JarSha256());
             ensureJarVerified(robot2, battle.getRobot2JarSha256());
         } catch (IOException | RuntimeException e) {
+            // Jar download/hash verification failed before any
+            // robot code ran: transient infra from the battle's
+            // point of view, retryable (bounded upstream).
             log.info("BATTLE " + battle + " FAILED! " + e.getMessage());
+            notifyBattleFailed(battle, "jar_unavailable");
             return;
         }
         try {
             battleExecutor.submit(
                     () -> runBattleExecution(battle, robot1, robot2));
         } catch (RejectedExecutionException e) {
-            // Queue full (#155): drop loudly and forget the id, so
-            // a redelivery/re-emit can retry once the queue drains
-            // instead of being deduped into oblivion. The pending
-            // record stays pending upstream.
-            seenBattles.remove(battle.getId());
+            // Queue full (#155): drop loudly and report the
+            // infra-before-start failure; the bounded retry
+            // (attempt+1, after backoff) is accepted by the fence
+            // once the queue has had time to drain. The attempt
+            // number stays recorded so a duplicate of this attempt
+            // cannot queue twice.
             System.err.println("BATTLE " + battle
                     + " REJECTED: battle queue full; not queued");
+            notifyBattleFailed(battle, "queue_full");
         }
     }
 
@@ -384,6 +473,13 @@ public class BattleManager {
      * production images always carry the jar at BATTLE_ENGINE_JAR.
      */
     void runBattleExecution(Battle battle, Robot robot1, Robot robot2) {
+        if (!tryMarkStarted(battle.getId(), battle.getAttempt())) {
+            // Superseded by a retry attempt while queued, or a
+            // duplicate execution: never run the same battle twice.
+            log.info("Skipping superseded battle " + battle.getId()
+                    + " attempt " + battle.getAttempt());
+            return;
+        }
         if (!Files.isRegularFile(engineJar)) {
             if (!allowInProcessBattles) {
                 log.error("ERROR: engine jar " + engineJar
@@ -391,6 +487,8 @@ public class BattleManager {
                         + " allowed (BATTLE_ALLOW_IN_PROCESS_BATTLES"
                         + " unset); battle " + battle.getId()
                         + " FAILED without running robot code");
+                releaseForRetry(battle.getId(), battle.getAttempt());
+                notifyBattleFailed(battle, "engine_unavailable");
                 return;
             }
             log.warn("WARNING: engine jar " + engineJar
@@ -429,8 +527,10 @@ public class BattleManager {
     /**
      * Forfeit semantics (adversarial review 2026-12-04): infra
      * failure before sandbox start records no result and stays
-     * retryable (pending expiry re-emits the battle). Robot-caused
-     * or unattributable failure after start finishes the battle
+     * retryable — reported as BattleFailed so championship-service
+     * can schedule a bounded private-ladder retry (public/agent
+     * battles keep their expiry semantics). Robot-caused or
+     * unattributable failure after start finishes the battle
      * with a forfeit result — a losing robot cannot crash, flood,
      * or garble its way to a void/reroll.
      */
@@ -441,6 +541,8 @@ public class BattleManager {
             log.info("BATTLE " + battle
                     + " INFRA FAILURE BEFORE START (retryable, no result): "
                     + failure.getMessage());
+            releaseForRetry(battle.getId(), battle.getAttempt());
+            notifyBattleFailed(battle, failure.reason());
             return;
         }
         String battleId = battle.getId().toString();
@@ -477,6 +579,26 @@ public class BattleManager {
             return robot.getRobocodeName();
         } catch (RuntimeException e) {
             return String.valueOf(robot.getId());
+        }
+    }
+
+    /**
+     * Report an infra-before-start failure (no robot code ran, no
+     * result) so championship-service can schedule a bounded
+     * retry. Best-effort at this layer: if the signal itself
+     * cannot be delivered, log loudly and leave the battle
+     * pending for the stale-battle backstop instead of killing
+     * the worker thread.
+     */
+    void notifyBattleFailed(Battle battle, String reason) {
+        try {
+            messageSender.sendBattleFailedEvent(new BattleFailedEvent(
+                    battle.getChampionshipId(), battle.getId(),
+                    battle.getRobot1(), battle.getRobot2(),
+                    battle.getAttempt(), reason));
+        } catch (RuntimeException e) {
+            log.error("ERROR: could not report BattleFailed for battle "
+                    + battle.getId() + " (" + reason + "): " + e);
         }
     }
 
