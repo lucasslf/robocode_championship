@@ -110,18 +110,19 @@ for _ in $(seq 1 300); do
     [ "$FINISHED" = "finished" ] || { echo "battle result not persisted"; exit 1; }
     APS=$($CURL "${AUTH[@]}" "$CHAMP_URL/championship/$CHAMP_ID/standings" | json_field "[0]['aps']")
     echo "standings leader APS: $APS"
-    # Slice 5 + #85: the runner logs the sandbox isolation
-    # actually in effect at startup. In Docker with required
-    # isolation, the per-battle UID lease pool, process group,
-    # tmpfs disk cap, and seccomp filter must all be in effect;
-    # netns is auto (platform-dependent) and only reported here.
+    # Slice 5 + #85 + custom seccomp profile: the runner logs the
+    # sandbox isolation actually in effect at startup. In Docker
+    # with required isolation, the per-battle UID lease pool,
+    # process group, tmpfs disk cap, and the probe-verified
+    # custom seccomp profile must all be in effect; netns is auto
+    # (platform-dependent) and only reported here.
     echo "== sandbox isolation =="
     # Capture first: `docker compose logs | grep -q` under pipefail
     # fails on SIGPIPE when grep exits at the first match.
     ISOLATION_LINE=$(docker compose logs battle-runner 2>/dev/null | grep "SANDBOX ISOLATION:" | tail -1 || true)
     echo "$ISOLATION_LINE"
     for marker in "SANDBOX ISOLATION: uid=10001-10064" \
-            "process-group=on" "tmpfs-cap-" "seccomp=filter" \
+            "process-group=on" "tmpfs-cap-" "seccomp=custom-profile" \
             "required-controls=ok"; do
       case "$ISOLATION_LINE" in
         *"$marker"*) ;;
@@ -132,6 +133,15 @@ for _ in $(seq 1 300); do
           ;;
       esac
     done
+    # Custom seccomp profile, independently: the probe helper
+    # inside the runner container must confirm the denials
+    # (ptrace/process_vm_readv/memfd_create/execveat EPERM) that
+    # Docker's default profile would allow.
+    if ! docker compose exec -T battle-runner \
+            /usr/local/bin/seccomp-probe; then
+      echo "custom seccomp profile not verified in battle-runner"
+      exit 1
+    fi
     # Sandbox firewall: iptables OUTPUT DROP for the leased UID
     # range must be installed (required mode; runner would not
     # have started).

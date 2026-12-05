@@ -18,6 +18,16 @@ RUN mvn -q -f battle-engine/pom.xml install -DskipTests
 COPY battle-service/pom.xml ./
 COPY battle-service/src ./src
 RUN mvn -q package -DskipTests
+# Custom seccomp profile verification helper (see
+# battle-service/seccomp/): static so it runs in the JRE runtime
+# image regardless of glibc version. The supervisor runs it at
+# startup to prove the custom profile's denials are in effect.
+COPY battle-service/seccomp/seccomp-probe.c ./seccomp-probe.c
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends gcc libc6-dev \
+    && gcc -O2 -Wall -Wextra -Werror -static \
+        -o /seccomp-probe seccomp-probe.c \
+    && rm -rf /var/lib/apt/lists/*
 
 # Runtime stage: JRE 21 only, no build tools.
 FROM eclipse-temurin:21-jre@sha256:6685f53f44eb3e4878625c6995e05384066e9d400df2eb18fcc7888740492ec7
@@ -40,6 +50,7 @@ RUN apt-get update \
     && useradd --uid 10100 --gid 10100 --no-create-home \
         --shell /usr/sbin/nologin battleapi
 COPY --from=build /build/target/battle-service-0.0.1.jar app.jar
+COPY --from=build /seccomp-probe /usr/local/bin/seccomp-probe
 # Battle-runner slice 1: the engine jar the per-battle sandbox JVM
 # runs (DemoBattle main). BattleManager spawns it with a scrubbed
 # environment; BATTLE_ENGINE_JAR points at it. World-readable so
@@ -51,8 +62,10 @@ ENV BATTLE_ENGINE_JAR=/battle-engine.jar
 ENV BATTLE_SANDBOX_UID=10001
 ENV BATTLE_SANDBOX_UID_COUNT=64
 ENV BATTLE_SANDBOX_NETNS=auto
-# Compose/prod set required; the bare image stays auto so dev
-# runs without tmpfs/seccomp still work, loudly logged.
+# Compose/prod set required and apply the custom seccomp profile
+# (battle-service/seccomp/battle-runner.json via security_opt);
+# the bare image stays auto so dev runs without tmpfs/custom
+# seccomp still work, loudly logged.
 ENV BATTLE_SANDBOX_ISOLATION=auto
 COPY battle-service/docker-entrypoint.sh /docker-entrypoint.sh
 RUN chmod +x /docker-entrypoint.sh
