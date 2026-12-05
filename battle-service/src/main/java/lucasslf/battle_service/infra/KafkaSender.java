@@ -47,7 +47,8 @@ public class KafkaSender {
      * and exhausting the attempts throws instead of vanishing.
      */
     public void sendBattleFinishedEvent(BattleFinishedEvent event) {
-        sendEvent("BattleFinished", event.toJson());
+        // Log line wording is grepped by scripts/smoke-test*.sh.
+        sendEvent("Battle Finished", event.toJson());
     }
 
     /**
@@ -57,7 +58,7 @@ public class KafkaSender {
      * pending until the stale-battle backstop notices.
      */
     public void sendBattleFailedEvent(BattleFailedEvent event) {
-        sendEvent("BattleFailed", event.toJson());
+        sendEvent("Battle Failed", event.toJson());
     }
 
     private void sendEvent(String eventName, String json) {
