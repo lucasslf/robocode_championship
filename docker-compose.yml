@@ -10,6 +10,7 @@
 
 services:
     kafka:
+        networks: [events]
         container_name: robot-championship-kafka
         image: apache/kafka:4.0.0
         ports:
@@ -35,6 +36,7 @@ services:
     # NOT raise partitions on an existing topic (see
     # docs/battle-runner-service.md for the alter command).
     kafka-init:
+        networks: [events]
         image: apache/kafka:4.0.0
         depends_on:
             - kafka
@@ -46,6 +48,7 @@ services:
 
 
     database:
+        networks: [db]
         image: mysql:8.4
         container_name: robot-service-db
         restart: always
@@ -62,6 +65,7 @@ services:
 
 
     battle-service-mongo:
+        networks: [mongo]
         container_name: battle-service-mongo
         image: mongo:8
         ports:
@@ -71,6 +75,7 @@ services:
 
 
     robot-service:
+        networks: [backend, events, db, jars]
         image: lucasslf/robot-service:latest
         restart: on-failure
         build:
@@ -85,6 +90,7 @@ services:
             # keys; production requires real ones via .env.
             - EVENT_SIGNING_KEYS=${EVENT_SIGNING_KEYS:-championship-service=dev-championship-secret-change-me,battle-service=dev-battle-secret-change-me-0000,robot-service=dev-robot-secret-change-me-00000}
             - EVENT_SIGNING_KEY_ID=robot-service
+            - DATABASE_URL=${DATABASE_URL:-mysql+pymysql://${MYSQL_USER:-robot-service}:${MYSQL_PASSWORD:-robotsarecool}@database:3306/${MYSQL_DATABASE:-robot-service}}
             - ADMIN_USERNAME=${ADMIN_USERNAME:-}
             - ADMIN_PASSWORD=${ADMIN_PASSWORD:-}
         volumes:
@@ -98,6 +104,7 @@ services:
 
 
     championship-service:
+        networks: [backend, events]
         image: lucasslf/championship-service:latest
         build:
             context: ./championship-service/
@@ -134,6 +141,7 @@ services:
 
 
     web:
+        networks: [frontend, backend]
         image: lucasslf/web:latest
         build:
             context: ./web/
@@ -163,6 +171,7 @@ services:
     # jar cache (robots/) is container-local per replica: jars
     # re-download on demand and are hash-verified before use.
     battle-service:
+        networks: [backend, mongo, egress]
         image: lucasslf/battle-service:latest
         build:
             # Repo-root context: the Dockerfile installs battle-engine
@@ -184,6 +193,7 @@ services:
 
 
     battle-runner:
+        networks: [events, mongo, jars, egress]
         image: lucasslf/battle-service:latest
         build:
             context: .
@@ -218,6 +228,27 @@ services:
                 condition: service_started
             kafka-init:
                 condition: service_completed_successfully
+
+# Segmented networks (issue #103): a compromised container only
+# reaches what it needs. frontend: caddy<->web (prod). backend:
+# web/championship -> robot/championship/battle APIs. events:
+# Kafka producers/consumers. db: robot-service<->MySQL only.
+# mongo: battle roles<->Mongo only. jars: runner fetches jars
+# from robot-service (cannot reach web/championship). egress:
+# battle roles reach S3/IMDS; everything else internal-only.
+networks:
+    frontend:
+    backend:
+        internal: true
+    events:
+        internal: true
+    db:
+        internal: true
+    mongo:
+        internal: true
+    jars:
+        internal: true
+    egress:
 
 volumes:
     championship-data:

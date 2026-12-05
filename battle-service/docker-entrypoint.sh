@@ -44,4 +44,13 @@ if [ "$mode" != "off" ]; then
     fi
 fi
 
+# Issue #103: API role runs non-root (runner supervisor stays
+# root by design: it drops sandbox JVMs to uid 10001 and installs
+# the firewall rule). Fix recordings volume ownership first.
+if [ "${BATTLE_ROLE:-}" = "api" ] && [ "$(id -u)" = "0" ]; then
+    [ -d /recordings ] && chown -R battleapi:battleapi /recordings 2>/dev/null || true
+    exec setpriv --reuid=battleapi --regid=battleapi --clear-groups --no-new-privs \
+        java -Djava.security.egd=file:/dev/./urandom -jar /app.jar "$@"
+fi
+
 exec java -Djava.security.egd=file:/dev/./urandom -jar /app.jar "$@"

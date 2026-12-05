@@ -32,7 +32,10 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 10001 sandbox \
     && useradd --uid 10001 --gid 10001 --no-create-home \
-        --shell /usr/sbin/nologin sandbox
+        --shell /usr/sbin/nologin sandbox \
+    && groupadd --gid 10002 battleapi \
+    && useradd --uid 10002 --gid 10002 --no-create-home \
+        --shell /usr/sbin/nologin battleapi
 COPY --from=build /build/target/battle-service-0.0.1.jar app.jar
 # Battle-runner slice 1: the engine jar the per-battle sandbox JVM
 # runs (DemoBattle main). BattleManager spawns it with a scrubbed

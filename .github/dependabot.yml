@@ -1,0 +1,21 @@
+# Issue #103: keep dependencies/actions patched.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: {interval: weekly}
+  - package-ecosystem: pip
+    directory: /robot-service
+    schedule: {interval: weekly}
+  - package-ecosystem: pip
+    directory: /championship-service
+    schedule: {interval: weekly}
+  - package-ecosystem: npm
+    directory: /web
+    schedule: {interval: weekly}
+  - package-ecosystem: maven
+    directory: /battle-service
+    schedule: {interval: weekly}
+  - package-ecosystem: docker
+    directory: /
+    schedule: {interval: weekly}
