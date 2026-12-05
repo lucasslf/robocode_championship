@@ -1,8 +1,10 @@
+import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 
+import { ChangePasswordForm } from "@/components/AuthForms";
 import { getCurrentUser } from "@/lib/session";
 
-import { changePasswordAction } from "../actions";
+export const metadata: Metadata = { title: "Account" };
 
 export default async function AccountPage({
   searchParams,
@@ -11,7 +13,7 @@ export default async function AccountPage({
 }) {
   const user = await getCurrentUser().catch(() => null);
   if (!user) {
-    redirect("/login");
+    redirect("/login?next=%2Faccount");
   }
   const { error, saved } = await searchParams;
 
@@ -21,36 +23,13 @@ export default async function AccountPage({
       <p className="muted">
         Signed in as {user.username} ({user.role}).
       </p>
-      {error ? <p className="alert error">{error}</p> : null}
       {saved ? (
-        <p className="alert success">
+        <p className="alert success" role="status">
           Password changed. Other sessions have been signed out.
         </p>
       ) : null}
       <h2>Change password</h2>
-      <form action={changePasswordAction} className="stack">
-        <label>
-          Current password
-          <input
-            autoComplete="current-password"
-            name="current_password"
-            required
-            type="password"
-          />
-        </label>
-        <label>
-          New password (at least 10 characters)
-          <input
-            autoComplete="new-password"
-            name="new_password"
-            required
-            type="password"
-          />
-        </label>
-        <button className="button" type="submit">
-          Change password
-        </button>
-      </form>
+      <ChangePasswordForm initialError={error} />
     </section>
   );
 }

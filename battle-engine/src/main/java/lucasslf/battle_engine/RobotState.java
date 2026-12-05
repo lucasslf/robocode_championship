@@ -131,5 +131,12 @@ final class RobotState {
         this.movedOrTurned = false;
         this.prevX = x;
         this.prevY = y;
+        // Fresh instance each round: colors do not persist unless
+        // the robot re-sets them (F10).
+        this.bodyColor = null;
+        this.gunColor = null;
+        this.radarColor = null;
+        this.bulletColor = null;
+        this.scanColor = null;
     }
 }

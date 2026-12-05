@@ -6,25 +6,39 @@ import { ResponsiveTable } from "./ResponsiveTable";
 
 import type {
   BattleReplay,
+  ReplayCaptureEvent,
   ReplayTimelineEvent,
 } from "@/lib/api";
+import {
+  humanizeEventType,
+  paintEventsForFrame,
+  timelineEventTurn,
+} from "@/lib/replay-utils";
 
 const COLORS = ["#1a5276", "#922b21", "#1e8449", "#7d6608", "#6c3483", "#117a65"];
 // Old Robocode runs ~30 turns/sec; speed labels are multiples of that.
 const TURNS_PER_SECOND = 30;
 const SCAN_RANGE = 1200;
+// Bound DOM nodes / tab stops in the event list (issue #161, UX 9);
+// "Show more" reveals the rest in chunks.
+const EVENT_PAGE = 100;
+const CONSOLE_TAIL_LINES = 500;
 
 function participantLabel(replay: BattleReplay, name: string): string {
   const index = replay.participants.indexOf(name);
   if (replay.config.hideEnemyNames) {
     return `Robot ${index >= 0 ? index + 1 : "?"}`;
   }
-  const detail = replay.participantDetails?.find((d) => d.name === name);
+  // Details are in participant order; look up by index/identity so
+  // duplicate robot names get their own version label (F10).
+  const byIndex = index >= 0 ? replay.participantDetails?.[index] : undefined;
+  const detail =
+    byIndex && (byIndex.identity === name || byIndex.name === name)
+      ? byIndex
+      : replay.participantDetails?.find(
+          (d) => d.identity === name || d.name === name,
+        );
   return detail?.displayName ?? name;
-}
-
-function eventTurn(event: ReplayTimelineEvent): number {
-  return event.turn ?? 0;
 }
 
 function eventLabel(
@@ -41,11 +55,15 @@ function eventLabel(
         event.damage?.toFixed(1) ?? "?"
       }`;
     case "bullet_hit_bullet":
-      return "Bullets collided";
+      return `Bullets collided (${who(event.robotA as string)} / ${who(
+        event.robotB as string,
+      )})`;
     case "bullet_missed":
       return `${who(event.shooter)} missed`;
     case "robot_hit":
-      return "Robots collided";
+      return `${who(event.robotA as string)} and ${who(
+        event.robotB as string,
+      )} collided`;
     case "wall_hit":
       return `${who(event.robot)} hit a wall (${
         event.damage?.toFixed(1) ?? "?"
@@ -57,13 +75,15 @@ function eventLabel(
     case "skipped_turn":
       return `${who(event.robot)} skipped a turn`;
     case "robot_error":
-      return `${who(event.robot)} error: ${event.error ?? ""}`;
+      return `${who(event.robot)} error${event.error ? `: ${event.error}` : ""}`;
     case "round_ended":
-      return `Round ended — winner ${who(event.winner)}`;
+      return event.winner
+        ? `Round ended — winner ${who(event.winner)}`
+        : "Round ended — drawn, no winner";
     case "match_killed":
       return `Match killed (${event.reason ?? "unknown"})`;
     default:
-      return event.type;
+      return humanizeEventType(event.type);
   }
 }
 
@@ -71,6 +91,7 @@ function draw(
   canvas: HTMLCanvasElement,
   replay: BattleReplay,
   frameIndex: number,
+  paintEvents: ReplayCaptureEvent[],
 ) {
   const ctx = canvas.getContext("2d");
   if (!ctx) return;
@@ -110,19 +131,21 @@ function draw(
   const canvasAngle = (heading: number) =>
     ((heading - 90) * Math.PI) / 180;
 
-  // Schema v2 paint ops: latest paint event per robot at or
-  // before this frame, battlefield coords (y up).
-  const paintByRobot = new Map<string, NonNullable<BattleReplay["events"]>[number]>();
-  for (const event of replay.events ?? []) {
-    if (event.type === "paint" && event.turn <= frame.turn + 1) {
-      paintByRobot.set(event.robot, event);
-    }
-  }
-  for (const event of paintByRobot.values()) {
+  // Per-turn paint only (F4): the caller selected exactly this
+  // frame's paint events, merged across dispatch batches.
+  for (const event of paintEvents) {
     for (const op of event.ops ?? []) {
+      ctx.save();
+      if (op.clip) {
+        const [cx, cy, cw, ch] = op.clip;
+        ctx.beginPath();
+        ctx.rect(px(cx), py(cy + ch), cw * scale, ch * scale);
+        ctx.clip();
+      }
       ctx.strokeStyle = op.color ?? colorFor(event.robot);
       ctx.fillStyle = op.color ?? colorFor(event.robot);
-      ctx.lineWidth = op.width ?? 1;
+      ctx.lineWidth = Math.max(1, (op.width ?? 1) * scale);
+      ctx.setLineDash((op.dash ?? []).map((d) => d * scale));
       ctx.beginPath();
       if (op.op === "line") {
         ctx.moveTo(px(op.x1 ?? 0), py(op.y1 ?? 0));
@@ -133,12 +156,30 @@ function draw(
         const w = (op.w ?? 0) * scale; const h = (op.h ?? 0) * scale;
         if (op.fill) ctx.fillRect(x, y, w, h); else ctx.strokeRect(x, y, w, h);
       } else if (op.op === "oval" || op.op === "arc") {
-        ctx.ellipse(px((op.x ?? 0) + (op.w ?? 0) / 2),
-          py((op.y ?? 0) + (op.h ?? 0) / 2),
-          Math.abs((op.w ?? 0) * scale) / 2,
-          Math.abs((op.h ?? 0) * scale) / 2, 0,
-          op.op === "arc" ? -(((op.start ?? 0) + (op.extent ?? 0)) * Math.PI) / 180 : 0,
-          op.op === "arc" ? -((op.start ?? 0) * Math.PI) / 180 : Math.PI * 2);
+        const cx = px((op.x ?? 0) + (op.w ?? 0) / 2);
+        const cy = py((op.y ?? 0) + (op.h ?? 0) / 2);
+        if (op.op === "arc") {
+          // Java angles are CCW in y-up coords; canvas is y-down,
+          // so negate, and a positive extent sweeps anticlockwise
+          // on canvas. Negative extents sweep the other way (the
+          // old math drew the complement). Filled arcs are pies.
+          const start = -((op.start ?? 0) * Math.PI) / 180;
+          const end = -(((op.start ?? 0) + (op.extent ?? 0)) * Math.PI) / 180;
+          if (op.fill) ctx.moveTo(cx, cy);
+          ctx.ellipse(
+            cx, cy,
+            Math.abs((op.w ?? 0) * scale) / 2,
+            Math.abs((op.h ?? 0) * scale) / 2, 0,
+            start, end, (op.extent ?? 0) > 0,
+          );
+          if (op.fill) ctx.closePath();
+        } else {
+          ctx.ellipse(
+            cx, cy,
+            Math.abs((op.w ?? 0) * scale) / 2,
+            Math.abs((op.h ?? 0) * scale) / 2, 0, 0, Math.PI * 2,
+          );
+        }
         if (op.fill) ctx.fill(); else ctx.stroke();
       } else if (op.op === "polygon" || op.op === "polyline") {
         (op.points ?? []).forEach(([x, y], i) => {
@@ -147,13 +188,16 @@ function draw(
         if (op.op === "polygon") ctx.closePath();
         if (op.fill) ctx.fill(); else ctx.stroke();
       } else if (op.op === "text" && op.text) {
-        ctx.font = "12px system-ui, sans-serif";
+        const fontPx = Math.max(8, (op.fontSize ?? 12) * scale);
+        ctx.font = `${fontPx}px system-ui, sans-serif`;
         ctx.textAlign = "left";
         ctx.fillText(op.text, px(op.x ?? 0), py(op.y ?? 0));
       }
+      ctx.restore();
     }
   }
   ctx.lineWidth = 1;
+  ctx.setLineDash([]);
 
   // Scan arcs: the area swept this turn, prevRadarHeading ->
   // radarHeading, out to scan range.
@@ -163,7 +207,9 @@ function draw(
     while (sweep > 180) sweep -= 360;
     while (sweep < -180) sweep += 360;
     if (Math.abs(sweep) < 0.01) continue;
-    ctx.fillStyle = (robot.colors?.scan ?? colorFor(robot.name)) + "33";
+    ctx.save();
+    ctx.globalAlpha = 0.2;
+    ctx.fillStyle = robot.colors?.scan ?? colorFor(robot.name);
     ctx.beginPath();
     ctx.moveTo(px(robot.x), py(robot.y));
     ctx.arc(
@@ -176,21 +222,23 @@ function draw(
     );
     ctx.closePath();
     ctx.fill();
+    ctx.restore();
   }
 
-  const bulletColor = (owner: string) =>
-    frame.robots.find((r) => r.name === owner)?.colors?.bullet
-    ?? colorFor(owner);
+  const bulletColor = (bullet: (typeof frame.bullets)[number]) =>
+    bullet.color ??
+    frame.robots.find((r) => r.name === bullet.owner)?.colors?.bullet ??
+    colorFor(bullet.owner);
 
   // Bullet trails (prev -> current segment) and bullets.
   for (const bullet of frame.bullets) {
-    ctx.strokeStyle = bulletColor(bullet.owner);
+    ctx.strokeStyle = bulletColor(bullet);
     ctx.lineWidth = Math.max(1, bullet.power * scale);
     ctx.beginPath();
     ctx.moveTo(px(bullet.prevX ?? bullet.x), py(bullet.prevY ?? bullet.y));
     ctx.lineTo(px(bullet.x), py(bullet.y));
     ctx.stroke();
-    ctx.fillStyle = bulletColor(bullet.owner);
+    ctx.fillStyle = bulletColor(bullet);
     ctx.beginPath();
     ctx.arc(
       px(bullet.x),
@@ -239,7 +287,8 @@ function draw(
       ctx.lineTo(x + radar.dx * robotSize * 1.6, y + radar.dy * robotSize * 1.6);
       ctx.stroke();
     }
-    // Body.
+    // Body, with a heading notch so body direction is visible even
+    // when gun/radar point elsewhere.
     const body = dir(robot.heading);
     ctx.translate(x, y);
     ctx.rotate(Math.atan2(body.dy, body.dx));
@@ -247,6 +296,24 @@ function draw(
     ctx.fillRect(-robotSize / 2, -robotSize / 2, robotSize, robotSize);
     ctx.strokeStyle = "#fff";
     ctx.strokeRect(-robotSize / 2, -robotSize / 2, robotSize, robotSize);
+    ctx.fillStyle = "#fff";
+    ctx.beginPath();
+    ctx.moveTo(robotSize / 2, 0);
+    ctx.lineTo(robotSize / 4, -robotSize / 5);
+    ctx.lineTo(robotSize / 4, robotSize / 5);
+    ctx.closePath();
+    ctx.fill();
+    if (!robot.alive) {
+      // Debris cross over the wreck.
+      ctx.strokeStyle = "#e74c3c";
+      ctx.lineWidth = Math.max(1, 2 * scale);
+      ctx.beginPath();
+      ctx.moveTo(-robotSize / 2, -robotSize / 2);
+      ctx.lineTo(robotSize / 2, robotSize / 2);
+      ctx.moveTo(robotSize / 2, -robotSize / 2);
+      ctx.lineTo(-robotSize / 2, robotSize / 2);
+      ctx.stroke();
+    }
     ctx.restore();
     if (robot.alive) {
       // Gun.
@@ -258,6 +325,18 @@ function draw(
       ctx.lineTo(x + gun.dx * robotSize * 0.9, y + gun.dy * robotSize * 0.9);
       ctx.stroke();
       ctx.lineWidth = 1;
+      // Energy bar under the robot (100 = full).
+      const barW = robotSize;
+      const barH = Math.max(2, 3 * scale);
+      const barX = x - barW / 2;
+      const barY = y + robotSize / 2 + 3 * scale;
+      ctx.fillStyle = "rgba(255,255,255,0.25)";
+      ctx.fillRect(barX, barY, barW, barH);
+      ctx.fillStyle = robot.energy > 30 ? "#2ecc71" : "#e74c3c";
+      ctx.fillRect(
+        barX, barY,
+        barW * Math.min(1, Math.max(0, robot.energy / 100)), barH,
+      );
     }
     // Name (with version) + energy, clamped inside the canvas.
     const label = `${participantLabel(replay, robot.name)} · ${Math.max(
@@ -268,7 +347,7 @@ function draw(
     const displayScale = canvas.clientWidth
       ? canvas.clientWidth / canvas.width
       : 1;
-    const labelPx = Math.min(30, Math.max(12, Math.round(12 / displayScale)));
+    const labelPx = Math.min(56, Math.max(12, Math.round(12 / displayScale)));
     ctx.font = `${labelPx}px system-ui, sans-serif`;
     ctx.textAlign = "center";
     const halfLabel = ctx.measureText(label).width / 2;
@@ -277,7 +356,7 @@ function draw(
       canvas.width - halfLabel - 2,
     );
     const labelY = Math.max(
-      12 * scale,
+      labelPx,
       y - robotSize / 2 - 6 * scale,
     );
     ctx.fillText(label, labelX, labelY);
@@ -305,6 +384,9 @@ export function BattleVisualizer({
   const [speed, setSpeed] = useState(initialSpeed);
   const [turnInput, setTurnInput] = useState("");
   const [eventFilter, setEventFilter] = useState("all");
+  const [visibleEvents, setVisibleEvents] = useState(EVENT_PAGE);
+  const [hiddenPaint, setHiddenPaint] = useState<string[]>([]);
+  const [canvasVersion, setCanvasVersion] = useState(0);
   const width = replay.config.battlefieldWidth || 800;
   const height = replay.config.battlefieldHeight || 600;
   const events = useMemo(
@@ -312,16 +394,167 @@ export function BattleVisualizer({
     [replay.timelineEvents],
   );
   const lastTurn = replay.frames[replay.frames.length - 1]?.turn ?? 0;
+  const current = replay.frames[frame];
+
+  // Precomputed indexes so a playback tick is O(frame), not
+  // O(all events) (F5).
+  const eventCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const event of events) {
+      counts.set(event.type, (counts.get(event.type) ?? 0) + 1);
+    }
+    return counts;
+  }, [events]);
+  const deaths = useMemo(
+    () => events.filter((event) => event.type === "death"),
+    [events],
+  );
+  const deathCauseByRobot = useMemo(() => {
+    const map = new Map<string, { turn: number; cause?: string }>();
+    for (const death of deaths) {
+      if (death.robot && !map.has(death.robot)) {
+        map.set(death.robot, {
+          turn: timelineEventTurn(death),
+          cause: death.cause,
+        });
+      }
+    }
+    return map;
+  }, [deaths]);
+  const roundEnded = useMemo(
+    () => events.find((event) => event.type === "round_ended"),
+    [events],
+  );
+  const filteredEvents = useMemo(
+    () =>
+      eventFilter === "all"
+        ? events
+        : events.filter((event) => event.type === eventFilter),
+    [events, eventFilter],
+  );
+  // Markers: deaths/errors/round-end individually; skipped turns
+  // aggregated per robot so spam cannot flood the strip (F5/UX 9).
+  const markers = useMemo(() => {
+    const out: {
+      key: string;
+      turn: number;
+      glyph: string;
+      color: string;
+      label: string;
+    }[] = [];
+    const skipped = new Map<string, { count: number; firstTurn: number }>();
+    for (const event of events) {
+      const turn = timelineEventTurn(event);
+      if (event.type === "skipped_turn") {
+        const robot = event.robot ?? "?";
+        const entry = skipped.get(robot) ?? { count: 0, firstTurn: turn };
+        entry.count++;
+        skipped.set(robot, entry);
+      } else if (
+        event.type === "death" ||
+        event.type === "robot_error" ||
+        event.type === "round_ended" ||
+        event.type === "match_killed"
+      ) {
+        out.push({
+          key: `${event.type}-${turn}-${out.length}`,
+          turn,
+          glyph:
+            event.type === "death"
+              ? "☠"
+              : event.type === "robot_error"
+                ? "⚠"
+                : "🏁",
+          color:
+            event.type === "death"
+              ? "#e74c3c"
+              : event.type === "robot_error"
+                ? "#f39c12"
+                : "inherit",
+          label: `Turn ${turn}: ${eventLabel(replay, event)}`,
+        });
+      }
+    }
+    for (const [robot, entry] of skipped) {
+      out.push({
+        key: `skipped-${robot}`,
+        turn: entry.firstTurn,
+        glyph: "⏭",
+        color: "inherit",
+        label: `${participantLabel(replay, robot)} skipped ${entry.count} turn${
+          entry.count === 1 ? "" : "s"
+        } (first at turn ${entry.firstTurn})`,
+      });
+    }
+    return out;
+  }, [events, replay]);
+
+  const paintRobots = useMemo(
+    () => [
+      ...new Set(
+        (replay.events ?? [])
+          .filter((e) => e.type === "paint")
+          .map((e) => e.robot),
+      ),
+    ],
+    [replay.events],
+  );
+  const paintTruncated = useMemo(
+    () =>
+      (replay.events ?? []).some(
+        (e) => e.type === "paint" && e.truncated,
+      ),
+    [replay.events],
+  );
+  const hiddenPaintSet = useMemo(() => new Set(hiddenPaint), [hiddenPaint]);
+  const framePaint = useMemo(
+    () =>
+      current
+        ? paintEventsForFrame(replay.events, current.turn, hiddenPaintSet)
+        : [],
+    [replay.events, current, hiddenPaintSet],
+  );
+  // Console/debug lines rendered once; per frame we only slice.
+  const consoleLines = useMemo(
+    () =>
+      (replay.events ?? [])
+        .filter((e) => e.type !== "paint")
+        .map((e) => ({
+          turn: e.turn,
+          text:
+            e.type === "console"
+              ? `[${participantLabel(replay, e.robot)}] ${e.text ?? ""}`
+              : e.type === "robot_error"
+                ? `[${participantLabel(replay, e.robot)}] ERROR ${e.error ?? ""}\n${e.stackTrace ?? ""}`
+                : `[${participantLabel(replay, e.robot)}] ${Object.entries(
+                    e.properties ?? {},
+                  )
+                    .map(([k, v]) => `${k}=${v}`)
+                    .join(" ")}${e.truncated ? " [truncated]" : ""}`,
+        })),
+    [replay],
+  );
+  const visibleConsole = useMemo(() => {
+    if (!current) return { text: "", omitted: 0 };
+    const upTo = consoleLines.filter((l) => l.turn <= current.turn + 1);
+    const tail = upTo.slice(-CONSOLE_TAIL_LINES);
+    return {
+      text: tail.map((l) => l.text).join("\n"),
+      omitted: upTo.length - tail.length,
+    };
+  }, [consoleLines, current]);
 
   const seekTurn = useCallback(
     (turn: number) => {
       if (replay.frames.length === 0) return;
-      let best = 0;
-      for (let i = 0; i < replay.frames.length; i++) {
-        if (replay.frames[i].turn <= turn) best = i;
-        else break;
+      let lo = 0;
+      let hi = replay.frames.length - 1;
+      while (lo < hi) {
+        const mid = Math.ceil((lo + hi) / 2);
+        if (replay.frames[mid].turn <= turn) lo = mid;
+        else hi = mid - 1;
       }
-      // Prefer the first frame at/after the event when it is closer.
+      let best = lo;
       const next = replay.frames[best + 1];
       if (
         next &&
@@ -338,9 +571,9 @@ export function BattleVisualizer({
   const step = useCallback(
     (delta: number) => {
       setPlaying(false);
-      setFrame((current) =>
+      setFrame((currentFrame) =>
         Math.min(
-          Math.max(0, current + delta),
+          Math.max(0, currentFrame + delta),
           Math.max(0, replay.frames.length - 1),
         ),
       );
@@ -348,9 +581,34 @@ export function BattleVisualizer({
     [replay.frames.length],
   );
 
+  // Backing store follows display size × DPR (capped), not a fixed
+  // 2× battlefield (F11).
   useEffect(() => {
-    if (canvasRef.current) draw(canvasRef.current, replay, frame);
-  }, [replay, frame]);
+    const canvas = canvasRef.current;
+    if (!canvas || typeof ResizeObserver === "undefined") return;
+    const resize = () => {
+      const displayWidth = canvas.clientWidth || width;
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      const backing = Math.round(
+        Math.min(2400, Math.max(400, displayWidth * dpr)),
+      );
+      if (canvas.width !== backing) {
+        canvas.width = backing;
+        canvas.height = Math.round((backing * height) / width);
+        setCanvasVersion((v) => v + 1);
+      }
+    };
+    resize();
+    const observer = new ResizeObserver(resize);
+    observer.observe(canvas);
+    return () => observer.disconnect();
+  }, [width, height]);
+
+  useEffect(() => {
+    if (canvasRef.current) {
+      draw(canvasRef.current, replay, frame, framePaint);
+    }
+  }, [replay, frame, framePaint, canvasVersion]);
 
   useEffect(() => {
     if (initialPlaying !== null) {
@@ -366,21 +624,34 @@ export function BattleVisualizer({
 
   useEffect(() => {
     if (!playing || replay.frames.length < 2) return;
-    // Each frame spans `stride` turns, so the interval scales with
-    // stride: 1x is TURNS_PER_SECOND turns per second.
-    const timer = window.setInterval(
-      () => {
-        setFrame((current) => {
-          if (current >= replay.frames.length - 1) {
-            setPlaying(false);
-            return current;
-          }
-          return current + 1;
-        });
-      },
-      (replay.stride * 1000) / (TURNS_PER_SECOND * speed),
-    );
-    return () => window.clearInterval(timer);
+    // requestAnimationFrame with timestamp catch-up: under load we
+    // advance multiple frames instead of drifting slow (F5). Each
+    // frame spans `stride` turns; 1× is TURNS_PER_SECOND turns/s.
+    const intervalMs = (replay.stride * 1000) / (TURNS_PER_SECOND * speed);
+    let raf = 0;
+    let last: number | null = null;
+    let remainder = 0;
+    const tick = (now: number) => {
+      if (last !== null) {
+        remainder += now - last;
+        const advance = Math.floor(remainder / intervalMs);
+        if (advance > 0) {
+          remainder -= advance * intervalMs;
+          setFrame((currentFrame) => {
+            const nextFrame = currentFrame + advance;
+            if (nextFrame >= replay.frames.length - 1) {
+              setPlaying(false);
+              return replay.frames.length - 1;
+            }
+            return nextFrame;
+          });
+        }
+      }
+      last = now;
+      raf = window.requestAnimationFrame(tick);
+    };
+    raf = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(raf);
   }, [playing, speed, replay.frames.length, replay.stride]);
 
   // Shortcuts are scoped to this container (canvas/controls), never
@@ -412,33 +683,16 @@ export function BattleVisualizer({
     }
   };
 
-  const goToRound = (round: number) => {
+  const navigate = (round: number, stride: number) => {
     if (!battleId) return;
     const params = new URLSearchParams({
       round: String(round),
       speed: String(speed),
       paused: playing ? "0" : "1",
     });
+    if (stride === 1) params.set("detail", "full");
     router.push(`/battles/${battleId}?${params}`);
   };
-
-  const current = replay.frames[frame];
-  const filteredEvents =
-    eventFilter === "all"
-      ? events
-      : events.filter((event) => event.type === eventFilter);
-  const eventTypes = [...new Set(events.map((event) => event.type))];
-  const deaths = events.filter((event) => event.type === "death");
-  const roundWinner = events.find(
-    (event) => event.type === "round_ended",
-  )?.winner;
-  const deathCause = (name: string) =>
-    events.find(
-      (event) =>
-        event.type === "death" &&
-        event.robot === name &&
-        eventTurn(event) <= (current?.turn ?? 0),
-    )?.cause;
 
   return (
     <div className="stack" onKeyDown={onKeyDown}>
@@ -453,6 +707,12 @@ export function BattleVisualizer({
           .map((name) => participantLabel(replay, name))
           .join(" versus ")}. Focus here and press Space to play or pause, arrow keys to step.`}
       />
+      {(replay.schemaVersion ?? 1) < 2 ? (
+        <p className="muted">
+          This is an older recording (schema v{replay.schemaVersion ?? 1}):
+          console, paint, and debug data were not captured.
+        </p>
+      ) : null}
       <div className="row">
         <button
           type="button"
@@ -483,8 +743,10 @@ export function BattleVisualizer({
         <span className="muted">
           Round {replay.round}/{replay.rounds}
           {current ? ` · turn ${current.turn}/${lastTurn}` : ""}
-          {roundWinner
-            ? ` · round winner ${participantLabel(replay, roundWinner)}`
+          {roundEnded
+            ? roundEnded.winner
+              ? ` · round winner ${participantLabel(replay, roundEnded.winner)}`
+              : " · round drawn"
             : ""}
         </span>
         {battleId && replay.rounds > 1 ? (
@@ -492,7 +754,9 @@ export function BattleVisualizer({
             Round{" "}
             <select
               value={replay.round}
-              onChange={(event) => goToRound(Number(event.target.value))}
+              onChange={(event) =>
+                navigate(Number(event.target.value), replay.stride)
+              }
             >
               {Array.from({ length: replay.rounds }, (_, i) => i + 1).map(
                 (round) => (
@@ -516,6 +780,20 @@ export function BattleVisualizer({
             <option value={4}>4× (120 turns/s)</option>
           </select>
         </label>
+        {battleId ? (
+          <button
+            type="button"
+            className="button secondary"
+            aria-pressed={replay.stride === 1}
+            onClick={() =>
+              navigate(replay.round, replay.stride === 1 ? 2 : 1)
+            }
+          >
+            {replay.stride === 1
+              ? "Full detail (every turn)"
+              : "Full detail (every turn) off"}
+          </button>
+        ) : null}
         <label>
           Go to turn{" "}
           <input
@@ -541,16 +819,42 @@ export function BattleVisualizer({
         </button>
         {deaths.map((death, index) => (
           <button
-            key={`${eventTurn(death)}-${death.robot}-${index}`}
+            key={`${timelineEventTurn(death)}-${death.robot}-${index}`}
             type="button"
             className="button secondary"
-            onClick={() => seekTurn(eventTurn(death))}
+            onClick={() => seekTurn(timelineEventTurn(death))}
           >
             ☠ {participantLabel(replay, death.robot ?? "")} @
-            {eventTurn(death)}
+            {timelineEventTurn(death)}
           </button>
         ))}
       </div>
+      {paintRobots.length > 0 ? (
+        <div className="row">
+          <span className="muted">Paint overlay:</span>
+          {paintRobots.map((robot) => (
+            <label className="checkbox" key={robot}>
+              <input
+                type="checkbox"
+                checked={!hiddenPaintSet.has(robot)}
+                onChange={(event) =>
+                  setHiddenPaint((hidden) =>
+                    event.target.checked
+                      ? hidden.filter((r) => r !== robot)
+                      : [...hidden, robot],
+                  )
+                }
+              />{" "}
+              {participantLabel(replay, robot)}
+            </label>
+          ))}
+          {paintTruncated ? (
+            <span className="muted">
+              Paint capture hit its cap; later paint was dropped.
+            </span>
+          ) : null}
+        </div>
+      ) : null}
       <input
         type="range"
         min={0}
@@ -569,50 +873,42 @@ export function BattleVisualizer({
         Keyboard (when the replay is focused): Space play/pause, ←/→ step,
         Home/End jump to start/end.
       </p>
-      {events.length > 0 && lastTurn > 0 ? (
-        <div
-          aria-label="Event markers"
-          style={{ position: "relative", height: "1.2em" }}
-        >
-          {events
-            .filter((event) =>
-              ["death", "robot_error", "skipped_turn", "round_ended"].includes(
-                event.type,
-              ),
-            )
-            .map((event, index) => (
+      {markers.length > 0 && lastTurn > 0 ? (
+        <>
+          <div
+            aria-label="Event markers"
+            style={{ position: "relative", height: "1.5rem" }}
+          >
+            {markers.map((marker) => (
               <button
-                key={`${event.type}-${eventTurn(event)}-${index}`}
+                key={marker.key}
                 type="button"
-                title={`Turn ${eventTurn(event)}: ${eventLabel(replay, event)}`}
-                aria-label={`Seek to turn ${eventTurn(event)}: ${eventLabel(replay, event)}`}
-                onClick={() => seekTurn(eventTurn(event))}
+                title={marker.label}
+                aria-label={`Seek: ${marker.label}`}
+                onClick={() => seekTurn(marker.turn)}
                 style={{
                   position: "absolute",
-                  left: `${(eventTurn(event) / lastTurn) * 100}%`,
+                  left: `${Math.min(100, (marker.turn / lastTurn) * 100)}%`,
                   transform: "translateX(-50%)",
                   background: "none",
                   border: "none",
                   cursor: "pointer",
                   padding: 0,
-                  color:
-                    event.type === "death"
-                      ? "#e74c3c"
-                      : event.type === "robot_error"
-                        ? "#f39c12"
-                        : "inherit",
+                  width: "1.5rem",
+                  height: "1.5rem",
+                  minHeight: "1.5rem",
+                  color: marker.color,
                 }}
               >
-                {event.type === "death"
-                  ? "☠"
-                  : event.type === "robot_error"
-                    ? "⚠"
-                    : event.type === "skipped_turn"
-                      ? "⏭"
-                      : "🏁"}
+                {marker.glyph}
               </button>
             ))}
-        </div>
+          </div>
+          <p className="muted">
+            Markers: ☠ death · ⚠ robot error · ⏭ skipped turns (aggregated
+            per robot) · 🏁 round end.
+          </p>
+        </>
       ) : null}
       {current ? (
         <ResponsiveTable label="Battle replay statistics">
@@ -622,14 +918,18 @@ export function BattleVisualizer({
               <th scope="col">Robot</th>
               <th scope="col">Energy</th>
               <th scope="col">Gun heat</th>
-              <th scope="col">Battle score</th>
+              <th scope="col">Battle score (cumulative)</th>
               <th scope="col">Velocity</th>
               <th scope="col">Position</th>
               <th scope="col">Headings (body/gun/radar)</th>
             </tr>
           </thead>
           <tbody>
-            {current.robots.map((robot) => (
+            {current.robots.map((robot) => {
+              const death = deathCauseByRobot.get(robot.name);
+              const cause =
+                death && death.turn <= current.turn ? death.cause : undefined;
+              return (
               <tr key={robot.name}>
                 <td>
                   <span
@@ -653,7 +953,7 @@ export function BattleVisualizer({
                   {participantLabel(replay, robot.name)}
                   {robot.alive
                     ? ""
-                    : ` (dead${deathCause(robot.name) ? `: ${deathCause(robot.name)}` : ""})`}
+                    : ` (dead${cause ? `: ${cause}` : ""})`}
                 </td>
                 <td>{Math.max(0, robot.energy).toFixed(1)}</td>
                 <td>
@@ -670,47 +970,87 @@ export function BattleVisualizer({
                   ° / {robot.radarHeading.toFixed(0)}°
                 </td>
               </tr>
-            ))}
+              );
+            })}
           </tbody>
         </table>
           </ResponsiveTable>
       ) : (
         <p className="muted">No frames recorded for this round.</p>
       )}
+      {replay.battleResults && replay.battleResults.length > 0 ? (
+        <p className="muted">
+          Final battle score:{" "}
+          {replay.battleResults
+            .map(
+              (result) =>
+                `${participantLabel(replay, result.robotName)} ${Math.round(
+                  result.totalScore,
+                )}`,
+            )
+            .join(" · ")}
+        </p>
+      ) : null}
       {events.length > 0 ? (
         <div className="stack">
           <label>
             Events{" "}
             <select
               value={eventFilter}
-              onChange={(event) => setEventFilter(event.target.value)}
+              onChange={(event) => {
+                setEventFilter(event.target.value);
+                setVisibleEvents(EVENT_PAGE);
+              }}
             >
               <option value="all">All ({events.length})</option>
-              {eventTypes.map((type) => (
+              {[...eventCounts.entries()].map(([type, count]) => (
                 <option key={type} value={type}>
-                  {type} ({events.filter((e) => e.type === type).length})
+                  {humanizeEventType(type)} ({count})
                 </option>
               ))}
             </select>
           </label>
-          <div style={{ maxHeight: "12em", overflowY: "auto" }}>
-            {filteredEvents.map((event, index) => (
-              <div key={`${event.type}-${eventTurn(event)}-${index}`}>
+          {replay.timelineTruncated ? (
+            <p className="muted">
+              This round had more events than the replay cap; deaths,
+              errors, and the round end were kept, some routine events
+              were dropped.
+            </p>
+          ) : null}
+          <div
+            style={{ maxHeight: "12em", overflowY: "auto" }}
+            role="region"
+            aria-label="Timeline events"
+            tabIndex={0}
+          >
+            {filteredEvents.slice(0, visibleEvents).map((event, index) => (
+              <div key={`${event.type}-${timelineEventTurn(event)}-${index}`}>
                 <button
                   type="button"
                   className="button secondary"
-                  onClick={() => seekTurn(eventTurn(event))}
+                  onClick={() => seekTurn(timelineEventTurn(event))}
                 >
-                  Turn {eventTurn(event)}
+                  Turn {timelineEventTurn(event)}
                 </button>{" "}
                 {eventLabel(replay, event)}
               </div>
             ))}
           </div>
+          {filteredEvents.length > visibleEvents ? (
+            <button
+              type="button"
+              className="button secondary"
+              onClick={() =>
+                setVisibleEvents((count) => count + EVENT_PAGE * 2)
+              }
+            >
+              Show more events ({visibleEvents} of {filteredEvents.length}{" "}
+              shown)
+            </button>
+          ) : null}
         </div>
       ) : null}
-      {current && (replay.events ?? []).some(
-        (e) => e.type !== "paint" && e.turn <= current.turn + 1) ? (
+      {current && visibleConsole.text ? (
         <div className="stack">
           <h3>Robot console</h3>
           {replay.captureTruncated ? (
@@ -718,16 +1058,14 @@ export function BattleVisualizer({
               Capture data truncated at the server cap for this round.
             </p>
           ) : null}
+          {visibleConsole.omitted > 0 ? (
+            <p className="muted">
+              Showing the latest {CONSOLE_TAIL_LINES} lines;{" "}
+              {visibleConsole.omitted} earlier lines omitted.
+            </p>
+          ) : null}
           <pre style={{ maxHeight: 240, overflow: "auto", whiteSpace: "pre-wrap" }}>
-            {(replay.events ?? [])
-              .filter((e) => e.type !== "paint" && e.turn <= current.turn + 1)
-              .map((e) => e.type === "console"
-                ? `[${e.robot}] ${e.text ?? ""}`
-                : e.type === "robot_error"
-                  ? `[${e.robot}] ERROR ${e.error ?? ""}\n${e.stackTrace ?? ""}`
-                  : `[${e.robot}] ${Object.entries(e.properties ?? {})
-                      .map(([k, v]) => `${k}=${v}`).join(" ")}`)
-              .join("\n")}
+            {visibleConsole.text}
           </pre>
         </div>
       ) : null}

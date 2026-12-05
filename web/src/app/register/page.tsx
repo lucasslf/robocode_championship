@@ -20,7 +20,11 @@ export default async function RegisterPage({
   return (
     <section className="card">
       <h1>Register</h1>
-      <p className="muted">Registration is invite-only while we test.</p>
+      <p className="muted">
+        Registration is invite-only while we test. To request an invite,
+        ask the player or admin who told you about the ladders — they can
+        issue you a code.
+      </p>
       <RegisterForm initialError={error} />
       <p>
         Already registered? <Link href="/login">Log in</Link>

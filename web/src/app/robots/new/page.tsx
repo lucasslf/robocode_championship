@@ -10,7 +10,7 @@ export default async function NewRobotPage({
 }: {
   searchParams: Promise<{ error?: string }>;
 }) {
-  await requireUser();
+  await requireUser("/robots/new");
   const { error } = await searchParams;
 
   return (
