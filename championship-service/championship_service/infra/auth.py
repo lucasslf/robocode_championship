@@ -89,6 +89,31 @@ def _set_current_user(user, method, scopes=None):
     g.api_key_scopes = scopes
 
 
+def _api_key_forwarding_retry_after():
+    """Retry-after seconds if this client IP is over the API-key
+    forwarding cap, else None.
+
+    Bound key-probing before forwarding: robot-service buckets
+    invalid keys by caller IP, and every forwarded attempt shares
+    this service's IP there, so unthrottled probing here could
+    exhaust that shared bucket. Per-client-IP cap, 0 disables.
+    Every path that forwards an X-Api-Key to robot-service must
+    check this first -- require_auth and optional_scoped_claims
+    alike, or the optional path is an unthrottled probing oracle.
+    """
+    try:
+        limit = int(os.environ.get(
+            'AGENT_API_KEY_RATE_LIMIT_PER_MINUTE', 300))
+    except ValueError:
+        limit = 300
+    try:
+        check_rate_limit(
+            'agent-api-key', request.remote_addr or '?', limit, 60)
+    except RateLimitExceeded as error:
+        return error.retry_after_seconds
+    return None
+
+
 def require_auth(view=None, *, scope=None):
     """401 unless authenticated; sets g.current_user_id/username/role.
 
@@ -105,27 +130,13 @@ def require_auth(view=None, *, scope=None):
                 if scope is None:
                     return _error(
                         'authentication required', 401, 'unauthorized')
-                # Bound key-probing before forwarding: robot-service
-                # buckets invalid keys by caller IP, and every
-                # forwarded attempt shares this service's IP there,
-                # so unthrottled probing here could lock out legit
-                # keys. Per-client-IP cap, 0 disables.
-                try:
-                    limit = int(os.environ.get(
-                        'AGENT_API_KEY_RATE_LIMIT_PER_MINUTE', 300))
-                except ValueError:
-                    limit = 300
-                try:
-                    check_rate_limit(
-                        'agent-api-key', request.remote_addr or '?',
-                        limit, 60)
-                except RateLimitExceeded as error:
+                retry_after = _api_key_forwarding_retry_after()
+                if retry_after is not None:
                     response = jsonify(error={
                         'code': 'rate_limited',
                         'message': 'too many requests, try again later',
-                        'retry_after': error.retry_after_seconds})
-                    response.headers['Retry-After'] = str(
-                        error.retry_after_seconds)
+                        'retry_after': retry_after})
+                    response.headers['Retry-After'] = str(retry_after)
                     return response, 429
                 try:
                     user, scopes = robot_client.get_api_key_user(api_key)
@@ -207,6 +218,10 @@ def optional_scoped_claims(scope):
         return claims
     api_key = request.headers.get('X-Api-Key', '').strip()
     if not api_key:
+        return None
+    if _api_key_forwarding_retry_after() is not None:
+        # Over the forwarding cap: guest view, never an error, and
+        # the key is not forwarded (see helper).
         return None
     try:
         user, scopes = robot_client.get_api_key_user(api_key)

@@ -158,11 +158,19 @@ class ChampionshipKafkaListener(threading.Thread):
     
     def _handle_event(self, event: ChampionshipEvent):
         logger.info(f'Handling {event}')
+        recorded = None
         if self._recorder is not None:
             # Persist to the results read model (BattleFinished was
             # only logged before slice 4). record_event never raises.
-            self._recorder(event)
+            recorded = self._recorder(event)
         if 'ChampionshipStarted' == event.event and \
+                getattr(recorded, 'status', None) == 'deleted':
+            # Deleted before this Started was consumed (or replayed
+            # after a janitor delete): do not emit its battles.
+            logger.info(
+                'Skipping battles for deleted championship %s',
+                event.championship_id)
+        elif 'ChampionshipStarted' == event.event and \
                 getattr(event, 'kind', None) != 'tournament':
             # Private ladders only; legacy tournament starts (feature
             # removed 2026-12-04) no longer emit battles.

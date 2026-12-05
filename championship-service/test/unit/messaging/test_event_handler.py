@@ -92,6 +92,21 @@ class TestHandleEvent:
             assert battle.robot_1_jar_sha256 == 'a' * 64
             assert battle.robot_2_jar_sha256 == 'b' * 64
 
+    def test_started_for_deleted_championship_sends_nothing(self):
+        # Deleted before Started was consumed: emitting its
+        # battles would run a ladder the janitor removed.
+        championship_id = uuid4()
+        robots = [uuid4(), uuid4()]
+        recorder = MagicMock(
+            return_value=MagicMock(status='deleted'))
+        listener = ChampionshipKafkaListener(
+            MagicMock(), MagicMock(), MagicMock(),
+            recorder=recorder)
+        listener._handle_event(
+            ChampionshipEvent.championship_started(
+                championship_id, robots))
+        listener._producer.send.assert_not_called()
+
     def test_battle_finished_sends_nothing(self):
         listener = _listener()
         finished = BattleEvent(
