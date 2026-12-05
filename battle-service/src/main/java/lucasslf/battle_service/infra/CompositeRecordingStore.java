@@ -86,4 +86,26 @@ public class CompositeRecordingStore implements RecordingStore {
     public void quarantine(UUID battleId, Path recordingFile) {
         primary.quarantine(battleId, recordingFile);
     }
+
+    @Override
+    public List<RecordingInfo> listQuarantine() {
+        Map<String, RecordingInfo> byBattle = new HashMap<>();
+        for (RecordingInfo info : legacy.listQuarantine()) {
+            byBattle.put(info.battleId(), info);
+        }
+        for (RecordingInfo info : primary.listQuarantine()) {
+            byBattle.merge(info.battleId(), info, (a, b) ->
+                    a.lastModified().isAfter(b.lastModified()) ? a : b);
+        }
+        return byBattle.values().stream()
+                .sorted(Comparator.comparing(
+                        RecordingInfo::lastModified))
+                .toList();
+    }
+
+    @Override
+    public void deleteQuarantine(UUID battleId) {
+        primary.deleteQuarantine(battleId);
+        legacy.deleteQuarantine(battleId);
+    }
 }

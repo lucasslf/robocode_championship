@@ -20,9 +20,10 @@
 
     <dependencies>
         <dependency>
-            <!-- The lean engine (Phase 4): battles run in-process in
-                 this service now; the old robocode-battle-runner
-                 process and the vendored Robocode jars are gone.
+            <!-- The lean engine (Phase 4): battles run in a sandbox
+                 JVM spawned by this service; the old
+                 robocode-battle-runner process and the vendored
+                 Robocode jars are gone.
                  Installed into the local repo first (see the
                  Dockerfile and the CI workflow): battle-engine has
                  zero dependencies, so this is a plain `mvn install`. -->
@@ -99,7 +100,10 @@
                             <element>BUNDLE</element>
                             <limits><limit>
                                 <counter>LINE</counter><value>COVEREDRATIO</value>
-                                <minimum>0.25</minimum>
+                                <!-- Issue #158: gate near actual (71.8% line on
+                                 master when raised; report published as a
+                                 CI artifact), not the old 0.25. -->
+                                <minimum>0.69</minimum>
                             </limit></limits>
                         </rule></rules></configuration>
                     </execution>

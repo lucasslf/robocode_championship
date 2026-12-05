@@ -29,6 +29,15 @@ logger = logging.getLogger(__name__)
 # STANDINGS_CACHE_TTL_SECONDS=0 disables.
 _cache = {}
 _cache_lock = threading.Lock()
+# Per-key build locks (#157): the old code released the lock before
+# build(), so at cold start / TTL expiry every concurrent guest
+# rebuilt standings simultaneously. One builder per key now;
+# waiters re-check the cache and reuse the result.
+_build_locks = {}
+# Bound the cache: robot-details keys carry arbitrary robot ids,
+# and 404s are negative-cached, so an id flood must not grow the
+# dict without limit.
+_CACHE_MAX_ENTRIES = 512
 
 
 def _cache_ttl_seconds():
@@ -43,29 +52,70 @@ def clear_standings_cache():
     """Forget cached standings. For tests."""
     with _cache_lock:
         _cache.clear()
+        _build_locks.clear()
+
+
+def _cache_get(key, now):
+    with _cache_lock:
+        hit = _cache.get(key)
+        if hit is not None and hit[0] > now:
+            return True, hit[1]
+    return False, None
+
+
+def _cache_put(key, expires_at, payload):
+    with _cache_lock:
+        if len(_cache) >= _CACHE_MAX_ENTRIES and key not in _cache:
+            # Evict expired first, then oldest-expiring.
+            expired = [k for k, v in _cache.items()
+                       if v[0] <= time.monotonic()]
+            for k in expired:
+                del _cache[k]
+            while len(_cache) >= _CACHE_MAX_ENTRIES:
+                oldest = min(_cache, key=lambda k: _cache[k][0])
+                del _cache[oldest]
+        _cache[key] = (expires_at, payload)
+
+
+def _build_lock(key):
+    with _cache_lock:
+        lock = _build_locks.get(key)
+        if lock is None:
+            if len(_build_locks) >= _CACHE_MAX_ENTRIES:
+                # Locks for keys no longer cached are droppable;
+                # a held lock stays referenced by its builder.
+                for k in [k for k in _build_locks if k not in _cache]:
+                    del _build_locks[k]
+            lock = threading.Lock()
+            _build_locks[key] = lock
+        return lock
 
 
 def _cached_json(key, build):
     ttl = _cache_ttl_seconds()
-    now = time.monotonic()
     if ttl > 0:
-        with _cache_lock:
-            hit = _cache.get(key)
-            if hit is not None and hit[0] > now:
-                payload = hit[1]
-            else:
-                payload = None
-        if payload is not None:
+        hit, payload = _cache_get(key, time.monotonic())
+        if hit:
+            if payload is None:  # negative-cached 404
+                return None
             response = make_response(jsonify(payload))
-            response.headers['Cache-Control'] = (
-                f'public, max-age={ttl}')
+            response.headers['Cache-Control'] = f'public, max-age={ttl}'
             return response
-    payload = build()
-    if payload is None:
-        return None
-    if ttl > 0:
-        with _cache_lock:
-            _cache[key] = (now + ttl, payload)
+        with _build_lock(key):
+            # Another thread may have built it while we waited.
+            hit, payload = _cache_get(key, time.monotonic())
+            if hit:
+                if payload is None:
+                    return None
+            else:
+                payload = build()
+                _cache_put(key, time.monotonic() + ttl, payload)
+                if payload is None:
+                    return None
+    else:
+        payload = build()
+        if payload is None:
+            return None
     response = make_response(jsonify(payload))
     response.headers['Cache-Control'] = f'public, max-age={ttl}'
     return response
@@ -84,7 +134,7 @@ def standings():
 @bp.route('/<ladder>/standings', methods=['GET'])
 def ladder_standings(ladder):
     if ladder not in public_ladders.LADDERS:
-        return jsonify(error='ladder not found'), 404
+        return jsonify(error='ladder not found', code='not_found'), 404
     def build():
         public_ladders.try_sync_memberships()
         return public_ladders.ladder_standings(ladder)
@@ -94,13 +144,14 @@ def ladder_standings(ladder):
 @bp.route('/<ladder>/robots/<robot_id>', methods=['GET'])
 def robot_details(ladder, robot_id):
     if ladder not in public_ladders.LADDERS:
-        return jsonify(error='ladder not found'), 404
+        return jsonify(error='ladder not found', code='not_found'), 404
     def build():
         public_ladders.try_sync_memberships()
         return public_ladders.robot_details(ladder, robot_id)
     response = _cached_json(f'robot:{ladder}:{robot_id}', build)
     if response is None:
-        return jsonify(error='robot not found in ladder'), 404
+        return jsonify(error='robot not found in ladder',
+                       code='not_found'), 404
     return response
 
 
@@ -110,7 +161,8 @@ def sync():
     try:
         return jsonify(public_ladders.sync_memberships())
     except robot_client.RobotServiceError as error:
-        return jsonify(error=error.message), error.status
+        return jsonify(error=error.message,
+                       code='robot_service_error'), error.status
 
 
 @bp.route('/schedule', methods=['POST'])
@@ -120,7 +172,8 @@ def schedule():
     limit = data.get('limit')
     if limit is not None and (isinstance(limit, bool) or
                               not isinstance(limit, int) or limit < 0):
-        return jsonify(error='limit must be a non-negative integer'), 400
+        return jsonify(error='limit must be a non-negative integer',
+                       code='validation_error'), 400
     return jsonify(public_ladders.schedule_battles(
         championship_message_sender, limit=limit))
 

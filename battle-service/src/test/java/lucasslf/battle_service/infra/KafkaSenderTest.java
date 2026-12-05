@@ -32,8 +32,7 @@ class KafkaSenderTest {
     KafkaTemplate<String, String> kafkaTemplate;
 
     private KafkaSender sender() {
-        KafkaSender sender = new KafkaSender();
-        sender.kafkaTemplate = kafkaTemplate;
+        KafkaSender sender = new KafkaSender(kafkaTemplate);
         sender.signer = record -> { };
         sender.retryDelayMillis = 0;
         return sender;

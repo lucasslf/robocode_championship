@@ -1,5 +1,8 @@
 package lucasslf.battle_service.infra;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.data.mongodb.core.MongoTemplate;
@@ -39,10 +42,13 @@ import java.util.Map;
 @Configuration
 public class RecordingStoreConfig {
 
+    private static final Logger log =
+            LoggerFactory.getLogger(RecordingStoreConfig.class);
+
     @Bean
     public RecordingStore recordingStore(MongoTemplate mongoTemplate) {
         RecordingStore store = create(System.getenv(), mongoTemplate);
-        System.out.println("RECORDING STORE: " + store.name());
+        log.info("RECORDING STORE: " + store.name());
         return store;
     }
 
@@ -71,7 +77,7 @@ public class RecordingStoreConfig {
         String bucket = env.getOrDefault("RECORDING_S3_BUCKET", "")
                 .trim();
         if (bucket.isEmpty()) {
-            System.err.println("WARNING: RECORDING_STORE=s3 but "
+            log.warn("WARNING: RECORDING_STORE=s3 but "
                     + "RECORDING_S3_BUCKET is not set; falling back "
                     + "to the Mongo recording store. Create the "
                     + "bucket + IAM policy and set "

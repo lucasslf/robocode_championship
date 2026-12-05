@@ -13,8 +13,12 @@ npm ci
 ROBOT_SERVICE_URL=http://localhost:8080 npm run dev
 ```
 
-Open <http://localhost:3000>. Registration needs an invite code from an
-admin (`POST /auth/invites` on robot-service).
+Open <http://localhost:3000>. While testing, registration needs an
+invite code from an admin (`POST /auth/invites` on robot-service);
+when robot-service runs with `REGISTRATION_INVITE_REQUIRED=false`
+(public launch), the register page drops the invite field. The UI
+reads the gate from `GET /auth/registration-config` server-side and
+fails closed (invite field shown) if robot-service is unreachable.
 
 ## Environment
 

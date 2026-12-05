@@ -380,6 +380,71 @@ restore_state() {
   echo "rollback: snapshots restored"
 }
 
+# --- IMDS firewall (#155) -------------------------------------------
+# The metadata hop limit is 2 so battle-role containers can reach
+# IMDS for instance-role S3 credentials. That also made IMDS
+# reachable from any container with egress (web via the old
+# non-internal frontend network; caddy via its ACME egress).
+# Frontend is internal now, and this host firewall drops forwarded
+# container traffic to the metadata addresses except from the
+# battle egress network. DOCKER-USER is the FORWARD-path chain
+# Docker reserves for this; host-originated traffic is unaffected.
+# Idempotent: a dedicated chain is flushed and rebuilt each deploy
+# (the egress subnet can change when networks are recreated).
+install_imds_firewall() {
+  local egress_subnet=""
+  egress_subnet=$("${DOCKER[@]}" inspect \
+      -f '{{json .NetworkSettings.Networks}}' battle-service \
+      2>/dev/null | python3 -c '
+import ipaddress, json, sys
+try:
+    networks = json.load(sys.stdin)
+except Exception:
+    sys.exit(0)
+for name, net in networks.items():
+    if name == "egress" or name.endswith("_egress"):
+        gateway = net.get("Gateway") or ""
+        prefix = net.get("IPPrefixLen") or 0
+        if gateway and prefix:
+            print(ipaddress.ip_network(
+                f"{gateway}/{prefix}", strict=False))
+        break' 2>/dev/null)
+  if ! command -v iptables >/dev/null 2>&1; then
+    echo "imds-firewall: WARNING iptables not found; IMDS not" \
+      "firewalled from egress containers (caddy)" >&2
+    return 1
+  fi
+  iptables -N ROBOCODE-IMDS 2>/dev/null || true
+  iptables -F ROBOCODE-IMDS || return 1
+  if [ -n "$egress_subnet" ]; then
+    iptables -A ROBOCODE-IMDS -s "$egress_subnet" \
+      -d 169.254.169.254/32 -j RETURN || return 1
+  else
+    echo "imds-firewall: WARNING egress subnet not found;" \
+      "battle roles will also be blocked from IMDS" >&2
+  fi
+  iptables -A ROBOCODE-IMDS -d 169.254.169.254/32 -j DROP \
+    || return 1
+  iptables -A ROBOCODE-IMDS -j RETURN || return 1
+  if ! iptables -C DOCKER-USER -j ROBOCODE-IMDS 2>/dev/null; then
+    iptables -I DOCKER-USER 1 -j ROBOCODE-IMDS || return 1
+  fi
+  # IPv6 metadata address; best-effort (no v6 egress in compose).
+  if command -v ip6tables >/dev/null 2>&1; then
+    ip6tables -N ROBOCODE-IMDS 2>/dev/null || true
+    if ip6tables -F ROBOCODE-IMDS 2>/dev/null; then
+      ip6tables -A ROBOCODE-IMDS -d fd00:ec2::254/128 -j DROP \
+        2>/dev/null || true
+      ip6tables -A ROBOCODE-IMDS -j RETURN 2>/dev/null || true
+      ip6tables -C DOCKER-USER -j ROBOCODE-IMDS 2>/dev/null \
+        || ip6tables -I DOCKER-USER 1 -j ROBOCODE-IMDS \
+             2>/dev/null || true
+    fi
+  fi
+  echo "imds-firewall: container traffic to IMDS dropped" \
+    "except from egress subnet ${egress_subnet:-unknown}"
+}
+
 # --- Deep health check ----------------------------------------------
 # Not just web 200: every long-running service running, API
 # round-trips inside the compose network, MySQL/Kafka/Mongo
@@ -411,6 +476,12 @@ health_once() {
       "fetch('http://localhost:3000/').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))" \
       >/dev/null 2>&1 \
     || { echo "health: web not answering"; return 1; }
+  # IMDS must be unreachable from web (#155): any HTTP response
+  # from the metadata address fails the deploy.
+  "${COMPOSE[@]}" exec -T web node -e \
+      "fetch('http://169.254.169.254/latest/meta-data/',{signal:AbortSignal.timeout(2000)}).then(()=>process.exit(1)).catch(()=>process.exit(0))" \
+      >/dev/null 2>&1 \
+    || { echo "health: web can reach IMDS"; return 1; }
   # Battle API role: any HTTP response proves the server is up
   # (there is no unauthenticated 200 endpoint to assert on).
   "${COMPOSE[@]}" exec -T battle-service bash -c \
@@ -465,6 +536,10 @@ deploy_sha() { # sha label health-deadline
   "${GIT[@]}" checkout -f "$1" || return 1
   export IMAGE_TAG="$1"
   "${COMPOSE[@]}" up -d --build || return 1
+  # Best-effort here; the health check verifies web cannot reach
+  # IMDS either way, and a firewall failure is loud in the log.
+  install_imds_firewall \
+    || echo "deploy: WARNING IMDS firewall install failed" >&2
   health_check "$3" "$2"
 }
 
@@ -484,6 +559,20 @@ rollback() {
 main() {
   SHA="${1:?usage: deploy-host.sh <target-sha>}"
   cd "$DEPLOY_ROOT" || exit 1
+  # Host-side deploy lock (issue #159): if the workflow job is
+  # killed while this script keeps running under SSM, the freed
+  # concurrency slot must not let a second deploy checkout/compose
+  # concurrently with the orphan. Non-blocking: a concurrent deploy
+  # fails loudly instead of queueing behind an unknown state.
+  if command -v flock >/dev/null 2>&1; then
+    exec 9>"$DEPLOY_ROOT/.deploy.lock"
+    if ! flock -n 9; then
+      echo "deploy: another deploy holds $DEPLOY_ROOT/.deploy.lock; aborting" >&2
+      exit 1
+    fi
+  else
+    echo "deploy: WARNING flock not found; deploy lock not held" >&2
+  fi
   PREV_SHA=$("${GIT[@]}" rev-parse HEAD 2>/dev/null || echo "")
   echo "deploy: $PREV_SHA -> $SHA"
 

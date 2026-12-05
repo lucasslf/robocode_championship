@@ -213,6 +213,10 @@ public final class BattleEngine {
      * match kill for inactivity; the drain ends the round instead.)
      */
     private String matchKilledReason;
+    /** Set before battle_ended is written: capture from zombie
+     * robot threads after that would invalidate the recording
+     * ("event after battle_ended"), so it is dropped (F9). */
+    private volatile boolean battleEndedWritten;
 
     /** Consecutive rounds that ended drawn (no winner); reset on a decisive round. */
     private int consecutiveDraws;
@@ -256,6 +260,7 @@ public final class BattleEngine {
                 }
             }
             List<BattleResult> results = finishBattle();
+            battleEndedWritten = true;
             writeBattleEnded(results);
             return results;
         } finally {
@@ -428,6 +433,14 @@ public final class BattleEngine {
         }
         for (RobotHost host : hosts) {
             host.joinRound();
+        }
+        // After end-handler dispatch (F9): values set in
+        // onRoundEnded/onWin/onDeath — where learning bots save
+        // state — are in the snapshot, and console printed there
+        // is flushed before the next round / battle_ended.
+        for (RobotHost host : hosts) {
+            host.flushConsole();
+            recordDebugProperties(host);
         }
     }
 
@@ -819,10 +832,6 @@ public final class BattleEngine {
                         host.score.toBattleResults(host.identity, i + 1)));
             }
         }
-        for (RobotHost host : hosts) {
-            host.flushConsole();
-            recordDebugProperties(host);
-        }
         recordRoundEnded(winner == null ? null : winner.identity);
         if (matchKilledReason != null) {
             recordMatchKilledLocked();
@@ -926,6 +935,7 @@ public final class BattleEngine {
         // heading at call time (see applyTurnLocked step 1).
         BulletState bullet = new BulletState(nextBulletId++, host.identity, host.displayName, power,
                 Rules.getBulletSpeed(power), s.x, s.y, heading, turn - 1);
+        bullet.color = CapturingGraphics2D.colorJson(s.bulletColor);
         bullet.robotBullet = robotBullet;
         if (robotBullet != null) {
             robotBullet.update(s.x, s.y, heading, null, true);
@@ -1757,6 +1767,9 @@ public final class BattleEngine {
     }
 
     void recordRobotError(RobotHost host, Throwable t) {
+        if (battleEndedWritten) {
+            return;
+        }
         // Called on the robot's own thread: System.err there is
         // the routing stream (console capture), so engine
         // diagnostics go to the guard's real stderr directly.
@@ -1812,6 +1825,9 @@ public final class BattleEngine {
 
     /** Schema v2 console event (bounded in RobotHost). */
     void recordConsole(RobotHost host, String text) {
+        if (battleEndedWritten) {
+            return;
+        }
         try {
             recording.writeEvent("{\"type\":\"console\",\"battleId\":"
                     + Json.string(battleId.toString())
@@ -1825,13 +1841,18 @@ public final class BattleEngine {
     }
 
     /** Schema v2 paint event (bounded ops in CapturingGraphics2D). */
-    void recordPaint(RobotHost host, java.util.List<String> ops) {
+    void recordPaint(RobotHost host, java.util.List<String> ops,
+                     boolean truncated) {
+        if (battleEndedWritten) {
+            return;
+        }
         try {
             recording.writeEvent("{\"type\":\"paint\",\"battleId\":"
                     + Json.string(battleId.toString())
                     + ",\"round\":" + Math.max(1, round)
                     + ",\"turn\":" + turn
                     + ",\"robot\":" + Json.string(host.identity)
+                    + (truncated ? ",\"truncated\":true" : "")
                     + ",\"ops\":[" + String.join(",", ops) + "]}");
         } catch (IOException e) {
             // Paint capture is best-effort.
@@ -1840,29 +1861,49 @@ public final class BattleEngine {
 
     /** Schema v2 debug properties snapshot at round end (bounded). */
     private void recordDebugProperties(RobotHost host) {
+        if (battleEndedWritten) {
+            return;
+        }
         java.util.Map<String, String> props =
                 host.debugPropertiesSnapshot();
+        // Null keys/values must never crash the round (F9).
+        props.keySet().removeIf(k -> k == null);
         if (props.isEmpty()) {
             return;
         }
         StringBuilder sb = new StringBuilder();
+        java.util.Set<String> seenKeys = new java.util.HashSet<>();
+        boolean truncated = props.size() > 32;
         int count = 0;
         for (java.util.Map.Entry<String, String> entry
                 : new java.util.TreeMap<>(props).entrySet()) {
-            if (count++ >= 32) {
+            if (count >= 32) {
                 break;
             }
+            String key = clip(entry.getKey(), 128);
+            if (!seenKeys.add(key)) {
+                // Keys colliding after clipping: keep the first,
+                // flag truncation instead of silent overwrite.
+                truncated = true;
+                continue;
+            }
+            count++;
             if (sb.length() > 0) {
                 sb.append(',');
             }
-            sb.append(Json.string(clip(entry.getKey(), 128))).append(':')
-                    .append(Json.string(clip(
-                            String.valueOf(entry.getValue()), 128)));
+            String value = String.valueOf(entry.getValue());
+            if (key.length() < entry.getKey().length()
+                    || value.length() > 128) {
+                truncated = true;
+            }
+            sb.append(Json.string(key)).append(':')
+                    .append(Json.string(clip(value, 128)));
         }
-        writeEventOrThrow("{\"type\":\"debug_properties\",\"battleId\":"
-                + Json.string(battleId.toString())
+        writeEventOrThrow("{\"type\":\"debug_properties\",\"battleId\""
+                + ":" + Json.string(battleId.toString())
                 + ",\"round\":" + round + ",\"turn\":" + turn
                 + ",\"robot\":" + Json.string(host.identity)
+                + (truncated ? ",\"truncated\":true" : "")
                 + ",\"properties\":{" + sb + "}}");
     }
 
@@ -1887,7 +1928,8 @@ public final class BattleEngine {
             if (i > 0) {
                 sb.append(',');
             }
-            sb.append("{\"name\":").append(Json.string(host.name));
+            sb.append("{\"identity\":").append(Json.string(host.identity));
+            sb.append(",\"name\":").append(Json.string(host.name));
             sb.append(",\"version\":")
                     .append(host.version == null
                             ? "null" : Json.string(host.version));
@@ -1980,6 +2022,9 @@ public final class BattleEngine {
         sb.append(",\"heading\":")
                 .append(Json.number(Math.toDegrees(b.heading)));
         sb.append(",\"power\":").append(Json.number(b.power));
+        if (b.color != null) {
+            sb.append(",\"color\":").append(Json.string(b.color));
+        }
         sb.append('}');
     }
 

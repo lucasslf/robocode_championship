@@ -1,5 +1,8 @@
 package lucasslf.battle_service.infra;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
@@ -25,6 +28,9 @@ import java.util.zip.GZIPOutputStream;
  * live here.
  */
 abstract class GzippedRecordingStore implements RecordingStore {
+
+    private static final Logger log =
+            LoggerFactory.getLogger(GzippedRecordingStore.class);
 
     /** Store the gzipped file under key, replacing any existing. */
     protected abstract void putObject(String key, Path gzippedFile)
@@ -56,7 +62,7 @@ abstract class GzippedRecordingStore implements RecordingStore {
             putObject(RecordingStore.recordingKey(battleId), gzipped);
         } catch (Exception e) {
             // Best-effort by design (see RecordingStore).
-            System.err.println("Failed to store recording for battle "
+            log.error("Failed to store recording for battle "
                     + battleId + ": " + e);
         } finally {
             deleteQuietly(gzipped);
@@ -86,7 +92,7 @@ abstract class GzippedRecordingStore implements RecordingStore {
             }
             putObject(key, gzipped);
         } catch (Exception e) {
-            System.err.println("Failed to " + what + ": " + e);
+            log.error("Failed to " + what + ": " + e);
         } finally {
             deleteQuietly(gzipped);
         }
@@ -160,9 +166,38 @@ abstract class GzippedRecordingStore implements RecordingStore {
         }
     }
 
+    @Override
+    public List<RecordingInfo> listQuarantine() {
+        try {
+            List<RecordingInfo> recordings = listObjects("quarantine/");
+            recordings.sort(Comparator.comparing(
+                    RecordingInfo::lastModified,
+                    Comparator.nullsFirst(Comparator.naturalOrder())));
+            return recordings;
+        } catch (IOException e) {
+            throw RecordingStore.unchecked(
+                    "failed to list quarantined recordings", e);
+        }
+    }
+
+    @Override
+    public void deleteQuarantine(UUID battleId) {
+        try {
+            deleteObject(RecordingStore.quarantineKey(battleId));
+        } catch (IOException e) {
+            throw RecordingStore.unchecked(
+                    "failed to delete quarantined recording "
+                            + battleId, e);
+        }
+    }
+
     /** RecordingInfo for a listed key, or null for foreign keys. */
     static RecordingInfo infoFromKey(String key, Instant lastModified) {
         String battleId = RecordingStore.battleIdFromKey(key);
+        if (battleId == null) {
+            battleId = RecordingStore.battleIdFromKey(
+                    key, "quarantine/");
+        }
         return battleId == null ? null
                 : new RecordingInfo(battleId,
                         lastModified == null ? Instant.EPOCH : lastModified);

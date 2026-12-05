@@ -19,10 +19,19 @@ def _json_body():
 
 @bp.errorhandler(AuthError)
 def handle_auth_error(error):
-    response = jsonify(error=error.message)
+    response = jsonify(error=error.message, code=error.code)
     if error.retry_after:
         response.headers['Retry-After'] = str(error.retry_after)
     return response, error.status
+
+
+@bp.route('/registration-config', methods=['GET'])
+def registration_config():
+    # Public and unauthenticated: the web UI reads this server-side
+    # to show/hide the invite-code field, so the UI always matches
+    # the REGISTRATION_INVITE_REQUIRED gate enforced by /register.
+    return jsonify(
+        invite_required=auth_service.registration_invite_required())
 
 
 @bp.route('/register', methods=['POST'])

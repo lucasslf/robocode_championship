@@ -1,4 +1,9 @@
+# Issue #159: keep tests/local build state out of the web image context.
 node_modules
 .next
+.env
 .env*.local
 *.tsbuildinfo
+test
+**/*.test.ts
+coverage

@@ -13,7 +13,8 @@ from cryptography.hazmat.primitives.serialization import (
 from flask import Flask
 
 from championship_service.api import championship_api
-from championship_service.data.events import BattleEvent
+from championship_service.data.events import (
+    BattleEvent, ChampionshipEvent)
 from championship_service.domain import results
 from championship_service.infra.db import init_db
 from championship_service.infra.web import init_web
@@ -82,25 +83,23 @@ def _robot(robot_id, owner_id, name='Bot', allowed=True, versions=None):
 
 @pytest.fixture()
 def fake_stack(monkeypatch):
-    """Fake Kafka repo + robot-service; returns (robots, saved)."""
+    """Fake Kafka sender + robot-service; returns (robots, sent)."""
     robots = {}
-    saved = []
+    sent = []
 
-    class FakeRepo:
-        def save(self, championship):
-            saved.append(championship)
+    class FakeSender:
+        def send(self, event):
+            sent.append(event)
 
-        def get(self, championship_id):
-            return saved[-1] if saved else None
-
-    monkeypatch.setattr(championship_api, '_repo', lambda: FakeRepo())
+    monkeypatch.setattr(
+        championship_api, 'championship_message_sender', FakeSender())
     monkeypatch.setattr(
         championship_api.robot_client, 'get_robots',
         lambda ids: [robots[i] for i in ids if i in robots])
     monkeypatch.setattr(
         championship_api.robot_client, 'get_versions',
         lambda robot_id: robots[str(robot_id)]['_versions'])
-    return robots, saved
+    return robots, sent
 
 
 def _create_private(client, creator, entries, battles=2):
@@ -114,7 +113,7 @@ class TestPrivateLadderCreation:
 
     def test_create_snapshots_versions_and_participants(
             self, app, client, fake_stack):
-        robots, saved = fake_stack
+        robots, sent = fake_stack
         creator, other = uuid4(), uuid4()
         mine, theirs = uuid4(), uuid4()
         old_version = {
@@ -146,7 +145,7 @@ class TestPrivateLadderCreation:
         assert entries[str(mine)]['version_label'] == '0.9'
         assert entries[str(theirs)]['version_label'] == '1.0'
         # Event carries the snapshot for replay/handler.
-        event = saved[-1].events[0]
+        event = sent[-1]
         assert event.visibility == 'private'
         assert event.battles_per_pairing == 2
         assert len(event.entries) == 2
@@ -374,6 +373,60 @@ class TestPrivateLadderQuotas:
         response = _create_private(client, creator, entries)
         assert response.status_code == 429
         assert response.headers.get('Retry-After')
+
+    def _ready_ladder(self, client, creator, robots, saved):
+        entries = self._two_robots(robots, creator)
+        response = _create_private(client, creator, entries, battles=2)
+        assert response.status_code == 200
+        championship_id = response.get_json()['id']
+        # Validation normally arrives from robot-service; start is
+        # projection-driven (#157), so record it on the projection.
+        results.record_event(ChampionshipEvent.decode({
+            'id': str(uuid4()),
+            'championship_id': str(championship_id),
+            'created_at': datetime.now(timezone.utc).isoformat(),
+            'event': 'ChampionshipValidated',
+        }))
+        return championship_id
+
+    def test_start_within_compute_budgets(
+            self, app, client, fake_stack):
+        robots, saved = fake_stack
+        creator = uuid4()
+        championship_id = self._ready_ladder(
+            client, creator, robots, saved)
+        response = client.post(
+            f'/championship/{championship_id}/start',
+            headers=_auth(creator))
+        assert response.status_code == 200
+
+    def test_start_rejected_over_daily_round_budget(
+            self, app, client, fake_stack, monkeypatch):
+        # 2 battles x 50 rounds = 100 battle-rounds > budget of 50.
+        monkeypatch.setenv(
+            'PRIVATE_LADDER_DAILY_ROUND_BUDGET_PER_USER', '50')
+        robots, saved = fake_stack
+        creator = uuid4()
+        championship_id = self._ready_ladder(
+            client, creator, robots, saved)
+        response = client.post(
+            f'/championship/{championship_id}/start',
+            headers=_auth(creator))
+        assert response.status_code == 429
+        assert b'budget' in response.data
+
+    def test_start_rejected_when_global_pending_full(
+            self, app, client, fake_stack, monkeypatch):
+        monkeypatch.setenv('PRIVATE_LADDER_MAX_PENDING_GLOBAL', '1')
+        robots, saved = fake_stack
+        creator = uuid4()
+        championship_id = self._ready_ladder(
+            client, creator, robots, saved)
+        response = client.post(
+            f'/championship/{championship_id}/start',
+            headers=_auth(creator))
+        assert response.status_code == 429
+        assert b'queue is full' in response.data
 
     def test_standings_cached_with_cache_control(
             self, app, client, monkeypatch):

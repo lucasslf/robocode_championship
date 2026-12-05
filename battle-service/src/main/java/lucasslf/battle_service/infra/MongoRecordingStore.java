@@ -1,5 +1,8 @@
 package lucasslf.battle_service.infra;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import org.bson.Document;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.mongodb.core.MongoTemplate;
@@ -39,6 +42,9 @@ import java.util.stream.Stream;
  */
 public class MongoRecordingStore implements RecordingStore {
 
+    private static final Logger log =
+            LoggerFactory.getLogger(MongoRecordingStore.class);
+
     static final String COLLECTION = "battle_recordings";
     private static final int BATCH_SIZE = 1000;
     private static final String QUARANTINE_PREFIX = "quarantine:";
@@ -62,7 +68,7 @@ public class MongoRecordingStore implements RecordingStore {
                             .on("round", Sort.Direction.ASC)
                             .on("seq", Sort.Direction.ASC));
         } catch (Exception e) {
-            System.err.println("Failed to ensure recording index: " + e);
+            log.error("Failed to ensure recording index: " + e);
         }
     }
 
@@ -106,7 +112,7 @@ public class MongoRecordingStore implements RecordingStore {
                         StandardCharsets.UTF_8))) {
             writeDocs(QUARANTINE_PREFIX + battleId, reader.lines());
         } catch (IOException e) {
-            System.err.println("Failed to quarantine recording for "
+            log.error("Failed to quarantine recording for "
                     + "battle " + battleId + ": " + e);
         }
     }
@@ -146,9 +152,8 @@ public class MongoRecordingStore implements RecordingStore {
             // Best-effort by design: the battle result was already
             // computed by the time the recording is stored, and the
             // BattleFinished event goes out regardless.
-            System.err.println("Failed to store recording for battle "
-                    + battleId + ": " + e);
-            e.printStackTrace(System.err);
+            log.error("Failed to store recording for battle "
+                    + battleId, e);
         }
     }
 
@@ -179,7 +184,24 @@ public class MongoRecordingStore implements RecordingStore {
     }
 
     @Override
+    public void deleteQuarantine(UUID battleId) {
+        mongoTemplate.remove(
+                new Query(Criteria.where("battleId")
+                        .is(QUARANTINE_PREFIX + battleId)),
+                COLLECTION);
+    }
+
+    @Override
+    public List<RecordingInfo> listQuarantine() {
+        return listByKind(true);
+    }
+
+    @Override
     public List<RecordingInfo> list() {
+        return listByKind(false);
+    }
+
+    private List<RecordingInfo> listByKind(boolean quarantine) {
         // Earliest event time per battle; legacy documents without
         // createdAt fall back to their ObjectId timestamp ($toDate).
         // Raw pipeline stages: the typed aggregation DSL has no
@@ -198,8 +220,14 @@ public class MongoRecordingStore implements RecordingStore {
         List<RecordingInfo> recordings = new ArrayList<>();
         for (Document doc : results.getMappedResults()) {
             String battleId = String.valueOf(doc.get("_id"));
-            if (battleId.startsWith(QUARANTINE_PREFIX)) {
+            boolean quarantined =
+                    battleId.startsWith(QUARANTINE_PREFIX);
+            if (quarantined != quarantine) {
                 continue;
+            }
+            if (quarantined) {
+                battleId = battleId.substring(
+                        QUARANTINE_PREFIX.length());
             }
             Object createdAt = doc.get("createdAt");
             Instant instant = createdAt instanceof Date date

@@ -140,6 +140,7 @@ def sync_memberships(robots=None):
                'active_robots': len(eligible)}
 
     wanted = set()
+    changed = False
     for robot_id, robot in eligible.items():
         ai_built = bool(robot.get('ai_built'))
         version = robot['active_version']
@@ -154,6 +155,7 @@ def sync_memberships(robots=None):
                 db.session.add(entry)
                 by_key[(ladder, robot_id)] = entry
                 summary['entered'] += 1
+                changed = True
             elif entry.version_id != str(version['id']):
                 # New version: vacate the main spot, requalify from
                 # access. Old-version battles stop counting because
@@ -161,22 +163,38 @@ def sync_memberships(robots=None):
                 entry.division = DIVISION_ACCESS
                 entry.version_since = now
                 summary['requalified'] += 1
-            entry.active = True
-            entry.ai_built = ai_built
-            entry.owner_id = robot.get('owner_id')
-            entry.owner_username = robot.get('owner_username')
-            entry.author_name = robot.get('author_name')
-            entry.robot_name = robot.get('name')
-            entry.version_id = str(version['id'])
-            entry.version_label = version.get('version_label')
-            entry.url = version.get('url')
-            entry.jar_sha256 = version.get('jar_sha256')
-            entry.updated_at = now
+                changed = True
+            # Write-on-read fix (#157): standings GETs sync, so only
+            # touch fields (and updated_at) that actually changed;
+            # an unchanged membership must not rewrite the row or
+            # force a commit on every cache window / scheduler tick.
+            fields = {
+                'active': True,
+                'ai_built': ai_built,
+                'owner_id': robot.get('owner_id'),
+                'owner_username': robot.get('owner_username'),
+                'author_name': robot.get('author_name'),
+                'robot_name': robot.get('name'),
+                'version_id': str(version['id']),
+                'version_label': version.get('version_label'),
+                'url': version.get('url'),
+                'jar_sha256': version.get('jar_sha256'),
+            }
+            dirty = any(getattr(entry, name) != value
+                        for name, value in fields.items())
+            if dirty:
+                for name, value in fields.items():
+                    setattr(entry, name, value)
+                entry.updated_at = now
+                changed = True
+            elif entry in db.session.new:
+                entry.updated_at = now
 
     for entry in entries:
         if (entry.ladder, entry.robot_id) not in wanted and entry.active:
             entry.active = False
             entry.updated_at = now
+            changed = True
             # An ai_built correction moves pipelines: the old specific
             # membership must not keep a main spot if it ever returns.
             robot = eligible.get(entry.robot_id)
@@ -185,7 +203,12 @@ def sync_memberships(robots=None):
                 entry.division = DIVISION_ACCESS
             summary['deactivated'] += 1
 
-    db.session.commit()
+    if changed:
+        db.session.commit()
+    else:
+        # Nothing to persist: end the read transaction without a
+        # write so a guest GET stays read-only (#157).
+        db.session.rollback()
     return summary
 
 
@@ -194,8 +217,12 @@ def try_sync_memberships():
     stored memberships when it does not."""
     try:
         return sync_memberships()
-    except robot_client.RobotServiceError:
-        logger.warning('Public ladder sync skipped: robot-service down')
+    except Exception:
+        # Robot-service down or a DB error during sync: standings
+        # stay readable from stored memberships either way (#157;
+        # previously only RobotServiceError was caught and a DB
+        # error 500'd the guest-readable standings).
+        logger.exception('Public ladder sync skipped')
         db.session.rollback()
         return None
 
@@ -295,13 +322,14 @@ def _counted_battles(ladder, entries_by_robot, records=None,
     return battles
 
 
-def ladder_standings(ladder, records=None):
+def ladder_standings(ladder, records=None, entries=None):
     """Division standings with APS, pairings/battles, provisional flag.
 
     APS/ranking come from domain.aps: ranking uses coverage-adjusted
     APS, provisional means under half the division faced.
     """
-    all_entries = _entries(ladder, active_only=False)
+    all_entries = (entries if entries is not None
+                   else _entries(ladder, active_only=False))
     by_robot = {entry.robot_id: entry for entry in all_entries}
     active = [entry for entry in all_entries if entry.active]
     battles = _counted_battles(ladder, by_robot, records=records)
@@ -393,7 +421,17 @@ def robot_details(ladder, robot_id):
     bullet-damage shares come from the stored BattleResult payloads.
     Returns None when the robot is not an active member of the ladder.
     """
-    standings = ladder_standings(ladder)
+    # Membership check before any battle scan (#157): arbitrary
+    # robot ids used to trigger the full standings scan + sync.
+    # Entries are loaded once and shared with the standings pass;
+    # the per-robot battle query (with result payloads) stays
+    # bounded to this robot instead of loading every payload.
+    all_entries = _entries(ladder, active_only=False)
+    by_robot = {entry.robot_id: entry for entry in all_entries}
+    member = by_robot.get(str(robot_id))
+    if member is None or not member.active:
+        return None
+    standings = ladder_standings(ladder, entries=all_entries)
     rows = {}
     for division_rows in standings['divisions'].values():
         for row in division_rows:
@@ -402,8 +440,6 @@ def robot_details(ladder, robot_id):
     if standing is None:
         return None
 
-    all_entries = _entries(ladder, active_only=False)
-    by_robot = {entry.robot_id: entry for entry in all_entries}
     battles = _counted_battles(ladder, by_robot, robot_id=robot_id)
 
     opponents = {}
@@ -648,8 +684,13 @@ def schedule_battles(producer, config=None, limit=None, sync=True):
     # legit queued 35-round battles expire before they finish.
     stale_before = _utcnow() - timedelta(
         minutes=config.scheduler_pending_expiry_minutes)
+    # Public-ladder battles only (ladder_contexts set, #155): a
+    # private ladder's battles legitimately queue far longer than
+    # the public expiry, and expiring their records here failed
+    # private ladders whose battles were still queued.
     expired = BattleResultRecord.query.filter(
         BattleResultRecord.status == 'pending',
+        BattleResultRecord.ladder_contexts.isnot(None),
         BattleResultRecord.created_at.isnot(None),
         BattleResultRecord.created_at < stale_before).update(
             {'status': 'failed'}, synchronize_session=False)
@@ -663,8 +704,12 @@ def schedule_battles(producer, config=None, limit=None, sync=True):
     # scheduler ticking every minute, topping up to max_pending
     # keeps workers busy back-to-back without flooding Kafka/the
     # executor queue (the overload mode bounded in PR #59).
-    pending = BattleResultRecord.query.filter_by(
-        status='pending').count()
+    # Count public battles only (#155): private/agent pendings are
+    # bounded by their own budgets and must not starve public
+    # scheduling to zero while their queue drains.
+    pending = BattleResultRecord.query.filter(
+        BattleResultRecord.status == 'pending',
+        BattleResultRecord.ladder_contexts.isnot(None)).count()
     limit = min(limit, max(0, config.scheduler_max_pending - pending))
     plan = plan_battles(config, limit)
 
@@ -811,10 +856,13 @@ def init_scheduler_loop(app, producer):
     PUBLIC_LADDER_SCHEDULER_INTERVAL_SECONDS for the running stack.
     Each tick: promotion if due, then top up missing/low pairings.
     """
-    config = LadderConfig.from_env()
-    interval = config.scheduler_interval_seconds
+    interval = LadderConfig.from_env().scheduler_interval_seconds
     if interval <= 0:
         return None
+    # The interval itself is read once (changing it needs a
+    # restart); every other knob is re-read per tick below so env
+    # changes apply to the scheduler the same way they already
+    # applied to API reads (#163).
     owner = uuid4().hex
     was_leader = False
 
@@ -836,18 +884,23 @@ def init_scheduler_loop(app, producer):
                             'Public ladder scheduler leader=%s', leader)
                     was_leader = leader
                     if leader:
+                        config = LadderConfig.from_env()
                         run_promotion(config=config)
                         schedule_battles(producer, config=config)
             except Exception:
                 logger.exception('Public ladder scheduler tick failed')
             elapsed = time.monotonic() - started
+            # Sleep the remainder of the interval, not a full
+            # interval after the tick, so the period does not
+            # drift by tick duration (#163).
+            remaining = max(0.0, interval - elapsed)
             if elapsed > 5:
                 # A tick should be well under a second even at
                 # 60 robots / ~800 battles (profiled locally); if
                 # prod ever shows this, the tick is the CPU spin.
                 logger.info(
                     'Public ladder scheduler tick took %.1fs', elapsed)
-            time.sleep(interval)
+            time.sleep(remaining)
 
     thread = threading.Thread(
         target=loop, name='public-ladder-scheduler', daemon=True)

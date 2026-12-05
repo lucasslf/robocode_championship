@@ -1,6 +1,8 @@
 package lucasslf.battle_service.infra;
 
 import java.io.BufferedReader;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
@@ -35,6 +37,8 @@ import java.util.stream.Stream;
  */
 public interface RecordingStore {
 
+    Logger log = LoggerFactory.getLogger(RecordingStore.class);
+
     /** One stored recording: battle id and when it was written. */
     record RecordingInfo(String battleId, Instant lastModified) {
     }
@@ -58,7 +62,7 @@ public interface RecordingStore {
                         StandardCharsets.UTF_8))) {
             write(battleId, reader.lines().toList());
         } catch (IOException e) {
-            System.err.println("Failed to read recording file for battle "
+            log.error("Failed to read recording file for battle "
                     + battleId + ": " + e);
         }
     }
@@ -100,6 +104,15 @@ public interface RecordingStore {
                 StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS));
     }
 
+    /** Quarantined recordings, oldest first (retention, #162). */
+    default List<RecordingInfo> listQuarantine() {
+        return List.of();
+    }
+
+    /** Delete one quarantined recording (retention, #162). */
+    default void deleteQuarantine(UUID battleId) {
+    }
+
     static String recordingKey(UUID battleId) {
         return "recordings/" + battleId + ".jsonl.gz";
     }
@@ -110,7 +123,11 @@ public interface RecordingStore {
 
     /** Battle id from a {@code recordings/<uuid>.jsonl.gz} key. */
     static String battleIdFromKey(String key) {
-        String prefix = "recordings/";
+        return battleIdFromKey(key, "recordings/");
+    }
+
+    /** Battle id from a {@code <prefix><uuid>.jsonl.gz} key. */
+    static String battleIdFromKey(String key, String prefix) {
         String suffix = ".jsonl.gz";
         if (!key.startsWith(prefix) || !key.endsWith(suffix)) {
             return null;

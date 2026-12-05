@@ -31,7 +31,9 @@ x-logging: &default-logging
 services:
     caddy:
         # Issue #103 container hardening (see docs/security-hardening.md).
-        networks: [frontend]
+        # frontend is internal (#155); caddy-egress is caddy's
+        # only way out (ACME) and in (published 80/443).
+        networks: [frontend, caddy-egress]
         cap_drop: [ALL]
         cap_add: [NET_BIND_SERVICE]
         security_opt: ["no-new-privileges:true"]
@@ -90,6 +92,11 @@ services:
             # Web forwards the browser IP; this service is internal
             # only, so the header cannot be spoofed by clients.
             - TRUST_PROXY_HEADERS=true
+            # Invite-only while testing (default); flip to false in
+            # the host .env at public launch to open registration
+            # (docs/public-launch-checklist.md section 3). Web UI
+            # follows via GET /auth/registration-config.
+            - REGISTRATION_INVITE_REQUIRED=${REGISTRATION_INVITE_REQUIRED:-true}
             - LOGIN_RATE_LIMIT_PER_MINUTE=${LOGIN_RATE_LIMIT_PER_MINUTE:-20}
             - REGISTER_RATE_LIMIT_PER_HOUR=${REGISTER_RATE_LIMIT_PER_HOUR:-20}
             - API_KEY_RATE_LIMIT_PER_MINUTE=${API_KEY_RATE_LIMIT_PER_MINUTE:-600}
@@ -129,6 +136,11 @@ services:
             - PRIVATE_LADDER_MAX_ENTRIES=${PRIVATE_LADDER_MAX_ENTRIES:-32}
             - PRIVATE_LADDER_MAX_BATTLES_PER_PAIRING=${PRIVATE_LADDER_MAX_BATTLES_PER_PAIRING:-10}
             - PRIVATE_LADDER_MAX_BATTLES=${PRIVATE_LADDER_MAX_BATTLES:-500}
+            # Compute budgets (#155): global pending cap + daily
+            # battle-round budgets at private-ladder start.
+            - PRIVATE_LADDER_MAX_PENDING_GLOBAL=${PRIVATE_LADDER_MAX_PENDING_GLOBAL:-512}
+            - PRIVATE_LADDER_DAILY_ROUND_BUDGET_PER_USER=${PRIVATE_LADDER_DAILY_ROUND_BUDGET_PER_USER:-25000}
+            - PRIVATE_LADDER_DAILY_ROUND_BUDGET_GLOBAL=${PRIVATE_LADDER_DAILY_ROUND_BUDGET_GLOBAL:-100000}
         ports: !override []
         volumes: !override
             - championship-data:/data
@@ -152,6 +164,9 @@ services:
             - JAVA_TOOL_OPTIONS=-Xms256m -Xmx1g
             - RECORDING_RETENTION_KEEP_DAYS=${RECORDING_RETENTION_KEEP_DAYS:-30}
             - RECORDING_RETENTION_MAX_RECORDINGS=${RECORDING_RETENTION_MAX_RECORDINGS:-500}
+            - RECORDING_QUARANTINE_KEEP_DAYS=${RECORDING_QUARANTINE_KEEP_DAYS:-90}
+            - RECORDING_QUARANTINE_MAX_RECORDINGS=${RECORDING_QUARANTINE_MAX_RECORDINGS:-100}
+            - RECORDING_CACHE_MAX_BYTES=${RECORDING_CACHE_MAX_BYTES:-67108864}
             # Slice 6: recordings to S3. RECORDING_S3_BUCKET comes
             # from the host .env once the bucket + instance-role IAM
             # exist (docs/aws-auto-deploy.md); until then the app
@@ -205,6 +220,8 @@ services:
             # docker-compose.yml).
             - BATTLE_SANDBOX_FIREWALL=required
             - BATTLE_ALLOW_IN_PROCESS_BATTLES=false
+            - BATTLE_QUEUE_CAPACITY=${BATTLE_QUEUE_CAPACITY:-512}
+            - ROBOT_JAR_CACHE_MAX_BYTES=${ROBOT_JAR_CACHE_MAX_BYTES:-402653184}
             - EVENT_SIGNING_KEYS=${EVENT_SIGNING_KEYS:?set EVENT_SIGNING_KEYS in .env}
             # Slice 6: same S3 recording store as the API role
             # (bucket from host .env; see battle-service above).

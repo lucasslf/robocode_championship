@@ -1,9 +1,12 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 
+import { registrationInviteRequired } from "@/lib/api";
+
 export const metadata: Metadata = { title: "Help" };
 
-export default function HelpPage() {
+export default async function HelpPage() {
+  const inviteRequired = await registrationInviteRequired();
   return (
     <div className="stack">
       <section className="card">
@@ -14,7 +17,11 @@ export default function HelpPage() {
         </p>
         <h2>Getting started</h2>
         <ol>
-          <li>Register with an invite code, then log in.</li>
+          <li>
+            {inviteRequired
+              ? "Register with an invite code, then log in."
+              : "Register an account, then log in."}
+          </li>
           <li>
             Go to <Link href="/robots">My robots</Link> and upload a robot
             jar.
@@ -86,9 +93,9 @@ export default function HelpPage() {
         <h2>Robot tips</h2>
         <ul>
           <li>
-            A robot needs a jar with its class and properties file. The name
-            and version are inferred from the jar unless you override the
-            name.
+            A robot needs a self-contained jar (max 1 MB) with its class
+            and properties file. The name and version are inferred from
+            the jar unless you override the name.
           </li>
           <li>
             Only the active version fights in the public ladders. Private
@@ -100,9 +107,10 @@ export default function HelpPage() {
             include it in their private ladders.
           </li>
           <li>
-            If a jar is rejected, common users see a friendly support
-            message while the detailed reason is logged for admins. Contact
-            support with the robot name and approximate upload time.
+            If a jar is rejected, common users see a friendly message
+            while the detailed reason is logged for admins. Ask the admin
+            who issued your invite to check the log, with the robot name
+            and approximate upload time.
           </li>
         </ul>
       </section>

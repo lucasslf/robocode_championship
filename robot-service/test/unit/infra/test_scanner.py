@@ -50,7 +50,9 @@ def _class_bytes(name='fixtures/Evil', class_refs=(), members=(),
                  method_types=(), declared_fields=(),
                  declared_methods=(), super_name='java/lang/Object',
                  access_flags=0x0021, major=65, minor=0,
-                 method_access=0x0002):
+                 method_access=0x0002, class_annotations=(),
+                 annotation_class_values=(), record_components=(),
+                 signature=None):
     """Minimal .class file bytes referencing exactly what's asked.
 
     members are (owner, name, descriptor) method refs; class_refs are
@@ -93,6 +95,34 @@ def _class_bytes(name='fixtures/Evil', class_refs=(), members=(),
     for descriptor in method_types:
         add(('methodtype', descriptor),
             b'\x10' + struct.pack('>H', utf8(descriptor)))
+    # Class-level attributes naming classes only there (#162):
+    # annotation types, annotation class-literal values, record
+    # component descriptors, generic signatures.
+    class_attributes = []
+    if class_annotations or annotation_class_values:
+        annotations = [
+            struct.pack('>HH', utf8(descriptor), 0)
+            for descriptor in class_annotations]
+        for descriptor in annotation_class_values:
+            annotations.append(struct.pack(
+                '>HHHcH', utf8('Lfixtures/Marker;'), 1,
+                utf8('value'), b'c', utf8(descriptor)))
+        payload = struct.pack('>H', len(annotations)) + b''.join(
+            annotations)
+        class_attributes.append(
+            struct.pack('>HI', utf8('RuntimeVisibleAnnotations'),
+                        len(payload)) + payload)
+    if record_components:
+        payload = struct.pack('>H', len(record_components)) + b''.join(
+            struct.pack('>HHH', utf8(f'c{i}'), utf8(descriptor), 0)
+            for i, descriptor in enumerate(record_components))
+        class_attributes.append(
+            struct.pack('>HI', utf8('Record'), len(payload)) + payload)
+    if signature is not None:
+        payload = struct.pack('>H', utf8(signature))
+        class_attributes.append(
+            struct.pack('>HI', utf8('Signature'), len(payload))
+            + payload)
     field_entries = [
         struct.pack('>HHHH', 0x0002, utf8(f'f{i}'), utf8(descriptor), 0)
         for i, descriptor in enumerate(declared_fields)
@@ -110,7 +140,7 @@ def _class_bytes(name='fixtures/Evil', class_refs=(), members=(),
         struct.pack('>H', 0),  # interfaces
         struct.pack('>H', len(field_entries)), *field_entries,
         struct.pack('>H', len(method_entries)), *method_entries,
-        struct.pack('>H', 0),  # attributes
+        struct.pack('>H', len(class_attributes)), *class_attributes,
     ])
 
 
@@ -791,6 +821,42 @@ class TestDescriptorScanning:
              'Ljava/lang/invoke/MethodType;Ljava/lang/String;'
              '[Ljava/lang/Object;)Ljava/lang/invoke/CallSite;'),
         ]) == []
+
+
+class TestAttributeScanning:
+    """#162: denied classes named only in attributes count."""
+
+    def test_annotation_type(self):
+        findings = _scan_refs(
+            class_annotations=['Ljava/lang/Thread;'])
+        assert any('references java/lang/Thread' in f
+                   for f in findings), findings
+
+    def test_annotation_class_literal_value(self):
+        findings = _scan_refs(
+            annotation_class_values=['Ljava/io/File;'])
+        assert any('references java/io/File' in f
+                   for f in findings), findings
+
+    def test_record_component(self):
+        findings = _scan_refs(
+            record_components=['Ljava/net/Socket;'])
+        assert any('references java/net/Socket' in f
+                   for f in findings), findings
+
+    def test_generic_signature_inner_class(self):
+        findings = _scan_refs(
+            signature='Ljava/util/List<Ljava/io/File;>;')
+        assert any('references java/io/File' in f
+                   for f in findings), findings
+
+    def test_benign_attributes_pass(self):
+        assert _scan_refs(
+            class_annotations=['Ljava/lang/Deprecated;'],
+            annotation_class_values=['Ljava/lang/String;'],
+            record_components=['Ljava/lang/String;'],
+            signature='Ljava/util/List<Ljava/lang/String;>;',
+        ) == []
 
 
 class TestDescriptorScanDoS:

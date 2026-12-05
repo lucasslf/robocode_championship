@@ -1,9 +1,14 @@
 package lucasslf.battle_service.core;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lucasslf.battle_engine.BattleConfig;
 import lucasslf.battle_service.infra.RecordingStore;
+
+import static lucasslf.battle_service.core.SandboxConfig.*;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -47,7 +52,7 @@ import java.util.stream.Stream;
  * fresh sandbox JVM running the engine jar's DemoBattle main, with
  * a scrubbed environment (no inherited env, so no Kafka/Mongo
  * credentials, no JAVA_TOOL_OPTIONS), a heap cap, and a wall-clock
- * deadline scaled by rounds (see {@link #effectiveDeadline})
+ * deadline scaled by rounds (see SandboxConfig.effectiveDeadline)
  * enforced with destroyForcibly. Stdout/stderr/recording
  * go to per-battle temp files with size caps; the supervisor
  * (this class) parses the BattleResult JSON lines, stores the
@@ -116,55 +121,8 @@ import java.util.stream.Stream;
  */
 final class SandboxBattleRunner {
 
-    static final String ENGINE_JAR_ENV = "BATTLE_ENGINE_JAR";
-    static final String DEADLINE_ENV = "BATTLE_DEADLINE_SECONDS";
-    static final String DEADLINE_PER_ROUND_ENV =
-            "BATTLE_DEADLINE_PER_ROUND_SECONDS";
-    static final String XMX_ENV = "BATTLE_SANDBOX_XMX";
-    static final String UID_ENV = "BATTLE_SANDBOX_UID";
-    static final String UID_COUNT_ENV = "BATTLE_SANDBOX_UID_COUNT";
-    static final String NETNS_ENV = "BATTLE_SANDBOX_NETNS";
-    static final String ISOLATION_ENV = "BATTLE_SANDBOX_ISOLATION";
-    static final String JVM_FLAGS_ENV = "BATTLE_SANDBOX_JVM_FLAGS";
-    static final String SECCOMP_PROBE_ENV =
-            "BATTLE_SANDBOX_SECCOMP_PROBE";
-    /** Helper verifying the custom seccomp profile (Dockerfile). */
-    static final String DEFAULT_SECCOMP_PROBE =
-            "/usr/local/bin/seccomp-probe";
-
-    static final String DEFAULT_ENGINE_JAR = "/battle-engine.jar";
-    static final long DEFAULT_DEADLINE_SECONDS = 180;
-    // A 35-round main-division battle between top robots took
-    // ~9s/round on shared CPU (~320s total), so a flat 180s cap
-    // killed every main battle. 25s/round gives 875s for 35
-    // rounds: generous headroom over observed pace, still bounded.
-    static final long DEFAULT_DEADLINE_PER_ROUND_SECONDS = 25;
-    static final String DEFAULT_XMX = "512m";
-    /**
-     * C1-only compilation: the sandbox JVM is short-lived and
-     * CPU-capped, so C2 compiler threads compete with the robots
-     * for the same cores and the optimized code arrives too late
-     * to pay for itself. Benchmarked 2026-12-04 (5-round elite
-     * battle, 1.5 shared CPUs): default tiered ~39s, C1-only
-     * ~31s consistently. Trade-off: robot code runs less
-     * optimized, so within the per-turn CPU budget robots do
-     * somewhat less work than in a long-lived JVM — the budget,
-     * not the JIT, is the throughput lever (design doc).
-     */
-    static final List<String> DEFAULT_JVM_FLAGS =
-            List.of("-XX:TieredStopAtLevel=1");
-    /** Base of the per-battle UID lease pool (Dockerfile user). */
-    static final int DEFAULT_SANDBOX_UID = 10001;
-    /**
-     * Leased UIDs per runner process. Battles beyond the pool size
-     * wait for a lease instead of sharing a UID; the entrypoint
-     * firewalls the whole range, so pool size and firewall range
-     * must agree (both read the same env).
-     */
-    static final int DEFAULT_SANDBOX_UID_COUNT = 64;
-    static final int MAX_SANDBOX_UID_COUNT = 256;
-    /** Stay clear of nobody (65534) and systemd dynamic users. */
-    static final int MAX_SANDBOX_UID = 60000;
+    private static final Logger log =
+            LoggerFactory.getLogger(SandboxBattleRunner.class);
 
     // prlimit caps (slice 5), on top of heap + wall-clock deadline.
     // NPROC counts tasks of the leased sandbox UID (one battle),
@@ -189,15 +147,6 @@ final class SandboxBattleRunner {
     private static final int STDERR_LOG_CHARS = 8192;
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
-
-    enum NetnsMode { AUTO, OFF, REQUIRED }
-
-    /**
-     * AUTO logs degraded isolation loudly and still runs battles
-     * (dev); REQUIRED fails startup and battles closed when a
-     * required control is missing (compose/prod).
-     */
-    enum IsolationMode { AUTO, REQUIRED }
 
     /**
      * How the sandbox gets its network namespace, if at all. The
@@ -314,232 +263,6 @@ final class SandboxBattleRunner {
         this.netnsMode = netnsMode;
         this.isolationMode = isolationMode;
         this.jvmFlags = jvmFlags;
-    }
-
-    static Path engineJarFromEnv(Map<String, String> env) {
-        return Path.of(env.getOrDefault(ENGINE_JAR_ENV, DEFAULT_ENGINE_JAR));
-    }
-
-    /** Base (floor) wall-clock deadline: {@code BATTLE_DEADLINE_SECONDS}. */
-    static Duration deadlineFromEnv(Map<String, String> env) {
-        return positiveSecondsFromEnv(env, DEADLINE_ENV,
-                DEFAULT_DEADLINE_SECONDS);
-    }
-
-    /** Per-round deadline allowance: {@code BATTLE_DEADLINE_PER_ROUND_SECONDS}. */
-    static Duration deadlinePerRoundFromEnv(Map<String, String> env) {
-        return positiveSecondsFromEnv(env, DEADLINE_PER_ROUND_ENV,
-                DEFAULT_DEADLINE_PER_ROUND_SECONDS);
-    }
-
-    private static Duration positiveSecondsFromEnv(
-            Map<String, String> env, String name, long defaultSeconds) {
-        String value = env.get(name);
-        if (value == null || value.isBlank()) {
-            return Duration.ofSeconds(defaultSeconds);
-        }
-        try {
-            long seconds = Long.parseLong(value.trim());
-            if (seconds > 0) {
-                return Duration.ofSeconds(seconds);
-            }
-        } catch (NumberFormatException ignored) {
-            // fall through to the default
-        }
-        System.err.println("WARNING: ignoring invalid " + name
-                + "=" + value + ", using " + defaultSeconds + "s");
-        return Duration.ofSeconds(defaultSeconds);
-    }
-
-    /**
-     * Effective wall-clock deadline for one battle:
-     * {@code max(base, rounds * perRound)}. The base is a floor for
-     * short battles (JVM startup + JIT dominate); the per-round
-     * term keeps long main-division battles (35 rounds, ~320s
-     * observed for top robots on shared CPU) from being killed by
-     * a cap sized for 10-round access battles. Defaults: 10 rounds
-     * -&gt; 250s, 35 rounds -&gt; 875s, 50 rounds -&gt; 1250s.
-     */
-    static Duration effectiveDeadline(Duration base, Duration perRound,
-                                      int rounds) {
-        Duration scaled;
-        try {
-            scaled = perRound.multipliedBy(Math.max(1, rounds));
-        } catch (ArithmeticException overflow) {
-            scaled = Duration.ofSeconds(Long.MAX_VALUE);
-        }
-        return scaled.compareTo(base) > 0 ? scaled : base;
-    }
-
-    /** prlimit CPU-seconds cap derived from the effective deadline. */
-    static long cpuLimitSeconds(Duration deadline) {
-        long seconds = deadline.toSeconds();
-        // Saturate instead of overflowing on absurd env values.
-        return seconds > (Long.MAX_VALUE - 30) / 2
-                ? Long.MAX_VALUE : seconds * 2 + 30;
-    }
-
-    static String xmxFromEnv(Map<String, String> env) {
-        String value = env.get(XMX_ENV);
-        // Only a plain heap size (512m, 1g, ...) is accepted; anything
-        // else could smuggle extra JVM flags into the sandbox.
-        if (value != null && value.trim().matches("[0-9]+[kKmMgG]")) {
-            return value.trim();
-        }
-        if (value != null && !value.isBlank()) {
-            System.err.println("WARNING: ignoring invalid " + XMX_ENV
-                    + "=" + value + ", using " + DEFAULT_XMX);
-        }
-        return DEFAULT_XMX;
-    }
-
-    /**
-     * Extra sandbox JVM flags: unset means {@link #DEFAULT_JVM_FLAGS},
-     * {@code off} means none, otherwise a whitespace-separated list.
-     * Only tuning flags are accepted ({@code -XX:...}, {@code -Xss},
-     * {@code -Xms}); anything that could change what code runs
-     * ({@code -jar}, {@code -cp}, agents, {@code -D} properties)
-     * invalidates the whole value and falls back to the default.
-     * Note {@code -Xverify:none} is deliberately not accepted:
-     * bytecode verification is part of the sandbox's defense
-     * against malformed robot jars, and it measured no faster.
-     */
-    static List<String> jvmFlagsFromEnv(Map<String, String> env) {
-        String value = env.get(JVM_FLAGS_ENV);
-        if (value == null || value.isBlank()) {
-            return DEFAULT_JVM_FLAGS;
-        }
-        String trimmed = value.trim();
-        if (trimmed.equalsIgnoreCase("off")
-                || trimmed.equalsIgnoreCase("none")) {
-            return List.of();
-        }
-        List<String> flags = List.of(trimmed.split("\\s+"));
-        for (String flag : flags) {
-            if (!flag.matches("-XX:[+-]?[A-Za-z][A-Za-z0-9]*"
-                    + "(=[A-Za-z0-9_.,%+-]+)?")
-                    && !flag.matches("-X(ss|ms)[0-9]+[kKmMgG]")) {
-                System.err.println("WARNING: ignoring invalid "
-                        + JVM_FLAGS_ENV + "=" + value
-                        + ", using " + DEFAULT_JVM_FLAGS);
-                return DEFAULT_JVM_FLAGS;
-            }
-        }
-        return flags;
-    }
-
-    /**
-     * Sandbox UID pool base from the environment: unset means the
-     * default unprivileged UID, {@code off} disables the drop
-     * (sandbox runs as the supervisor's UID — loud warning at
-     * startup), a number in [1, {@link #MAX_SANDBOX_UID}] selects
-     * the pool base (leased UIDs double as GIDs). Invalid values
-     * fall back to the default rather than silently disabling
-     * isolation.
-     */
-    static Integer sandboxUidFromEnv(Map<String, String> env) {
-        String value = env.get(UID_ENV);
-        if (value == null || value.isBlank()) {
-            return DEFAULT_SANDBOX_UID;
-        }
-        String trimmed = value.trim();
-        if (trimmed.equalsIgnoreCase("off")
-                || trimmed.equalsIgnoreCase("none")
-                || trimmed.equalsIgnoreCase("disabled")) {
-            return null;
-        }
-        try {
-            // Digits only, no sign/leading zeros: the entrypoint
-            // firewall parses the same env in shell and must agree
-            // on the range exactly.
-            int uid = Integer.parseInt(trimmed);
-            if (trimmed.matches("[1-9][0-9]*")
-                    && uid <= MAX_SANDBOX_UID) {
-                return uid;
-            }
-        } catch (NumberFormatException ignored) {
-            // fall through to the warning + default
-        }
-        System.err.println("WARNING: ignoring invalid " + UID_ENV
-                + "=" + value + ", using " + DEFAULT_SANDBOX_UID);
-        return DEFAULT_SANDBOX_UID;
-    }
-
-    static NetnsMode netnsModeFromEnv(Map<String, String> env) {
-        String value = env.get(NETNS_ENV);
-        if (value == null || value.isBlank()) {
-            return NetnsMode.AUTO;
-        }
-        switch (value.trim().toLowerCase()) {
-            case "auto":
-                return NetnsMode.AUTO;
-            case "off":
-            case "none":
-            case "disabled":
-                return NetnsMode.OFF;
-            case "required":
-                return NetnsMode.REQUIRED;
-            default:
-                System.err.println("WARNING: ignoring invalid " + NETNS_ENV
-                        + "=" + value + ", using auto");
-                return NetnsMode.AUTO;
-        }
-    }
-
-    /**
-     * Per-battle UID pool size: unset means
-     * {@link #DEFAULT_SANDBOX_UID_COUNT}; valid values are
-     * 1..{@link #MAX_SANDBOX_UID_COUNT} (1 = legacy shared UID,
-     * which required isolation rejects). Invalid values fall back
-     * to the default.
-     */
-    static int sandboxUidCountFromEnv(Map<String, String> env) {
-        String value = env.get(UID_COUNT_ENV);
-        if (value == null || value.isBlank()) {
-            return DEFAULT_SANDBOX_UID_COUNT;
-        }
-        try {
-            String trimmed = value.trim();
-            int count = Integer.parseInt(trimmed);
-            if (trimmed.matches("[1-9][0-9]*")
-                    && count <= MAX_SANDBOX_UID_COUNT) {
-                return count;
-            }
-        } catch (NumberFormatException ignored) {
-            // fall through to the warning + default
-        }
-        System.err.println("WARNING: ignoring invalid " + UID_COUNT_ENV
-                + "=" + value + ", using " + DEFAULT_SANDBOX_UID_COUNT);
-        return DEFAULT_SANDBOX_UID_COUNT;
-    }
-
-    /**
-     * Pool size clamped so the leased range stays within
-     * [1, {@link #MAX_SANDBOX_UID}]. The entrypoint firewall
-     * applies the same clamp to its owner-match range.
-     */
-    static int effectiveSandboxUidCount(Integer base, int count) {
-        if (base == null) {
-            return 0;
-        }
-        return Math.max(0, Math.min(count, MAX_SANDBOX_UID - base + 1));
-    }
-
-    static IsolationMode isolationModeFromEnv(Map<String, String> env) {
-        String value = env.get(ISOLATION_ENV);
-        if (value == null || value.isBlank()) {
-            return IsolationMode.AUTO;
-        }
-        switch (value.trim().toLowerCase()) {
-            case "auto":
-                return IsolationMode.AUTO;
-            case "required":
-                return IsolationMode.REQUIRED;
-            default:
-                System.err.println("WARNING: ignoring invalid "
-                        + ISOLATION_ENV + "=" + value + ", using auto");
-                return IsolationMode.AUTO;
-        }
     }
 
     /**
@@ -693,7 +416,7 @@ final class SandboxBattleRunner {
                     diskQuotaFor(sandboxTempRoot()),
                     SandboxBattleRunner::probeCommand);
             cachedPlanKey = key;
-            System.err.println("SANDBOX ISOLATION: " + cachedPlan.summary());
+            log.warn("SANDBOX ISOLATION: " + cachedPlan.summary());
         }
         return cachedPlan;
     }
@@ -1046,26 +769,6 @@ final class SandboxBattleRunner {
     }
 
     /**
-     * Seccomp-probe helper path from the environment: unset means
-     * {@link #DEFAULT_SECCOMP_PROBE} (installed by the Dockerfile),
-     * {@code off} disables the check (custom profile then never
-     * verifies, so required isolation fails closed).
-     */
-    static Path seccompProbeFromEnv(Map<String, String> env) {
-        String value = env.get(SECCOMP_PROBE_ENV);
-        if (value == null || value.isBlank()) {
-            return Path.of(DEFAULT_SECCOMP_PROBE);
-        }
-        String trimmed = value.trim();
-        if (trimmed.equalsIgnoreCase("off")
-                || trimmed.equalsIgnoreCase("none")
-                || trimmed.equalsIgnoreCase("disabled")) {
-            return null;
-        }
-        return Path.of(trimmed);
-    }
-
-    /**
      * Whether the custom seccomp profile is verified in effect:
      * runs the seccomp-probe helper, which exits 0 only if
      * ptrace, process_vm_readv, memfd_create, and execveat all
@@ -1105,7 +808,7 @@ final class SandboxBattleRunner {
                     && output.contains(
                             "custom-profile=verified");
             if (!verified) {
-                System.err.println("WARNING: seccomp-probe did "
+                log.warn("WARNING: seccomp-probe did "
                         + "not verify the custom profile: "
                         + output.strip());
             }
@@ -1392,16 +1095,21 @@ final class SandboxBattleRunner {
     static final class UidPool {
         private final int base;
         private final boolean[] leased;
+        // UIDs whose processes could not be confirmed dead (#162):
+        // never leased again in this process, so a survivor cannot
+        // interfere with the next battle on the same UID.
+        private final boolean[] quarantined;
 
         UidPool(int base, int count) {
             this.base = base;
             this.leased = new boolean[count];
+            this.quarantined = new boolean[count];
         }
 
         synchronized UidLease lease() throws InterruptedException {
             while (true) {
                 for (int i = 0; i < leased.length; i++) {
-                    if (!leased[i]) {
+                    if (!leased[i] && !quarantined[i]) {
                         leased[i] = true;
                         return new UidLease(this, base + i);
                     }
@@ -1416,6 +1124,24 @@ final class SandboxBattleRunner {
                 leased[index] = false;
                 notifyAll();
             }
+        }
+
+        synchronized void quarantine(int uid) {
+            int index = uid - base;
+            if (index >= 0 && index < leased.length) {
+                leased[index] = false;
+                quarantined[index] = true;
+                System.err.println("WARNING: sandbox uid " + uid
+                        + " quarantined; it will not be leased again"
+                        + " by this runner");
+                notifyAll();
+            }
+        }
+
+        synchronized boolean isQuarantined(int uid) {
+            int index = uid - base;
+            return index >= 0 && index < quarantined.length
+                    && quarantined[index];
         }
 
         synchronized int leasedCount() {
@@ -1444,6 +1170,14 @@ final class SandboxBattleRunner {
             if (!closed) {
                 closed = true;
                 pool.release(uid);
+            }
+        }
+
+        /** Release into quarantine instead of back to the pool. */
+        synchronized void quarantine() {
+            if (!closed) {
+                closed = true;
+                pool.quarantine(uid);
             }
         }
     }
@@ -1603,7 +1337,7 @@ final class SandboxBattleRunner {
                         recordingFile, battleId, config,
                         expectedParticipants, stdoutResults);
             } catch (IOException e) {
-                System.err.println("BATTLE " + battleId
+                log.warn("BATTLE " + battleId
                         + " INVALID RECORDING: " + e.getMessage());
                 // Slice 6: keep the rejected recording under
                 // quarantine/ for anti-cheat review instead of
@@ -1627,15 +1361,22 @@ final class SandboxBattleRunner {
             // only with a unique lease (pool size >= 2); with a
             // single shared UID it could kill another battle, so
             // degraded mode relies on process-group cleanup alone.
+            int survivors = 0;
             if (lease != null && plan.sandboxUidCount() >= 2) {
-                killProcessesWithUid(lease.uid);
+                survivors = killProcessesWithUid(lease.uid);
                 cleanupSandboxOwnedFiles(lease.uid);
             }
             if (tempDir != null) {
                 deleteRecursively(tempDir);
             }
             if (lease != null) {
-                lease.close();
+                // Survivors could not be confirmed dead (#162):
+                // never hand this UID to another battle.
+                if (survivors > 0) {
+                    lease.quarantine();
+                } else {
+                    lease.close();
+                }
             }
         }
     }
@@ -1929,7 +1670,11 @@ final class SandboxBattleRunner {
         }
     }
 
-    private static String readTail(Path file, int maxBytes) {
+     * Last {@code maxBytes} of a file, seek-read (#162): poll caps
+     * are 16 MiB but prlimit fsize is 256 MiB, so a flood between
+     * polls must not land whole in supervisor heap.
+     */
+    static String readTail(Path file, int maxBytes) {
         try {
             long size = sizeNoFollow(file);
             if (size < 0) {
@@ -1950,6 +1695,26 @@ final class SandboxBattleRunner {
                     StandardCharsets.UTF_8);
         } catch (IOException e) {
             return "";
+        }
+    }
+
+    /** Lines of a file at most {@code maxBytes}, else IOException.
+     * NOFOLLOW (#156): sandbox-writable files are never read
+     * through a symlink. */
+    static List<String> readLinesCapped(Path file, long maxBytes)
+            throws IOException {
+        long size = sizeNoFollow(file);
+        if (size < 0) {
+            throw new IOException(file + " is not a regular file");
+        }
+        if (size > maxBytes) {
+            throw new IOException(file.getFileName() + " is " + size
+                    + " bytes, over the " + maxBytes + " byte cap");
+        }
+        try (BufferedReader reader = new BufferedReader(
+                new InputStreamReader(openNoFollow(file),
+                        StandardCharsets.UTF_8))) {
+            return reader.lines().toList();
         }
     }
 
@@ -1998,7 +1763,7 @@ final class SandboxBattleRunner {
             Files.setAttribute(tempDir, "unix:gid", leasedUid);
         } catch (Exception e) {
             // Group ownership is cosmetic next to the 0700 mode.
-            System.err.println("WARNING: could not chgrp sandbox temp dir "
+            log.warn("WARNING: could not chgrp sandbox temp dir "
                     + tempDir + ": " + e);
         }
     }
@@ -2020,7 +1785,7 @@ final class SandboxBattleRunner {
             try {
                 Files.setAttribute(copy, "unix:gid", leasedUid);
             } catch (Exception e) {
-                System.err.println("WARNING: could not chgrp sandbox jar "
+                log.warn("WARNING: could not chgrp sandbox jar "
                         + copy + ": " + e);
             }
         }
@@ -2040,7 +1805,7 @@ final class SandboxBattleRunner {
                     PosixFilePermission.OWNER_READ,
                     PosixFilePermission.OWNER_WRITE));
         } catch (Exception e) {
-            System.err.println("WARNING: could not tighten robot jar "
+            log.warn("WARNING: could not tighten robot jar "
                     + jar + " permissions: " + e);
         }
         Path parent = jar.toAbsolutePath().getParent();
@@ -2052,7 +1817,7 @@ final class SandboxBattleRunner {
                         PosixFilePermission.OWNER_WRITE,
                         PosixFilePermission.OWNER_EXECUTE));
             } catch (Exception e) {
-                System.err.println("WARNING: could not tighten jar "
+                log.warn("WARNING: could not tighten jar "
                         + "cache dir " + parent + ": " + e);
             }
         }
@@ -2066,13 +1831,13 @@ final class SandboxBattleRunner {
         // lose the BattleFinished event.
         try {
             if (!isRegularNoFollow(recordingFile)) {
-                System.err.println("BATTLE " + battleId
+                log.warn("BATTLE " + battleId
                         + ": sandbox wrote no recording");
                 return;
             }
             long size = sizeNoFollow(recordingFile);
             if (size > MAX_RECORDING_BYTES) {
-                System.err.println("BATTLE " + battleId + ": recording of "
+                log.warn("BATTLE " + battleId + ": recording of "
                         + size + " bytes exceeds cap " + MAX_RECORDING_BYTES
                         + "; not stored");
                 return;
@@ -2081,7 +1846,7 @@ final class SandboxBattleRunner {
             // recording is never loaded into memory here.
             recordingStore.writeFile(battleId, recordingFile);
         } catch (Exception e) {
-            System.err.println("BATTLE " + battleId
+            log.warn("BATTLE " + battleId
                     + ": failed to store recording: " + e);
         }
     }
@@ -2095,7 +1860,7 @@ final class SandboxBattleRunner {
         try {
             recordingStore.quarantine(battleId, recordingFile);
         } catch (Exception e) {
-            System.err.println("BATTLE " + battleId
+            log.warn("BATTLE " + battleId
                     + ": failed to quarantine recording: " + e);
         }
     }
@@ -2174,7 +1939,8 @@ final class SandboxBattleRunner {
                 // files; once a second is plenty next to the tmpfs
                 // cap that bounds total writes between checks.
                 if (++tick % 4 == 0
-                        && diskUsageExceeded(workDir, maxDiskBytes)) {
+                        && diskUsageExceeded(workDir, maxDiskBytes,
+                                sandboxUid)) {
                     diskQuotaExceeded = true;
                     killProcessTree(process, processGroup, sandboxUid);
                     break;
@@ -2209,7 +1975,7 @@ final class SandboxBattleRunner {
             outputTooLarge = true;
         }
         if (!diskQuotaExceeded
-                && diskUsageExceeded(workDir, maxDiskBytes)) {
+                && diskUsageExceeded(workDir, maxDiskBytes, sandboxUid)) {
             diskQuotaExceeded = true;
         }
         return new ProcessOutcome(process.exitValue(), timedOut,
@@ -2310,7 +2076,7 @@ final class SandboxBattleRunner {
         if (remaining.isEmpty()) {
             return;
         }
-        System.err.println("WARNING: sandbox left " + remaining.size()
+        log.warn("WARNING: sandbox left " + remaining.size()
                 + " descendant process(es) behind; killing them");
         for (ProcessHandle handle : remaining) {
             handle.destroy();
@@ -2415,36 +2181,47 @@ final class SandboxBattleRunner {
     /**
      * Final UID sweep before a lease is released: kill anything
      * still running as the leased UID (e.g. a daemon that
-     * setsid'd out of the battle's process group). Only safe
-     * with a unique lease; run() gates on pool size >= 2.
+     * setsid'd out of the battle's process group), looping until
+     * none are alive (#162): a process forking during one sweep
+     * could survive it and live into the next lease of the UID.
+     * Returns how many processes are still alive after bounded
+     * rounds; the caller quarantines the lease when that is
+     * non-zero. Only safe with a unique lease; run() gates on
+     * pool size >= 2.
      */
     static int killProcessesWithUid(int uid) {
-        List<ProcessHandle> handles = processesWithUid(uid);
-        if (handles.isEmpty()) {
+        int initial = processesWithUid(uid).size();
+        if (initial == 0) {
             return 0;
         }
-        System.err.println("WARNING: " + handles.size()
+        log.warn("WARNING: " + initial
                 + " process(es) still running as sandbox uid " + uid
                 + " after battle; killing them");
-        for (ProcessHandle handle : handles) {
-            handle.destroy();
-        }
-        long deadlineNanos = System.nanoTime()
-                + TimeUnit.SECONDS.toNanos(2);
-        while (System.nanoTime() < deadlineNanos
-                && handles.stream()
-                        .anyMatch(SandboxBattleRunner::isProcessAlive)) {
-            try {
-                Thread.sleep(50);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                break;
+        for (int round = 0; round < 3; round++) {
+            List<ProcessHandle> handles = processesWithUid(uid);
+            if (handles.isEmpty()) {
+                return 0;
+            }
+            for (ProcessHandle handle : handles) {
+                if (round == 0) {
+                    handle.destroy();
+                } else {
+                    handle.destroyForcibly();
+                }
+            }
+            long deadlineNanos = System.nanoTime()
+                    + TimeUnit.SECONDS.toNanos(2);
+            while (System.nanoTime() < deadlineNanos
+                    && !processesWithUid(uid).isEmpty()) {
+                try {
+                    Thread.sleep(50);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return processesWithUid(uid).size();
+                }
             }
         }
-        for (ProcessHandle handle : processesWithUid(uid)) {
-            handle.destroyForcibly();
-        }
-        return handles.size();
+        return processesWithUid(uid).size();
     }
 
     private static List<ProcessHandle> processesWithUid(int uid) {
@@ -2524,6 +2301,19 @@ final class SandboxBattleRunner {
      * followed; files vanishing mid-walk are ignored.
      */
     static boolean diskUsageExceeded(Path dir, long maxBytes) {
+        return diskUsageExceeded(dir, maxBytes, null);
+    }
+
+    /**
+     * Temp-dir quota plus, when a UID is leased, bytes the sandbox
+     * wrote outside its temp dir into the shared scratch areas
+     * (/tmp, /dev/shm) (#162): the quota walk alone never saw
+     * those, so a file-capable robot could fill the shared tmpfs
+     * uncounted. Scratch entries inside the temp dir are already
+     * counted by the walk and skipped here.
+     */
+    static boolean diskUsageExceeded(Path dir, long maxBytes,
+                                     Integer sandboxUid) {
         long total = 0;
         int entries = 0;
         try (Stream<Path> walk = Files.walk(dir)) {
@@ -2553,7 +2343,78 @@ final class SandboxBattleRunner {
         } catch (Exception e) {
             return false;
         }
+        if (sandboxUid != null) {
+            total += scratchBytesOwnedBy(sandboxUid, dir,
+                    maxBytes - total);
+            if (total > maxBytes) {
+                return true;
+            }
+        }
         return total > maxBytes;
+    }
+
+    /**
+     * Regular-file bytes owned by {@code uid} under /tmp and
+     * /dev/shm, excluding {@code excludeDir} (the battle temp dir,
+     * counted by the quota walk). Stops early past {@code budget}.
+     */
+    static long scratchBytesOwnedBy(int uid, Path excludeDir,
+                                    long budget) {
+        long total = 0;
+        Path excluded = excludeDir == null ? null
+                : excludeDir.toAbsolutePath().normalize();
+        for (Path scratch : List.of(Path.of("/tmp"), Path.of("/dev/shm"))) {
+            List<Path> topLevel;
+            try (Stream<Path> entries = Files.list(scratch)) {
+                topLevel = entries.toList();
+            } catch (Exception e) {
+                continue;
+            }
+            for (Path entry : topLevel) {
+                Path absolute = entry.toAbsolutePath().normalize();
+                if (excluded != null && absolute.equals(excluded)) {
+                    continue;
+                }
+                try {
+                    Object owner = Files.getAttribute(entry,
+                            "unix:uid", LinkOption.NOFOLLOW_LINKS);
+                    if (!Integer.valueOf(uid).equals(owner)) {
+                        continue;
+                    }
+                } catch (Exception ignored) {
+                    continue;
+                }
+                try (Stream<Path> walk = Files.walk(entry)) {
+                    var iterator = walk
+                            .limit(MAX_BATTLE_DISK_ENTRIES + 1L)
+                            .iterator();
+                    while (iterator.hasNext()) {
+                        Path path = iterator.next();
+                        if (excluded != null && path.toAbsolutePath()
+                                .normalize().startsWith(excluded)) {
+                            continue;
+                        }
+                        try {
+                            BasicFileAttributes attributes =
+                                    Files.readAttributes(path,
+                                            BasicFileAttributes.class,
+                                            LinkOption.NOFOLLOW_LINKS);
+                            if (attributes.isRegularFile()) {
+                                total += attributes.size();
+                                if (total > budget) {
+                                    return total;
+                                }
+                            }
+                        } catch (IOException ignored) {
+                            // Vanished mid-walk.
+                        }
+                    }
+                } catch (Exception ignored) {
+                    // Entry vanished or unreadable.
+                }
+            }
+        }
+        return total;
     }
 
     private static long sizeOf(Path file) {
@@ -2561,7 +2422,7 @@ final class SandboxBattleRunner {
     }
 
     private static String stderrSuffix(Path stderrFile) {
-        String stderr = readTail(stderrFile, 64 * 1024);
+        String stderr = readTail(stderrFile, STDERR_LOG_CHARS * 4);
         if (stderr.isBlank()) {
             return "";
         }

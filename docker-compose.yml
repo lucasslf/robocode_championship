@@ -88,6 +88,10 @@ services:
             # AUTH_SECRET_KEY (32+ chars); ADMIN_* seed first admin.
             - AUTH_SECRET_KEY=${AUTH_SECRET_KEY:-}
             - AUTH_SIGNING_PRIVATE_KEY=${AUTH_SIGNING_PRIVATE_KEY:-}
+            # Invite-only registration while testing; set false in
+            # .env to open registration (public launch). The web UI
+            # reads the gate from GET /auth/registration-config.
+            - REGISTRATION_INVITE_REQUIRED=${REGISTRATION_INVITE_REQUIRED:-true}
             # Kafka event signing (issue #83): dev-only default
             # keys; production requires real ones via .env.
             - EVENT_SIGNING_KEYS=${EVENT_SIGNING_KEYS:-championship-service=dev-championship-secret-change-me,battle-service=dev-battle-secret-change-me-0000,robot-service=dev-robot-secret-change-me-00000}
@@ -153,7 +157,9 @@ services:
 
 
     web:
-        networks: [frontend, backend]
+        # host-access is dev-only (published 3000; frontend is
+        # internal since #155) and removed by the prod override.
+        networks: [frontend, backend, host-access]
         image: lucasslf/web:${IMAGE_TAG:-local}
         build:
             context: ./web/
@@ -274,14 +280,19 @@ services:
                 condition: service_completed_successfully
 
 # Segmented networks (issue #103): a compromised container only
-# reaches what it needs. frontend: caddy<->web (prod). backend:
-# web/championship -> robot/championship/battle APIs. events:
-# Kafka producers/consumers. db: robot-service<->MySQL only.
-# mongo: battle roles<->Mongo only. jars: runner fetches jars
-# from robot-service (cannot reach web/championship). egress:
-# battle roles reach S3/IMDS; everything else internal-only.
+# reaches what it needs. frontend: caddy<->web (prod), internal
+# so web has no egress at all (#155: IMDS unreachable from web).
+# caddy-egress: caddy only, for ACME/inbound; the deploy host
+# firewall drops container traffic to IMDS except from egress.
+# backend: web/championship -> robot/championship/battle APIs.
+# events: Kafka producers/consumers. db: robot-service<->MySQL
+# only. mongo: battle roles<->Mongo only. jars: runner fetches
+# jars from robot-service (cannot reach web/championship).
+# egress: battle roles reach S3/IMDS; everything else internal.
 networks:
     frontend:
+        internal: true
+    caddy-egress:
     backend:
         internal: true
     events:

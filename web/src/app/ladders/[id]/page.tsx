@@ -3,6 +3,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 
 import { startLadderAction } from "@/app/actions";
+import { AutoRefresh } from "@/components/AutoRefresh";
 import { ChampionshipResultsView } from "@/components/ChampionshipResultsView";
 import { SubmitButton } from "@/components/SubmitButton";
 import {
@@ -22,8 +23,8 @@ export default async function LadderPage({
   params: Promise<{ id: string }>;
   searchParams: Promise<{ error?: string; started?: string }>;
 }) {
-  const { user, token } = await requireUser();
   const { id } = await params;
+  const { user, token } = await requireUser(`/ladders/${id}`);
   const { error, started } = await searchParams;
   let payload: ChampionshipResults;
   try {
@@ -56,10 +57,16 @@ export default async function LadderPage({
       </p>
       {error ? <p className="alert error" role="alert">{error}</p> : null}
       {started ? <p className="alert success" role="status">Ladder started.</p> : null}
-      {championship.status === "pending" ? (
-        <p className="alert">
-          Validating robots… refresh in a moment, then start the ladder.
-        </p>
+      {championship.status === "pending" ||
+      championship.status === "started" ? (
+        <>
+          <AutoRefresh />
+          <p className="alert" role="status">
+            {championship.status === "pending"
+              ? "Validating robots… this page refreshes automatically."
+              : "Battles are running… this page refreshes automatically."}
+          </p>
+        </>
       ) : null}
       {canStart ? (
         <form action={startLadderAction.bind(null, id)}>

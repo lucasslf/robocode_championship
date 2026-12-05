@@ -11,8 +11,8 @@ from robot_service.infra.db import db
 from robot_service.infra.errors import ApiError
 from robot_service.infra.scanner import extract_robot_metadata
 from robot_service.infra.upload import (
-    robot_file_sha256, save_robot_file, stored_robot_file_size,
-    uploaded_file_size)
+    delete_robot_file, robot_file_sha256, save_robot_file,
+    stored_robot_file_size, sweep_orphan_files, uploaded_file_size)
 
 
 class RobotError(ApiError):
@@ -137,6 +137,43 @@ def _check_name_available(owner_id, name, exclude_robot_id=None):
             'you already have a robot with that name', status=409)
 
 
+def _validate_metadata(metadata):
+    """Column-width checks before the jar is saved (#162): an
+    overlong version_label/classname used to fail at commit, after
+    save_robot_file, leaving an uncounted orphan jar."""
+    version_label = metadata.get('version_label')
+    if version_label is not None and len(version_label) > 64:
+        raise RobotError(
+            'robot version label must be at most 64 characters')
+    classname = metadata.get('classname')
+    if classname is not None and len(classname) > 255:
+        raise RobotError(
+            'robot classname must be at most 255 characters')
+
+
+def _discard_if_orphan(file_name):
+    """After a failed upload commit, remove the saved jar unless a
+    DB row references it (#162). Repository.save emits Kafka after
+    commit, so an emit failure must not delete a live jar."""
+    db.session.rollback()
+    referenced = db.session.execute(
+        db.select(db.func.count(RobotVersion.id)).where(
+            RobotVersion.file_name == file_name)).scalar_one()
+    if not referenced:
+        delete_robot_file(file_name)
+
+
+def sweep_orphan_robot_files():
+    """Startup orphan sweep (#162): stored jars no robot/version
+    row references, past a grace period, are removed so they
+    cannot accumulate outside the storage quota."""
+    known = set(db.session.execute(
+        db.select(RobotVersion.file_name)).scalars())
+    known.update(db.session.execute(
+        db.select(Robot.file_name)).scalars())
+    return sweep_orphan_files(known)
+
+
 def add_robot(owner, data, file, author_name=None):
     """Create a robot from an uploaded jar. The jar is required and
     has already passed the malicious-code scan in the API layer.
@@ -157,47 +194,54 @@ def add_robot(owner, data, file, author_name=None):
             'original author must always be clear')
     owner_id = owner.id if owner is not None else None
     metadata = extract_robot_metadata(file)
+    _validate_metadata(metadata)
     name = _validate_name(data.get('name') or metadata['name'])
+    # Parse every fallible field before saving the jar (#162).
+    ladder_participation = (
+        parse_bool(data['ladder_participation'], 'ladder_participation')
+        if 'ladder_participation' in data else True)
+    private_ladder_allowed = (
+        parse_bool(data['private_ladder_allowed'],
+                   'private_ladder_allowed')
+        if 'private_ladder_allowed' in data else True)
     _check_name_available(owner_id, name)
     _check_robot_quota(owner_id)
     _check_storage_quota(owner_id, uploaded_file_size(file))
 
     file_name = save_robot_file(file)
-    robot = Robot(
-        name=name,
-        file_name=file_name,
-        owner_id=owner_id,
-        author_name=author_name,
-        ai_built=ai_built,
-        ladder_participation=(
-            parse_bool(data['ladder_participation'],
-                       'ladder_participation')
-            if 'ladder_participation' in data else True),
-        private_ladder_allowed=(
-            parse_bool(data['private_ladder_allowed'],
-                       'private_ladder_allowed')
-            if 'private_ladder_allowed' in data else True),
-    )
-    version = RobotVersion(
-        robot=robot,
-        version_label=metadata['version_label'],
-        classname=metadata['classname'],
-        file_name=file_name,
-        jar_sha256=robot_file_sha256(file_name),
-        is_active=True,
-    )
-    db.session.add(version)
-    Repository.save(robot)
+    try:
+        robot = Robot(
+            name=name,
+            file_name=file_name,
+            owner_id=owner_id,
+            author_name=author_name,
+            ai_built=ai_built,
+            ladder_participation=ladder_participation,
+            private_ladder_allowed=private_ladder_allowed,
+        )
+        version = RobotVersion(
+            robot=robot,
+            version_label=metadata['version_label'],
+            classname=metadata['classname'],
+            file_name=file_name,
+            jar_sha256=robot_file_sha256(file_name),
+            is_active=True,
+        )
+        db.session.add(version)
+        Repository.save(robot)
+    except Exception:
+        _discard_if_orphan(file_name)
+        raise
     return robot
 
 
 def get_robots(owner_id=None, ai_built=None):
-    robots = Repository.get()
     if owner_id is not None:
-        robots = [r for r in robots if str(r.owner_id) == str(owner_id)]
-    if ai_built is not None:
-        robots = [r for r in robots if bool(r.ai_built) == ai_built]
-    return robots
+        try:
+            owner_id = UUID(str(owner_id))
+        except ValueError:
+            return []  # no robot has a malformed owner id
+    return Repository.list(owner_id=owner_id, ai_built=ai_built)
 
 
 def get_robot(robot_id):
@@ -327,21 +371,26 @@ def add_version(user, robot_id, file, activate=True, auth_method=None):
     _check_version_quota(robot)
     _check_storage_quota(robot.owner_id, uploaded_file_size(file))
     metadata = extract_robot_metadata(file)
+    _validate_metadata(metadata)
     file_name = save_robot_file(file)
-    version = RobotVersion(
-        robot=robot,
-        version_label=metadata['version_label'],
-        classname=metadata['classname'],
-        file_name=file_name,
-        jar_sha256=robot_file_sha256(file_name),
-        is_active=False,
-    )
-    db.session.add(version)
-    if activate:
-        _activate(robot, version)
-        Repository.save(robot)  # re-emits RobotCreated with new jar
-    else:
-        Repository.commit()
+    try:
+        version = RobotVersion(
+            robot=robot,
+            version_label=metadata['version_label'],
+            classname=metadata['classname'],
+            file_name=file_name,
+            jar_sha256=robot_file_sha256(file_name),
+            is_active=False,
+        )
+        db.session.add(version)
+        if activate:
+            _activate(robot, version)
+            Repository.save(robot)  # re-emits RobotCreated with new jar
+        else:
+            Repository.commit()
+    except Exception:
+        _discard_if_orphan(file_name)
+        raise
     return version
 
 
@@ -397,6 +446,30 @@ def _activate(robot, version):
 def list_versions(robot_id):
     robot = get_robot(robot_id)
     return list(robot.versions)
+
+
+def list_versions_for_robots(robot_ids):
+    """Versions for many robots in one query (#163: the new-ladder
+    page used to fetch versions per robot, N+1). Returns
+    {robot_id: [versions]}; unknown/deleted robots are absent."""
+    ids = []
+    for value in robot_ids or []:
+        try:
+            ids.append(UUID(str(value)))
+        except ValueError:
+            continue
+    if not ids:
+        return {}
+    live = {robot.id for robot in Repository.get(ids)}
+    grouped = {}
+    versions = db.session.execute(
+        db.select(RobotVersion)
+        .where(RobotVersion.robot_id.in_(live))
+        .order_by(RobotVersion.created_at)
+    ).scalars().all()
+    for version in versions:
+        grouped.setdefault(str(version.robot_id), []).append(version)
+    return grouped
 
 
 def delete_robot(user, robot_id, auth_method=None):

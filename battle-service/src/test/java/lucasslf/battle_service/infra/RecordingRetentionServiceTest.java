@@ -129,4 +129,28 @@ class RecordingRetentionServiceTest {
         assertFalse(store.exists(oldBattle));
         assertTrue(store.exists(newBattle));
     }
+
+    /** #162: quarantined recordings are pruned under their own
+     * policy instead of accumulating forever. */
+    @Test
+    void pruneDeletesExpiredQuarantine(@TempDir Path dir)
+            throws Exception {
+        FileSystemRecordingStore store = new FileSystemRecordingStore(dir);
+        UUID oldBattle = UUID.randomUUID();
+        UUID newBattle = UUID.randomUUID();
+        Path recording = dir.resolve("recording.jsonl");
+        Files.writeString(recording, "{\"type\":\"battle_started\"}\n");
+        store.quarantine(oldBattle, recording);
+        store.quarantine(newBattle, recording);
+        Files.setLastModifiedTime(
+                dir.resolve("quarantine/" + oldBattle + ".jsonl.gz"),
+                FileTime.from(Instant.now().minus(Duration.ofDays(120))));
+
+        RecordingRetentionService service =
+                new RecordingRetentionService(store, 30, 500, 90, 100);
+        service.prune();
+        assertEquals(1, store.listQuarantine().size());
+        assertEquals(newBattle.toString(),
+                store.listQuarantine().get(0).battleId());
+    }
 }

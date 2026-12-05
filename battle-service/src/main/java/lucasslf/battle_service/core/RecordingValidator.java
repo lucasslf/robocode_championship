@@ -1418,7 +1418,8 @@ final class RecordingValidator {
                 }
                 checkPaintColor(op, line);
                 for (String field : List.of("x", "y", "x1", "y1", "x2",
-                        "y2", "w", "h", "width", "start", "extent")) {
+                        "y2", "w", "h", "width", "start", "extent",
+                        "fontSize")) {
                     JsonNode value = op.path(field);
                     if (!value.isMissingNode()
                             && (!value.isNumber()
@@ -1451,6 +1452,32 @@ final class RecordingValidator {
                                         > 10_000) {
                             throw fail(line, "paint op " + kind
                                     + " point out of bounds");
+                        }
+                    }
+                }
+                JsonNode dash = op.path("dash");
+                if (!dash.isMissingNode()) {
+                    if (!dash.isArray() || dash.size() > 16) {
+                        throw fail(line, "paint dash over 16 entries");
+                    }
+                    for (JsonNode entry : dash) {
+                        if (!entry.isNumber()
+                                || Math.abs(entry.asDouble()) > 10_000) {
+                            throw fail(line,
+                                    "paint dash entry out of bounds");
+                        }
+                    }
+                }
+                JsonNode clip = op.path("clip");
+                if (!clip.isMissingNode()) {
+                    if (!clip.isArray() || clip.size() != 4) {
+                        throw fail(line, "paint clip not [x,y,w,h]");
+                    }
+                    for (JsonNode entry : clip) {
+                        if (!entry.isNumber()
+                                || Math.abs(entry.asDouble()) > 10_000) {
+                            throw fail(line,
+                                    "paint clip entry out of bounds");
                         }
                     }
                 }
@@ -1489,8 +1516,8 @@ final class RecordingValidator {
             JsonNode color = op.path("color");
             if (!color.isMissingNode()
                     && (!color.isTextual()
-                            || !color.asText().matches("#[0-9a-fA-F]{6}"))) {
-                throw fail(line, "paint color not #rrggbb");
+                            || !color.asText().matches("#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?"))) {
+                throw fail(line, "paint color not #rrggbb[aa]");
             }
         }
 
@@ -1716,7 +1743,7 @@ final class RecordingValidator {
                             .contains(entry.getKey())
                             || !entry.getValue().isTextual()
                             || !entry.getValue().asText()
-                                    .matches("#[0-9a-fA-F]{6}")) {
+                                    .matches("#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?")) {
                         throw fail(line, name + " invalid color "
                                 + entry.getKey());
                     }

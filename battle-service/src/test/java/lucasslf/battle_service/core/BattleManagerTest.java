@@ -45,9 +45,12 @@ class BattleManagerTest {
     KafkaSender messageSender;
 
     private BattleManager manager() {
-        BattleManager manager = new BattleManager();
-        manager.robotRepository = robotRepository;
-        manager.messageSender = messageSender;
+        return manager(null);
+    }
+
+    private BattleManager manager(RecordingStore recordingStore) {
+        BattleManager manager = new BattleManager(
+                robotRepository, messageSender, recordingStore);
         // Tests run without the sandbox engine jar: opt in to
         // in-process mode explicitly (#105 fail-closed default).
         manager.allowInProcessBattles = true;
@@ -215,8 +218,7 @@ class BattleManagerTest {
                 return null;
             }).when(messageSender).sendBattleFinishedEvent(any());
 
-            BattleManager manager = manager();
-            manager.recordingStore = fakeStore;
+            BattleManager manager = manager(fakeStore);
             // Short battle: 2 rounds (seed refreshed per battle
             // by configForBattle; the pinned seed is never used).
             manager.battleConfig = BattleConfig.builder().seed(99).rounds(2).build();
@@ -437,5 +439,47 @@ class BattleManagerTest {
             jar.write(properties.getBytes(StandardCharsets.UTF_8));
             jar.closeEntry();
         }
+    }
+
+    /** #155: the battle queue is bounded; excess work is rejected
+     * instead of queueing unboundedly in heap. */
+    @Test
+    void battleExecutorQueueIsBounded() throws Exception {
+        var executor = BattleManager.newBattleExecutor(1, 1);
+        CountDownLatch running = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        try {
+            executor.submit(() -> {
+                running.countDown();
+                try {
+                    release.await(10, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            });
+            assertTrue(running.await(10, TimeUnit.SECONDS));
+            executor.submit(() -> { });  // fills the 1-slot queue
+            assertThrows(
+                    java.util.concurrent.RejectedExecutionException.class,
+                    () -> executor.submit(() -> { }));
+        } finally {
+            release.countDown();
+            executor.shutdownNow();
+        }
+    }
+
+    /** #155: seen-battle dedupe is capped, not a forever leak. */
+    @Test
+    void seenBattlesAreBoundedAndDeduped() {
+        BattleManager manager = manager();
+        manager.maxSeenBattles = 3;
+        UUID first = UUID.randomUUID();
+        assertTrue(manager.markSeen(first));
+        assertFalse(manager.markSeen(first));
+        for (int i = 0; i < 10; i++) {
+            assertTrue(manager.markSeen(UUID.randomUUID()));
+        }
+        assertTrue(manager.seenBattleCount() <= 3,
+                "seen count " + manager.seenBattleCount());
     }
 }

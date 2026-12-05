@@ -39,6 +39,11 @@ set -uo pipefail
 S="$STUB_STATE"
 if [ "$1" = "inspect" ]; then
   fmt="$3"; container="$4"
+  case "$fmt" in
+    *NetworkSettings*)
+      echo '{"robocode_egress":{"Gateway":"172.20.0.1","IPPrefixLen":16},"robocode_backend":{"Gateway":"172.21.0.1","IPPrefixLen":16}}'
+      exit 0 ;;
+  esac
   dest=$(printf '%s' "$fmt" | grep -o 'Destination "[^"]*"' | cut -d'"' -f2)
   case "$container:$dest" in
     robot-service:/var/files) echo "$S/volumes/robot-files" ;;
@@ -89,6 +94,19 @@ case "$sub" in
     esac ;;
   *) exit 1 ;;
 esac
+EOF
+cat > "$BIN/iptables" <<'EOF'
+#!/usr/bin/env bash
+echo "iptables $*" >> "$STUB_STATE/iptables.log"
+# -C (check rule exists) fails so the jump gets inserted.
+[ "$1" = "-C" ] && exit 1
+exit 0
+EOF
+cat > "$BIN/ip6tables" <<'EOF'
+#!/usr/bin/env bash
+echo "ip6tables $*" >> "$STUB_STATE/iptables.log"
+[ "$1" = "-C" ] && exit 1
+exit 0
 EOF
 chmod +x "$BIN"/*
 export PATH="$BIN:$PATH"
@@ -237,6 +255,22 @@ check "backup abort exits 1" "1" "$?"
 check "backup abort attempts compose up" "yes" \
   "$([ -s "$STATE/up.log" ] && echo yes || echo no)"
 rm -f "$STATE/fail-mysqldump"
+
+# --- drill 8: IMDS firewall rules (#155) ----------------------------
+rm -f "$STATE/iptables.log"
+install_imds_firewall >/dev/null 2>&1
+check "imds firewall allows egress subnet" "yes" \
+  "$(grep -q 'ROBOCODE-IMDS -s 172.20.0.0/16 -d 169.254.169.254/32 -j RETURN' \
+     "$STATE/iptables.log" && echo yes || echo no)"
+check "imds firewall drops other container IMDS traffic" "yes" \
+  "$(grep -q 'ROBOCODE-IMDS -d 169.254.169.254/32 -j DROP' \
+     "$STATE/iptables.log" && echo yes || echo no)"
+check "imds firewall hooked into DOCKER-USER" "yes" \
+  "$(grep -q 'DOCKER-USER 1 -j ROBOCODE-IMDS' \
+     "$STATE/iptables.log" && echo yes || echo no)"
+check "imds firewall drops IPv6 metadata" "yes" \
+  "$(grep -q 'fd00:ec2::254' "$STATE/iptables.log" \
+     && echo yes || echo no)"
 
 if [ "$failures" -gt 0 ]; then
   echo "test-deploy-host: $failures failure(s)" >&2

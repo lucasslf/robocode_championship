@@ -445,28 +445,27 @@ class _ClassInfo:
         self.methods = methods
 
 
-def _skip_members(data, pos):
-    """Skip a fields table.
+def _skip_members(data, pos, utf):
+    """Skip a fields table, collecting what it references.
 
-    Returns (position after it, descriptor constant-pool indices):
-    declared field descriptors name classes (a field of type
-    java/io/File is a reference even with no Class constant).
+    Returns (position after it, descriptor constant-pool indices,
+    classes named in field attributes): declared field descriptors
+    name classes (a field of type java/io/File is a reference even
+    with no Class constant), and so do Signature/annotation
+    attributes (#162).
     """
     (count,) = struct.unpack_from('>H', data, pos)
     pos += 2
     descriptor_indices = []
+    extra_classes = set()
     for _ in range(count):
         _access, _name_index, desc_index = struct.unpack_from(
             '>HHH', data, pos)
         descriptor_indices.append(desc_index)
         pos += 6
-        (attr_count,) = struct.unpack_from('>H', data, pos)
-        pos += 2
-        for _ in range(attr_count):
-            pos += 2  # attribute_name_index
-            (attr_len,) = struct.unpack_from('>I', data, pos)
-            pos += 4 + attr_len
-    return pos, descriptor_indices
+        pos, classes = _parse_attributes(data, pos, utf)
+        extra_classes.update(classes)
+    return pos, descriptor_indices, extra_classes
 
 
 def _descriptor_classes(descriptor):
@@ -510,6 +509,181 @@ def _normalize_class_name(name):
     return stripped
 
 
+def _signature_classes(signature):
+    """Class names in a generic Signature attribute value.
+
+    Signatures nest type arguments (``Ljava/util/List<Ljava/io/
+    File;>;``), so the descriptor scan would capture a mangled
+    outer name and miss the inner one. Linear scan: after ``L``,
+    read the class-name charset until a terminator.
+    """
+    classes = []
+    pos = 0
+    while True:
+        start = signature.find('L', pos)
+        if start < 0:
+            return classes
+        end = start + 1
+        while end < len(signature) and (
+                signature[end].isalnum()
+                or signature[end] in '/_$'):
+            end += 1
+        if end > start + 1:
+            classes.append(signature[start + 1:end])
+        pos = max(end, start + 1)
+
+
+def _parse_element_value(payload, pos, utf, classes, depth=0):
+    """One annotation element_value; returns the new position."""
+    if depth > 32:
+        raise ValueError('annotation nesting too deep')
+    tag = chr(payload[pos])
+    pos += 1
+    if tag in 'BCDFIJSZs':
+        return pos + 2  # const_value_index
+    if tag == 'e':  # enum: type descriptor + constant name
+        (type_index,) = struct.unpack_from('>H', payload, pos)
+        classes.update(_descriptor_classes(utf(type_index)))
+        return pos + 4
+    if tag == 'c':  # class literal: descriptor
+        (class_index,) = struct.unpack_from('>H', payload, pos)
+        classes.update(_descriptor_classes(utf(class_index)))
+        return pos + 2
+    if tag == '@':
+        return _parse_annotation(payload, pos, utf, classes, depth + 1)
+    if tag == '[':
+        (count,) = struct.unpack_from('>H', payload, pos)
+        pos += 2
+        for _ in range(count):
+            pos = _parse_element_value(
+                payload, pos, utf, classes, depth + 1)
+        return pos
+    raise ValueError(f'invalid annotation element tag {tag!r}')
+
+
+def _parse_annotation(payload, pos, utf, classes, depth=0):
+    """One annotation; its type descriptor names a class (#162)."""
+    if depth > 32:
+        raise ValueError('annotation nesting too deep')
+    (type_index, pair_count) = struct.unpack_from('>HH', payload, pos)
+    pos += 4
+    classes.update(_descriptor_classes(utf(type_index)))
+    for _ in range(pair_count):
+        pos += 2  # element_name_index
+        pos = _parse_element_value(payload, pos, utf, classes, depth)
+    return pos
+
+
+def _parse_type_annotation(payload, pos, utf, classes):
+    """One type annotation: variable target_info, type_path, then
+    the annotation itself (JVMS 4.7.20)."""
+    target_type = payload[pos]
+    pos += 1
+    if target_type in (0x00, 0x01, 0x16):
+        pos += 1
+    elif target_type in (0x10, 0x17, 0x42):
+        pos += 2
+    elif target_type in (0x11, 0x12):
+        pos += 2
+    elif target_type in (0x13, 0x14, 0x15):
+        pass
+    elif target_type in (0x40, 0x41):
+        (table_length,) = struct.unpack_from('>H', payload, pos)
+        pos += 2 + 6 * table_length
+    elif target_type in (0x43, 0x44, 0x45, 0x46):
+        pos += 2
+    elif target_type in (0x47, 0x48, 0x49, 0x4A, 0x4B):
+        pos += 3
+    else:
+        raise ValueError(
+            f'invalid type annotation target {target_type:#x}')
+    path_length = payload[pos]
+    pos += 1 + 2 * path_length
+    return _parse_annotation(payload, pos, utf, classes)
+
+
+def _attribute_classes(name, payload, utf):
+    """Classes named by one attribute's payload (#162).
+
+    Annotations, annotation defaults, record components, generic
+    signatures and local-variable type signatures can name a class
+    that appears nowhere else in the constant pool. Attributes not
+    listed here either reference classes through Class constants
+    (Exceptions, InnerClasses, NestMembers, PermittedSubclasses --
+    already counted) or name no classes.
+    """
+    classes = set()
+    if name == 'Signature':
+        (index,) = struct.unpack_from('>H', payload, 0)
+        classes.update(_signature_classes(utf(index)))
+    elif name in ('RuntimeVisibleAnnotations',
+                  'RuntimeInvisibleAnnotations'):
+        (count,) = struct.unpack_from('>H', payload, 0)
+        pos = 2
+        for _ in range(count):
+            pos = _parse_annotation(payload, pos, utf, classes)
+    elif name in ('RuntimeVisibleParameterAnnotations',
+                  'RuntimeInvisibleParameterAnnotations'):
+        pos = 1
+        for _ in range(payload[0]):
+            (count,) = struct.unpack_from('>H', payload, pos)
+            pos += 2
+            for _ in range(count):
+                pos = _parse_annotation(payload, pos, utf, classes)
+    elif name in ('RuntimeVisibleTypeAnnotations',
+                  'RuntimeInvisibleTypeAnnotations'):
+        (count,) = struct.unpack_from('>H', payload, 0)
+        pos = 2
+        for _ in range(count):
+            pos = _parse_type_annotation(payload, pos, utf, classes)
+    elif name == 'AnnotationDefault':
+        _parse_element_value(payload, 0, utf, classes)
+    elif name == 'Record':
+        (count,) = struct.unpack_from('>H', payload, 0)
+        pos = 2
+        for _ in range(count):
+            _name_index, desc_index = struct.unpack_from(
+                '>HH', payload, pos)
+            pos += 4
+            classes.update(_descriptor_classes(utf(desc_index)))
+            pos, nested = _parse_attributes(payload, pos, utf)
+            classes.update(nested)
+    elif name == 'LocalVariableTypeTable':
+        (count,) = struct.unpack_from('>H', payload, 0)
+        pos = 2
+        for _ in range(count):
+            # start_pc, length, name_index, signature_index, index
+            (sig_index,) = struct.unpack_from('>H', payload, pos + 6)
+            classes.update(_signature_classes(utf(sig_index)))
+            pos += 10
+    elif name == 'Code':
+        # max_stack, max_locals, code, exception table, attributes.
+        (code_length,) = struct.unpack_from('>I', payload, 4)
+        pos = 8 + code_length
+        (exception_count,) = struct.unpack_from('>H', payload, pos)
+        pos += 2 + 8 * exception_count
+        _pos, nested = _parse_attributes(payload, pos, utf)
+        classes.update(nested)
+    return classes
+
+
+def _parse_attributes(data, pos, utf):
+    """An attributes table; returns (new position, classes named)."""
+    (count,) = struct.unpack_from('>H', data, pos)
+    pos += 2
+    classes = set()
+    for _ in range(count):
+        (name_index, attr_len) = struct.unpack_from('>HI', data, pos)
+        pos += 6
+        payload = data[pos:pos + attr_len]
+        if len(payload) != attr_len:
+            raise ValueError('truncated attribute')
+        classes.update(
+            _attribute_classes(utf(name_index), payload, utf))
+        pos += attr_len
+    return pos, classes
+
+
 def _parse_class(data):
     """Parse a .class file far enough to list what it references.
 
@@ -532,6 +706,8 @@ def _parse_class_unsafe(data):
     utf8 = {}
     classes = {}  # constant-pool index -> name index
     refs = []  # (class index, name-and-type index)
+    refs_by_index = {}  # constant-pool index -> ref, for MethodHandles
+    method_handle_targets = []  # ref indices named by MethodHandles
     name_and_type = {}  # constant-pool index -> (name index, descriptor index)
     method_type_descriptors = []  # descriptor indices of MethodType constants
     i = 1
@@ -553,6 +729,7 @@ def _parse_class_unsafe(data):
             (class_index, nt_index) = struct.unpack_from('>HH', data, pos)
             pos += 4
             refs.append((class_index, nt_index))
+            refs_by_index[i] = (class_index, nt_index)
         elif tag == 12:  # NameAndType
             (name_index, desc_index) = struct.unpack_from('>HH', data, pos)
             pos += 4
@@ -562,7 +739,12 @@ def _parse_class_unsafe(data):
         elif tag in (5, 6):  # Long / Double: occupy two slots
             pos += 8
             i += 1
-        elif tag == 15:  # MethodHandle
+        elif tag == 15:  # MethodHandle: kind + reference index
+            # Resolve the target into the member set (#162): a
+            # handle to a denied member is a reference to it even
+            # with no invoke instruction naming it.
+            (ref_index,) = struct.unpack_from('>H', data, pos + 1)
+            method_handle_targets.append(ref_index)
             pos += 3
         elif tag == 16:  # MethodType
             (desc_index,) = struct.unpack_from('>H', data, pos)
@@ -591,7 +773,8 @@ def _parse_class_unsafe(data):
     (iface_count,) = struct.unpack_from('>H', data, pos)
     pos += 2 + 2 * iface_count
 
-    pos, declared_descriptors = _skip_members(data, pos)  # fields
+    pos, declared_descriptors, attribute_classes = _skip_members(
+        data, pos, _utf)  # fields
 
     (method_count,) = struct.unpack_from('>H', data, pos)
     pos += 2
@@ -604,12 +787,16 @@ def _parse_class_unsafe(data):
         methods.append((m_access, _utf(m_name_index), _utf(m_desc_index)))
         if m_access & _NATIVE_FLAG:
             native_methods.append(_utf(m_name_index) + _utf(m_desc_index))
-        (attr_count,) = struct.unpack_from('>H', data, pos)
-        pos += 2
-        for _ in range(attr_count):
-            pos += 2
-            (attr_len,) = struct.unpack_from('>I', data, pos)
-            pos += 4 + attr_len
+        pos, method_attribute_classes = _parse_attributes(
+            data, pos, _utf)
+        attribute_classes.update(method_attribute_classes)
+
+    # Class-level attributes (annotations, Record, Signature,
+    # BootstrapMethods, ...). Absent only in truncated files.
+    if pos < len(data):
+        _pos, class_attribute_classes = _parse_attributes(
+            data, pos, _utf)
+        attribute_classes.update(class_attribute_classes)
 
     # Referenced classes come from Class constants (array constants
     # unwrapped) and from every descriptor that names classes:
@@ -619,6 +806,7 @@ def _parse_class_unsafe(data):
     referenced_classes = {
         _normalize_class_name(_class_name(index)) for index in classes
     }
+    referenced_classes.update(attribute_classes)
     # Dedupe by constant-pool index before scanning (#146): tens of
     # thousands of NameAndType/field/method entries can all point at
     # one 65k descriptor, and rescanning it per reference would
@@ -633,7 +821,14 @@ def _parse_class_unsafe(data):
     for desc_index in descriptor_indices:
         referenced_classes.update(_descriptor_classes(_utf(desc_index)))
     members = set()
-    for class_index, nt_index in refs:
+    # MethodHandle targets join the member set (#162); BootstrapMethods
+    # arguments that are handles are covered by the same constants.
+    all_refs = list(refs)
+    for ref_index in method_handle_targets:
+        target = refs_by_index.get(ref_index)
+        if target is not None:
+            all_refs.append(target)
+    for class_index, nt_index in all_refs:
         nt = name_and_type.get(nt_index)
         if nt:
             members.add((
@@ -1179,7 +1374,7 @@ def scan_robot_jar(file, legacy_import=False):
     try:
         file.seek(0)
     except (OSError, ValueError):
-        raise ValueError('uploaded file could not be re-read after scanning')
+        raise RejectedJarError('uploaded file could not be re-read after scanning')
     if len(data) > MAX_JAR_BYTES:
         raise RejectedJarError(
             f'rejected: jar size exceeds the {MAX_JAR_BYTES} byte limit'
@@ -1205,26 +1400,26 @@ def extract_robot_metadata(file):
     try:
         file.seek(0)
     except (OSError, ValueError):
-        raise ValueError('uploaded file could not be re-read')
+        raise RejectedJarError('uploaded file could not be re-read')
     try:
         zf = zipfile.ZipFile(io.BytesIO(data))
     except zipfile.BadZipFile:
-        raise ValueError('not a valid jar file')
+        raise RejectedJarError('not a valid jar file')
     with zf:
         _, props, _ = _find_robot_properties(zf)
         if props is None or isinstance(props, int):
-            raise ValueError(
+            raise RejectedJarError(
                 'jar must contain exactly one .properties file with '
                 'robot.classname')
     classname = _java_trim(props.get('robot.classname') or '')
     if not classname:
-        raise ValueError('the .properties file has no robot.classname')
+        raise RejectedJarError('the .properties file has no robot.classname')
     if len(classname) > MAX_CLASSNAME_CHARS:
-        raise ValueError(
+        raise RejectedJarError(
             f'robot.classname over {MAX_CLASSNAME_CHARS} chars')
     if len(_java_trim(props.get('robot.version') or '')) \
             > MAX_VERSION_CHARS:
-        raise ValueError(f'robot.version over {MAX_VERSION_CHARS} chars')
+        raise RejectedJarError(f'robot.version over {MAX_VERSION_CHARS} chars')
     return {
         'classname': classname,
         'version_label': _java_trim(props.get('robot.version') or '') or None,
