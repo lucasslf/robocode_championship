@@ -21,6 +21,7 @@ from datetime import datetime, timezone
 from sqlalchemy.exc import IntegrityError
 
 from championship_service.data.events import BattleEvent, ChampionshipEvent
+from championship_service.domain import aps as aps_module
 from championship_service.infra.db import db
 
 logger = logging.getLogger(__name__)
@@ -394,9 +395,9 @@ def championship_battles(championship_id):
 def compute_standings(championship, battles):
     """APS standings: per opponent, percent score averaged over opponents.
 
-    Percent score vs an opponent uses summed scores across their battles
-    (100 * own / (own + opponent)); APS is the mean of those percents.
-    Robots with no finished battles get aps=None and rank last.
+    APS/ranking come from domain.aps (shared with public ladders):
+    coverage-adjusted ranking, 0-0 pairings excluded, robots with
+    no defined pairing get aps=None and rank last.
     """
     names = {}
     per_robot = {}
@@ -438,10 +439,6 @@ def compute_standings(championship, battles):
 
     standings = []
     for row in per_robot.values():
-        percents = []
-        for own, opponent in row['vs'].values():
-            total = own + opponent
-            percents.append(100.0 * own / total if total > 0 else 50.0)
         meta = entry_meta.get(row['robot_id'], {})
         standings.append({
             'robot_id': row['robot_id'],
@@ -451,18 +448,12 @@ def compute_standings(championship, battles):
             'version_label': meta.get('version_label'),
             'owner_id': meta.get('owner_id'),
             'robot_name': names.get(row['robot_id']) or meta.get('robot_name'),
-            'aps': round(sum(percents) / len(percents), 2) if percents else None,
-            'pairings': len(row['vs']),
-            'battles': row['battles'],
-            'total_score': row['total_score'],
+            **aps_module.standing_fields(
+                row['vs'], row['battles'], row['total_score'],
+                possible=len(per_robot) - 1),
         })
 
-    standings.sort(key=lambda s: (
-        s['aps'] is None,
-        -(s['aps'] or 0),
-        -s['total_score'],
-        s['robot_id'],
-    ))
+    standings.sort(key=aps_module.sort_key)
     for index, row in enumerate(standings, start=1):
         row['rank'] = index
     return standings

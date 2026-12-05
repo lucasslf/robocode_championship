@@ -45,7 +45,7 @@ export default async function PublicLadderRobotPage({
         <p className="muted">
           {details.ladder_name} · {robot.division} division · rank #
           {robot.rank} · owner {robot.owner_username ?? "—"}
-          {robot.provisional ? " · provisional" : ""}
+          {robot.provisional ? ` · provisional (faced ${robot.pairings} of ${robot.pairings_possible} opponents; rank uses coverage-adjusted APS)` : ""}
         </p>
         <table>
           <tbody>
@@ -54,7 +54,7 @@ export default async function PublicLadderRobotPage({
                 APS
                 <HelpTip
                   label="APS"
-                  text="Average percentage score across opponents. Higher is better."
+                  text="Average percentage score across opponents. Rank uses coverage-adjusted APS, shrunk toward 50 at low pairing coverage."
                 />
               </th>
               <td>
@@ -84,7 +84,7 @@ export default async function PublicLadderRobotPage({
             </tr>
             <tr>
               <th>Pairings</th>
-              <td>{robot.pairings}</td>
+              <td>{robot.pairings}/{robot.pairings_possible}</td>
             </tr>
             <tr>
               <th>Battles</th>

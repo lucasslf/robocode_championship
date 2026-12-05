@@ -1,0 +1,61 @@
+"""Single APS implementation edge cases (#91)."""
+
+from championship_service.domain import aps
+
+
+class TestPairingPercent:
+    def test_normal(self):
+        assert aps.pairing_percent(750, 250) == 75.0
+        assert aps.pairing_percent(0, 100) == 0.0
+        assert aps.pairing_percent(100, 0) == 100.0
+
+    def test_zero_zero_is_undefined(self):
+        assert aps.pairing_percent(0, 0) is None
+        assert aps.pairing_percent(None, None) is None
+
+
+class TestComputeAps:
+    def test_mean_over_opponents(self):
+        assert aps.compute_aps({'a': [750, 250], 'b': [250, 750]}) == 50.0
+
+    def test_zero_zero_pairing_excluded(self):
+        # Previously standings counted 0-0 as 50.0, detail excluded it.
+        assert aps.compute_aps({'a': [750, 250], 'b': [0, 0]}) == 75.0
+
+    def test_no_defined_pairing_is_none(self):
+        assert aps.compute_aps({}) is None
+        assert aps.compute_aps({'a': [0, 0]}) is None
+
+
+class TestCoverageRanking:
+    def test_one_battle_robot_does_not_outrank_proven(self):
+        proven = aps.standing_fields(
+            {f'o{i}': [700, 300] for i in range(49)}, 49, 34300,
+            possible=49)
+        lucky = aps.standing_fields({'o0': [1000, 0]}, 1, 1000,
+                                    possible=49)
+        assert lucky['aps'] == 100.0 and proven['aps'] == 70.0
+        assert lucky['rank_score'] < proven['rank_score']
+        rows = sorted(
+            [{'robot_id': 'lucky', **lucky},
+             {'robot_id': 'proven', **proven}], key=aps.sort_key)
+        assert rows[0]['robot_id'] == 'proven'
+
+    def test_full_coverage_rank_score_equals_aps(self):
+        fields = aps.standing_fields({'a': [750, 250]}, 1, 750,
+                                     possible=1)
+        assert fields['rank_score'] == fields['aps'] == 75.0
+        assert fields['coverage'] == 1.0
+        assert fields['provisional'] is False
+
+    def test_provisional_below_half_coverage(self):
+        fields = aps.standing_fields({'a': [750, 250]}, 1, 750,
+                                     possible=9)
+        assert fields['provisional'] is True
+        assert fields['pairings_possible'] == 9
+
+    def test_no_battles_provisional_and_unranked(self):
+        fields = aps.standing_fields({}, 0, 0, possible=9)
+        assert fields['aps'] is None
+        assert fields['rank_score'] is None
+        assert fields['provisional'] is True
