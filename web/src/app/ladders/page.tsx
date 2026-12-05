@@ -1,7 +1,11 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 
+import { EmptyState, ErrorState } from "@/components/PageState";
 import { ApiError, listMyChampionships, type Championship } from "@/lib/api";
 import { requireUser } from "@/lib/session";
+
+export const metadata: Metadata = { title: "My private ladders" };
 
 export default async function LaddersPage() {
   const { token } = await requireUser();
@@ -27,12 +31,18 @@ export default async function LaddersPage() {
         see them.
       </p>
       {error ? (
-        <section className="card">
-          <p className="alert error">{error}</p>
-        </section>
+        <ErrorState actionHref="/ladders" title={error}>
+          Your private ladders could not be loaded.
+        </ErrorState>
       ) : ladders.length === 0 ? (
         <section className="card">
-          <p>No private ladders yet.</p>
+          <EmptyState
+            actionHref="/ladders/new"
+            actionLabel="Create a private ladder"
+            title="No private ladders yet."
+          >
+            Create one to compare a fixed set of robots privately.
+          </EmptyState>
         </section>
       ) : (
         <div className="grid">

@@ -79,6 +79,10 @@ jobs:
         working-directory: web
         run: npm ci
 
+      - name: Test web
+        working-directory: web
+        run: npm test
+
       - name: Typecheck web
         working-directory: web
         run: npm run typecheck

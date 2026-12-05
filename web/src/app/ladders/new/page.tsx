@@ -1,9 +1,12 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 
 import { createPrivateLadderAction } from "@/app/actions";
 import { EntryPicker } from "@/components/EntryPicker";
 import { HelpTip } from "@/components/HelpTip";
 import { requireUser } from "@/lib/session";
+
+export const metadata: Metadata = { title: "New private ladder" };
 
 export default async function NewLadderPage({
   searchParams,

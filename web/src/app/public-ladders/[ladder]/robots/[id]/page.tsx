@@ -1,14 +1,18 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 
 import { HelpTip } from "@/components/HelpTip";
+import { EmptyState } from "@/components/PageState";
 import {
   ApiError,
   getPublicLadderRobotDetails,
 } from "@/lib/api";
 
+export const metadata: Metadata = { title: "Robot standings detail" };
+
 function percent(value: number | null) {
-  return value === null ? "—" : value.toFixed(2);
+  return value === null ? "—" : value.toFixed(1);
 }
 
 function dateTime(value: string | null) {
@@ -47,6 +51,12 @@ export default async function PublicLadderRobotPage({
           {robot.rank} · owner {robot.owner_username ?? "—"}
           {robot.provisional ? ` · provisional (faced ${robot.pairings} of ${robot.pairings_possible} opponents; rank uses coverage-adjusted APS)` : ""}
         </p>
+        <p className="tip">
+          APS and PWIN compare this robot with each opponent (50 is even).
+          Survival and bullet damage share show where its score comes from.
+          Values are rounded to one decimal; small differences are noise
+          until pairing coverage is high.
+        </p>
         <table>
           <tbody>
             <tr>
@@ -60,7 +70,7 @@ export default async function PublicLadderRobotPage({
               <td>
                 {percent(robot.aps)}
                 {summary.aps_ci !== null
-                  ? ` ±${summary.aps_ci.toFixed(2)}`
+                  ? ` ±${summary.aps_ci.toFixed(1)}`
                   : ""}
               </td>
             </tr>
@@ -75,23 +85,23 @@ export default async function PublicLadderRobotPage({
               <td>{percent(summary.pwin)}</td>
             </tr>
             <tr>
-              <th>Survival</th>
+              <th>Survival<HelpTip label="Survival" text="Share of survival score earned across counted battles. Higher means the robot stays alive longer." /></th>
               <td>{percent(summary.survival)}</td>
             </tr>
             <tr>
-              <th>Bullet damage share</th>
+              <th>Bullet damage share<HelpTip label="Bullet damage share" text="Share of bullet-damage score earned across counted battles. Higher means more of its score comes from shooting." /></th>
               <td>{percent(summary.bullet_damage)}</td>
             </tr>
             <tr>
-              <th>Pairings</th>
+              <th>Pairings<HelpTip label="Pairings" text="Distinct opponents faced out of the division size. Rank is coverage-adjusted until most opponents are faced." /></th>
               <td>{robot.pairings}/{robot.pairings_possible}</td>
             </tr>
             <tr>
-              <th>Battles</th>
+              <th>Battles<HelpTip label="Battles" text="Individual counted battles fought in this ladder." /></th>
               <td>{robot.battles}</td>
             </tr>
             <tr>
-              <th>Total score</th>
+              <th>Total score<HelpTip label="Total score" text="Raw accumulated battle score. APS, not total score, drives rank because totals grow with battle count." /></th>
               <td>{robot.total_score}</td>
             </tr>
             <tr>
@@ -118,16 +128,23 @@ export default async function PublicLadderRobotPage({
       <section className="card" aria-labelledby="opponents-heading">
         <h2 id="opponents-heading">Opponents</h2>
         {opponents.length === 0 ? (
-          <p className="muted">No counted battles yet.</p>
+          <EmptyState
+            title="No counted battles yet."
+            actionHref="/"
+            actionLabel="Back to standings"
+          >
+            Opponent metrics appear after this robot finishes scheduled
+            ladder battles.
+          </EmptyState>
         ) : (
           <table>
             <thead>
               <tr>
                 <th>Opponent</th>
-                <th>APS</th>
-                <th>Survival</th>
-                <th>Bullet dmg</th>
-                <th>Battles</th>
+                <th>APS<HelpTip label="Opponent APS" text="This robot's average percentage score against that opponent; 50 is even." /></th>
+                <th>Survival<HelpTip label="Survival" text="Share of survival score earned across counted battles. Higher means the robot stays alive longer." /></th>
+                <th>Bullet dmg<HelpTip label="Opponent bullet damage" text="Bullet-damage score share against that opponent." /></th>
+                <th>Battles<HelpTip label="Battles" text="Individual counted battles fought in this ladder." /></th>
                 <th>Latest battle</th>
                 <th>Opponent APS</th>
                 <th>Opponent rank</th>

@@ -1,7 +1,10 @@
+import type { Metadata } from "next";
 import { HelpTip } from "@/components/HelpTip";
 import { requireUser } from "@/lib/session";
 
 import { createRobotAction } from "../../actions";
+
+export const metadata: Metadata = { title: "New robot" };
 
 export default async function NewRobotPage({
   searchParams,

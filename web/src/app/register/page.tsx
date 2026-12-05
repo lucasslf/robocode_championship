@@ -1,9 +1,12 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 
 import { getCurrentUser } from "@/lib/session";
 
 import { registerAction } from "../actions";
+
+export const metadata: Metadata = { title: "Register" };
 
 export default async function RegisterPage({
   searchParams,

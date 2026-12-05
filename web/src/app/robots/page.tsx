@@ -1,7 +1,11 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 
+import { EmptyState } from "@/components/PageState";
 import { listRobots } from "@/lib/api";
 import { requireUser } from "@/lib/session";
+
+export const metadata: Metadata = { title: "My robots" };
 
 export default async function RobotsPage({
   searchParams,
@@ -23,7 +27,13 @@ export default async function RobotsPage({
       {deleted ? <p className="alert success">Robot deleted.</p> : null}
       {robots.length === 0 ? (
         <section className="card">
-          <p>No robots yet. Upload a jar to create your first one.</p>
+          <EmptyState
+            actionHref="/robots/new"
+            actionLabel="Upload your first robot"
+            title="No robots yet."
+          >
+            Upload a jar to create your first robot and enter the ladders.
+          </EmptyState>
         </section>
       ) : (
         <div className="grid">

@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 
@@ -10,6 +11,8 @@ import {
   deleteRobotAction,
   updateRobotAction,
 } from "../../actions";
+
+export const metadata: Metadata = { title: "Robot profile" };
 
 export default async function RobotPage({
   params,
