@@ -6,7 +6,9 @@ import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.PosixFilePermission;
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.stream.Stream;
 
@@ -44,6 +46,11 @@ public class FileSystemRecordingStore extends GzippedRecordingStore {
             throws IOException {
         Path target = pathFor(key);
         Files.createDirectories(target.getParent());
+        // Supervisor-only (#85): sandbox UIDs must not read other
+        // battles' recordings from the shared volume. Runner and
+        // API roles both run as root in compose.
+        tightenDirectory(root);
+        tightenDirectory(target.getParent());
         // Write-then-rename in the same directory: a concurrent
         // replay never sees a half-written recording.
         Path temp = Files.createTempFile(
@@ -61,6 +68,24 @@ public class FileSystemRecordingStore extends GzippedRecordingStore {
             }
         } finally {
             Files.deleteIfExists(temp);
+        }
+        try {
+            Files.setPosixFilePermissions(target, EnumSet.of(
+                    PosixFilePermission.OWNER_READ,
+                    PosixFilePermission.OWNER_WRITE));
+        } catch (Exception ignored) {
+            // Non-POSIX filesystem (dev).
+        }
+    }
+
+    private static void tightenDirectory(Path dir) {
+        try {
+            Files.setPosixFilePermissions(dir, EnumSet.of(
+                    PosixFilePermission.OWNER_READ,
+                    PosixFilePermission.OWNER_WRITE,
+                    PosixFilePermission.OWNER_EXECUTE));
+        } catch (Exception ignored) {
+            // Non-POSIX filesystem (dev).
         }
     }
 
