@@ -251,14 +251,29 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
     final CapturingGraphics2D.PaintBuffer paintBuffer =
             new CapturingGraphics2D.PaintBuffer();
     private long consoleChars;
+    private boolean consoleTruncationMarked;
     private long lastPaintRoundTurn = -1;
     private boolean paintDisabled;
-    private final PrintStream consoleOut = new PrintStream(
-            new ConsoleOutputStream(), true, StandardCharsets.UTF_8);
+    /** True once run() has been entered this round (F7). */
+    private volatile boolean runStarted;
+    /** True while onPaint is executing on the robot thread. */
+    private volatile boolean inPaint;
+    private volatile long paintStartCpuNanos = -1;
+    private volatile long paintCpuNanosInPhase;
+    private final PrintStream consoleOut;
 
     /** Line-buffered capture of robot.out into console events. */
     private final class ConsoleOutputStream extends OutputStream {
         private final StringBuilder line = new StringBuilder();
+        // Incremental decoder: a multi-byte UTF-8 sequence split
+        // across writes must not decode to replacement chars (F9).
+        private final java.nio.charset.CharsetDecoder decoder =
+                StandardCharsets.UTF_8.newDecoder()
+                        .onMalformedInput(
+                                java.nio.charset.CodingErrorAction.REPLACE)
+                        .onUnmappableCharacter(
+                                java.nio.charset.CodingErrorAction.REPLACE);
+        private byte[] leftover = new byte[0];
 
         @Override
         public synchronized void write(int b) {
@@ -267,8 +282,20 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
 
         @Override
         public synchronized void write(byte[] bytes, int off, int len) {
-            String text = new String(bytes, off, len,
-                    StandardCharsets.UTF_8);
+            byte[] chunk = new byte[leftover.length + len];
+            System.arraycopy(leftover, 0, chunk, 0, leftover.length);
+            System.arraycopy(bytes, off, chunk, leftover.length, len);
+            java.nio.ByteBuffer in = java.nio.ByteBuffer.wrap(chunk);
+            java.nio.CharBuffer out = java.nio.CharBuffer.allocate(
+                    chunk.length + 2);
+            decoder.decode(in, out, false);
+            leftover = new byte[in.remaining()];
+            in.get(leftover);
+            out.flip();
+            appendText(out.toString());
+        }
+
+        private void appendText(String text) {
             for (int i = 0; i < text.length(); i++) {
                 char c = text.charAt(i);
                 if (c == '\n') {
@@ -282,6 +309,22 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
 
         @Override
         public synchronized void flush() {
+            // A flush mid-line must not split the line into two
+            // console events (F9); only newline / round end emits.
+        }
+
+        /** Emit any partial line (round/battle end). */
+        synchronized void finishLine() {
+            if (leftover.length > 0) {
+                java.nio.CharBuffer out = java.nio.CharBuffer.allocate(
+                        leftover.length + 2);
+                decoder.decode(java.nio.ByteBuffer.wrap(leftover),
+                        out, true);
+                decoder.reset();
+                leftover = new byte[0];
+                out.flip();
+                appendText(out.toString());
+            }
             if (line.length() > 0) {
                 emitLine();
             }
@@ -302,8 +345,19 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
                     return;
                 }
                 if (text.length() + 1L > remaining) {
-                    text = text.substring(0,
-                            (int) Math.max(0, remaining - 1));
+                    // Mark truncation in-band, inside the budget,
+                    // instead of silently dropping the tail (F9).
+                    String marker = "...[console truncated]";
+                    if (!consoleTruncationMarked
+                            && remaining > marker.length() + 1) {
+                        text = text.substring(0, (int) Math.max(0,
+                                remaining - 1 - marker.length()))
+                                + marker;
+                        consoleTruncationMarked = true;
+                    } else {
+                        text = text.substring(0,
+                                (int) Math.max(0, remaining - 1));
+                    }
                 }
                 consoleChars += text.length() + 1L;
             }
@@ -311,8 +365,11 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
         }
     }
 
+    private final ConsoleOutputStream consoleStream =
+            new ConsoleOutputStream();
+
     void flushConsole() {
-        consoleOut.flush();
+        consoleStream.finishLine();
     }
 
     /**
@@ -341,9 +398,18 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
         boolean hasStatus = events.stream()
                 .anyMatch(e -> e instanceof StatusEvent);
         long roundTurn = engine.round * 1_000_000L + engine.turn;
-        if (hasStatus && !paintDisabled && !paintBuffer.exhausted()
+        // F7: never dispatch onPaint before run() starts (state
+        // initialized in run() does not exist yet, and a throw
+        // there must not disable painting), and paint CPU is not
+        // charged to the per-turn budget (old Robocode painted
+        // GUI-side). Gameplay API calls from onPaint are no-ops
+        // via the inPaint guard on the peer mutators.
+        if (hasStatus && runStarted && !paintDisabled
+                && !paintBuffer.exhausted()
                 && roundTurn != lastPaintRoundTurn) {
             lastPaintRoundTurn = roundTurn;
+            inPaint = true;
+            paintStartCpuNanos = currentThreadCpuNanos();
             try {
                 if (robot instanceof robocode.robotinterfaces.IPaintEvents painter) {
                     painter.onPaint(new CapturingGraphics2D(paintBuffer));
@@ -351,12 +417,27 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
             } catch (Throwable t) {
                 paintDisabled = true;
                 engine.recordRobotError(this, t);
+            } finally {
+                long end = currentThreadCpuNanos();
+                if (paintStartCpuNanos >= 0 && end >= paintStartCpuNanos) {
+                    paintCpuNanosInPhase += end - paintStartCpuNanos;
+                }
+                paintStartCpuNanos = -1;
+                inPaint = false;
             }
         }
         List<String> ops = paintBuffer.drain();
         if (!ops.isEmpty()) {
-            engine.recordPaint(this, ops);
+            engine.recordPaint(this, ops, paintBuffer.exhausted());
         }
+    }
+
+    private long currentThreadCpuNanos() {
+        if (!THREAD_MX.isThreadCpuTimeSupported()) {
+            return -1;
+        }
+        return THREAD_MX.getThreadCpuTime(
+                Thread.currentThread().getId());
     }
 
     /** Last robot that damaged this one, and how (bullet/ram/wall/self). */
@@ -374,6 +455,8 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
         this.displayName = version == null ? name : name + " " + version;
         this.version = version;
         this.robotClass = robotClass;
+        this.consoleOut = new PrintStream(
+                consoleStream, true, StandardCharsets.UTF_8);
     }
 
     /**
@@ -424,6 +507,11 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
             interruptiblePriorities.clear();
             lastCustomTestClock = Long.MIN_VALUE;
         }
+        // Painting state is per-round (F7): one transient onPaint
+        // throw must not disable painting for the whole battle.
+        paintDisabled = false;
+        runStarted = false;
+        lastPaintRoundTurn = -1;
         robot.setPeer(this);
         robot.setOut(consoleOut);
     }
@@ -467,6 +555,7 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
             if (!initial.isEmpty()) {
                 dispatchEvents(initial);
             }
+            runStarted = true;
             robot.run();
             // run() returned normally. The old engine keeps
             // dispatching events to a robot whose run() has returned
@@ -706,6 +795,7 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
             cpuPhaseActive = true;
             cpuPhaseStartTurn = engine.turn;
             cpuPhaseStartCpuNanos = threadCpuNanos();
+            paintCpuNanosInPhase = 0;
         }
     }
 
@@ -727,7 +817,20 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
             return false;
         }
         long now = threadCpuNanos();
-        return now >= 0 && now - cpuPhaseStartCpuNanos > budgetNanos;
+        if (now < 0) {
+            return false;
+        }
+        long paintCpu = paintCpuNanosInPhase;
+        if (inPaint && paintStartCpuNanos >= 0) {
+            // Paint in progress right now is not budgeted either;
+            // the wall-clock safety bound still caps a hung paint.
+            long robotThreadCpu = thread == null ? -1
+                    : THREAD_MX.getThreadCpuTime(thread.getId());
+            if (robotThreadCpu >= paintStartCpuNanos) {
+                paintCpu += robotThreadCpu - paintStartCpuNanos;
+            }
+        }
+        return now - cpuPhaseStartCpuNanos - paintCpu > budgetNanos;
     }
 
     /** Robot thread state, for the sleeping/blocked check. */
@@ -1170,6 +1273,7 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
 
     @Override
     public void move(double distance) {
+        if (inPaint) return; // paint-phase guard (F7)
         synchronized (engine.lock) {
             state.moveRemaining = distance;
             state.overDrive = false;
@@ -1179,6 +1283,7 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
 
     @Override
     public void turnBody(double radians) {
+        if (inPaint) return; // paint-phase guard (F7)
         synchronized (engine.lock) {
             state.bodyTurnRemaining = radians;
         }
@@ -1201,6 +1306,7 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
      */
     @Override
     public void turnGun(double radians) {
+        if (inPaint) return; // paint-phase guard (F7)
         synchronized (engine.lock) {
             state.gunTurnRemaining = radians;
         }
@@ -1212,6 +1318,7 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
 
     @Override
     public void turnRadar(double radians) {
+        if (inPaint) return; // paint-phase guard (F7)
         synchronized (engine.lock) {
             state.radarTurnRemaining = radians;
         }
@@ -1220,6 +1327,7 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
 
     @Override
     public void turnAndMove(double turnRadians, double distance) {
+        if (inPaint) return; // paint-phase guard (F7)
         synchronized (engine.lock) {
             state.bodyTurnRemaining = turnRadians;
             state.moveRemaining = distance;
@@ -1230,6 +1338,7 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
 
     @Override
     public void execute() {
+        if (inPaint) return; // paint-phase guard (F7)
         long turnAtCall;
         synchronized (engine.lock) {
             turnAtCall = engine.turn;
@@ -1261,6 +1370,7 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
      */
     @Override
     public void waitFor(Condition condition) {
+        if (inPaint) return; // paint-phase guard (F7)
         boolean satisfied = testWaitCondition(condition);
         Condition previous = waitCondition;
         waitCondition = condition;
@@ -1301,6 +1411,7 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
 
     @Override
     public Bullet fire(double power) {
+        if (inPaint) return null; // paint-phase guard (F7)
         // Blocking fire: queues the shot along the gun heading at
         // call time (except a basic robot's scan-handler fire with
         // gun and radar together, which gets the aim assist), then
@@ -1315,6 +1426,7 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
 
     @Override
     public Bullet setFire(double power) {
+        if (inPaint) return null; // paint-phase guard (F7)
         // Non-blocking fire: the bullet flies along the gun
         // heading at call time (probe-proven 2026-12-02:
         // setTurnGunRight(20) then setFireBullet(1) produces a
@@ -1375,6 +1487,7 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
 
     @Override
     public void stop(boolean overwrite) {
+        if (inPaint) return; // paint-phase guard (F7)
         synchronized (engine.lock) {
             state.stopped = true;
             if (overwrite) {
@@ -1388,6 +1501,7 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
 
     @Override
     public void resume() {
+        if (inPaint) return; // paint-phase guard (F7)
         synchronized (engine.lock) {
             state.stopped = false;
         }
@@ -1405,6 +1519,7 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
 
     @Override
     public void setAdjustGunForBodyTurn(boolean independent) {
+        if (inPaint) return; // paint-phase guard (F7)
         synchronized (engine.lock) {
             state.adjustGunForBodyTurn = independent;
         }
@@ -1412,6 +1527,7 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
 
     @Override
     public void setAdjustRadarForGunTurn(boolean independent) {
+        if (inPaint) return; // paint-phase guard (F7)
         synchronized (engine.lock) {
             state.adjustRadarForGunTurn = independent;
         }
@@ -1419,6 +1535,7 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
 
     @Override
     public void setAdjustRadarForBodyTurn(boolean independent) {
+        if (inPaint) return; // paint-phase guard (F7)
         synchronized (engine.lock) {
             state.adjustRadarForBodyTurn = independent;
         }
@@ -1447,6 +1564,7 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
 
     @Override
     public void setMaxTurnRate(double degreesPerTurn) {
+        if (inPaint) return; // paint-phase guard (F7)
         synchronized (engine.lock) {
             state.maxTurnRateRadians = Math.toRadians(degreesPerTurn);
         }
@@ -1454,6 +1572,7 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
 
     @Override
     public void setMaxVelocity(double velocity) {
+        if (inPaint) return; // paint-phase guard (F7)
         synchronized (engine.lock) {
             state.maxVelocity = Math.min(velocity, robocode.Rules.MAX_VELOCITY);
         }
@@ -1461,6 +1580,7 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
 
     @Override
     public void setInterruptible(boolean interruptible) {
+        if (inPaint) return; // paint-phase guard (F7)
         // Marks the current handler's priority interruptible (or
         // not): a blocking call in such a handler is unwound with
         // EventInterruptedException when an equal/higher-priority
@@ -1484,6 +1604,7 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
 
     @Override
     public void setMove(double distance) {
+        if (inPaint) return; // paint-phase guard (F7)
         synchronized (engine.lock) {
             state.moveRemaining = distance;
             state.overDrive = false;
@@ -1502,6 +1623,7 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
 
     @Override
     public void setTurnBody(double radians) {
+        if (inPaint) return; // paint-phase guard (F7)
         synchronized (engine.lock) {
             state.bodyTurnRemaining = radians;
         }
@@ -1509,6 +1631,7 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
 
     @Override
     public void setTurnGun(double radians) {
+        if (inPaint) return; // paint-phase guard (F7)
         synchronized (engine.lock) {
             state.gunTurnRemaining = radians;
         }
@@ -1516,6 +1639,7 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
 
     @Override
     public void setTurnRadar(double radians) {
+        if (inPaint) return; // paint-phase guard (F7)
         synchronized (engine.lock) {
             state.radarTurnRemaining = radians;
         }
@@ -1523,6 +1647,7 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
 
     @Override
     public void rescan() {
+        if (inPaint) return; // paint-phase guard (F7)
         // The scan call itself ticks a turn (probe-proven
         // 2026-12-02: scan() advances the clock by one on the old
         // engine, in run() and in a scan handler; ours only set
@@ -1578,14 +1703,25 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
     public Graphics2D getGraphics() {
         // Schema v2: captured into the paint event for this turn
         // (bounded; see CapturingGraphics2D). Non-null always —
-        // real bots paint into it every turn.
-        return new CapturingGraphics2D(paintBuffer);
+        // real bots paint into it every turn. After painting is
+        // disabled, ops go to a throwaway buffer (F7 consistency).
+        return paintDisabled
+                ? new CapturingGraphics2D(
+                        new CapturingGraphics2D.PaintBuffer())
+                : new CapturingGraphics2D(paintBuffer);
     }
 
     @Override
     public void setDebugProperty(String key, String value) {
+        if (key == null) {
+            return; // a null key must not crash the round (F9)
+        }
         synchronized (engine.lock) {
-            debugProperties.put(key, value);
+            if (value == null) {
+                debugProperties.remove(key);
+            } else {
+                debugProperties.put(key, value);
+            }
         }
     }
 

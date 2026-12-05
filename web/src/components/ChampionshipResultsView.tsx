@@ -29,14 +29,16 @@ export function ChampionshipResultsView({
     robotId.slice(0, 8);
   const entryCount =
     championship.entries?.length || championship.robots.length;
+  const humanize = (value: string) =>
+    value.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase());
 
   return (
     <>
       <section className="card">
         <h1>{championship.name ?? "Unnamed ladder"}</h1>
         <p>
-          <span className="badge">{championship.status}</span>{" "}
-          <span className="badge">{championship.visibility}</span>{" "}
+          <span className="badge">{humanize(championship.status)}</span>{" "}
+          <span className="badge">{humanize(championship.visibility)}</span>{" "}
           <span className="badge">{entryCount} robots</span>{" "}
           <span className="badge">
             {championship.battles_per_pairing ?? 1} battle
@@ -68,16 +70,32 @@ export function ChampionshipResultsView({
               </tr>
             </thead>
             <tbody>
-              {standings.map((row) => (
+              {standings.map((row) => {
+                const possible =
+                  row.pairings_possible || Math.max(0, entryCount - 1);
+                const provisional =
+                  possible > 0 && row.pairings * 2 < possible;
+                return (
                 <tr key={row.robot_id}>
-                  <td>{row.rank}</td>
-                  <td>{nameFor(row.robot_id, row.robot_name)}</td>
-                  <td>{row.aps === null ? "—" : row.aps.toFixed(2)}</td>
-                  <td>{row.pairings}</td>
+                  <td>{row.battles === 0 ? "—" : row.rank}</td>
+                  <td>
+                    {nameFor(row.robot_id, row.robot_name)}
+                    {provisional ? (
+                      <>
+                        {" "}
+                        <span className="badge">provisional</span>
+                      </>
+                    ) : null}
+                  </td>
+                  <td>{row.aps === null ? "—" : row.aps.toFixed(1)}</td>
+                  <td>
+                    {row.pairings}/{possible}
+                  </td>
                   <td>{row.battles}</td>
                   <td>{row.total_score}</td>
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
           </table>
 </ResponsiveTable>
@@ -108,7 +126,7 @@ export function ChampionshipResultsView({
                   <td>{battle.score_1 ?? "—"}</td>
                   <td>{nameFor(battle.robot_2, battle.robot_2_name)}</td>
                   <td>{battle.score_2 ?? "—"}</td>
-                  <td>{battle.status}</td>
+                  <td>{humanize(battle.status)}</td>
                   <td>
                     {battle.status === "finished" ? (
                       <Link href={`/battles/${battle.battle_id}`}>Watch</Link>

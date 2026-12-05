@@ -1,6 +1,6 @@
 "use client";
 
-import { useActionState } from "react";
+import { useActionState, useMemo, useState } from "react";
 
 import { createPrivateLadderAction } from "@/app/actions";
 import type { Robot, RobotVersion } from "@/lib/api";
@@ -12,58 +12,100 @@ import { SubmitButton } from "./SubmitButton";
 
 export type RobotWithVersions = { robot: Robot; versions: RobotVersion[] };
 
+function ownerLabel(robot: Robot): string | null {
+  return robot.owner_username ?? robot.author_name ?? null;
+}
+
 function Picker({
   items,
   heading,
   userId,
   selected,
+  onToggle,
+  query,
 }: {
   items: RobotWithVersions[];
   heading: string;
   userId: string;
   selected: Set<string>;
+  onToggle: (value: string, checked: boolean) => void;
+  query: string;
 }) {
+  const needle = query.trim().toLowerCase();
+  const visible = items.filter(({ robot }) => {
+    if (!needle) return true;
+    const haystack = [robot.name, ownerLabel(robot)]
+      .filter(Boolean)
+      .join(" ")
+      .toLowerCase();
+    return haystack.includes(needle);
+  });
+  const allowedItems = visible.filter(
+    ({ robot }) => robot.owner_id === userId || robot.private_ladder_allowed,
+  );
+  const notAllowed = visible.filter(
+    ({ robot }) => robot.owner_id !== userId && !robot.private_ladder_allowed,
+  );
+  const renderItem = ({ robot, versions }: RobotWithVersions) => {
+    const owner = ownerLabel(robot);
+    return (
+      <div className="card" key={robot.id}>
+        <strong>{robot.name}</strong>{" "}
+        <span className="badge">
+          {robot.ai_built ? "AI-built" : "Human-built"}
+        </span>
+        {owner ? <span className="muted"> by {owner}</span> : null}
+        {versions.length === 0 ? (
+          <p className="muted">No versions.</p>
+        ) : (
+          versions.map((version) => {
+            const value = `${robot.id}:${version.id}`;
+            return (
+              <label className="checkbox" key={version.id}>
+                <input
+                  checked={selected.has(value)}
+                  name="entry"
+                  onChange={(event) => onToggle(value, event.target.checked)}
+                  type="checkbox"
+                  value={value}
+                />{" "}
+                {version.version_label ?? version.id.slice(0, 8)}
+                {version.is_active ? " (active)" : ""}
+              </label>
+            );
+          })
+        )}
+      </div>
+    );
+  };
   return (
     <fieldset className="stack">
       <legend>{heading}</legend>
-      {items.length === 0 ? (
-        <p className="muted">None.</p>
+      {visible.length === 0 ? (
+        <p className="muted">
+          {items.length === 0
+            ? "None yet."
+            : "No robots match the filter."}
+        </p>
       ) : (
-        items.map(({ robot, versions }) => {
-          const allowed =
-            robot.owner_id === userId || robot.private_ladder_allowed;
-          return (
-            <div className="card" key={robot.id}>
-              <strong>{robot.name}</strong>{" "}
-              <span className="badge">
-                {robot.ai_built ? "AI-built" : "Human-built"}
-              </span>
-              {!allowed ? (
-                <p className="muted">
-                  Owner does not allow private ladder participation.
+        <>
+          {allowedItems.map(renderItem)}
+          {notAllowed.length > 0 ? (
+            <details>
+              <summary>
+                {notAllowed.length} robot{notAllowed.length === 1 ? "" : "s"}{" "}
+                whose owners do not allow private ladders
+              </summary>
+              {notAllowed.map(({ robot }) => (
+                <p className="muted" key={robot.id}>
+                  {robot.name}
+                  {ownerLabel(robot) ? ` by ${ownerLabel(robot)}` : ""} —
+                  owner does not allow private ladder participation.
                 </p>
-              ) : versions.length === 0 ? (
-                <p className="muted">No versions.</p>
-              ) : (
-                versions.map((version) => {
-                  const value = `${robot.id}:${version.id}`;
-                  return (
-                    <label className="checkbox" key={version.id}>
-                      <input
-                        defaultChecked={selected.has(value)}
-                        name="entry"
-                        type="checkbox"
-                        value={value}
-                      />{" "}
-                      {version.version_label ?? version.id.slice(0, 8)}
-                      {version.is_active ? " (active)" : ""}
-                    </label>
-                  );
-                })
-              )}
-            </div>
-          );
-        })
+              ))}
+            </details>
+          ) : null}
+        </>
       )}
     </fieldset>
   );
@@ -84,7 +126,29 @@ export function LadderForm({
     createPrivateLadderAction,
     { error: initialError },
   );
-  const selected = new Set(state.entries ?? []);
+  const [selected, setSelected] = useState<Set<string>>(
+    () => new Set(state.entries ?? []),
+  );
+  const [query, setQuery] = useState("");
+  const [battlesPerPairing, setBattlesPerPairing] = useState(
+    state.battlesPerPairing ?? "1",
+  );
+  const summary = useMemo(() => {
+    const count = selected.size;
+    const perPairing = Math.min(
+      10,
+      Math.max(1, Number(battlesPerPairing) || 1),
+    );
+    const pairings = (count * (count - 1)) / 2;
+    return { count, battles: pairings * perPairing };
+  }, [battlesPerPairing, selected]);
+  const onToggle = (value: string, checked: boolean) =>
+    setSelected((current) => {
+      const next = new Set(current);
+      if (checked) next.add(value);
+      else next.delete(value);
+      return next;
+    });
   return (
     <form
       action={formAction}
@@ -117,19 +181,44 @@ export function LadderForm({
           />
         </span>
         <input
-          defaultValue={state.battlesPerPairing ?? "1"}
           id="battles-per-pairing"
           max={10}
           min={1}
           name="battles_per_pairing"
+          onChange={(event) => setBattlesPerPairing(event.target.value)}
           required
           type="number"
+          value={battlesPerPairing}
         />
       </div>
-      <Picker heading="Your robots" items={own} selected={selected} userId={userId} />
+      <label>
+        Filter robots
+        <input
+          onChange={(event) => setQuery(event.target.value)}
+          placeholder="Robot or owner name"
+          type="search"
+          value={query}
+        />
+      </label>
+      <p aria-live="polite" className="muted">
+        {summary.count} selected
+        {summary.count >= 2
+          ? ` · about ${summary.battles} battle${summary.battles === 1 ? "" : "s"} total`
+          : " · pick at least two robot versions"}
+      </p>
+      <Picker
+        heading="Your robots"
+        items={own}
+        onToggle={onToggle}
+        query={query}
+        selected={selected}
+        userId={userId}
+      />
       <Picker
         heading="Other people's robots"
         items={others}
+        onToggle={onToggle}
+        query={query}
         selected={selected}
         userId={userId}
       />

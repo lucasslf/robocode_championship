@@ -2,6 +2,7 @@ package lucasslf.battle_engine;
 
 import java.awt.BasicStroke;
 import java.awt.Color;
+import java.awt.AlphaComposite;
 import java.awt.Composite;
 import java.awt.Font;
 import java.awt.FontMetrics;
@@ -21,6 +22,7 @@ import java.awt.geom.AffineTransform;
 import java.awt.geom.Arc2D;
 import java.awt.geom.Ellipse2D;
 import java.awt.geom.Line2D;
+import java.awt.geom.PathIterator;
 import java.awt.geom.Point2D;
 import java.awt.geom.Rectangle2D;
 import java.awt.image.BufferedImage;
@@ -99,21 +101,88 @@ final class CapturingGraphics2D extends Graphics2D {
         if (color == null) {
             return null;
         }
+        // Alpha is captured as #rrggbbaa when translucent (F6);
+        // opaque colors keep the shorter #rrggbb form.
+        if (color.getAlpha() < 255) {
+            return String.format("#%02x%02x%02x%02x",
+                    color.getRed(), color.getGreen(), color.getBlue(),
+                    color.getAlpha());
+        }
         return String.format("#%02x%02x%02x",
                 color.getRed(), color.getGreen(), color.getBlue());
     }
 
+    /** Transform scale factor (sqrt of |determinant|). */
+    private double transformScale() {
+        AffineTransform tx = delegate.getTransform();
+        double det = Math.abs(tx.getDeterminant());
+        return det > 0 && Double.isFinite(det) ? Math.sqrt(det) : 1;
+    }
+
+    private boolean axisAligned() {
+        AffineTransform tx = delegate.getTransform();
+        return tx.getShearX() == 0 && tx.getShearY() == 0;
+    }
+
     private String style() {
+        return style(null);
+    }
+
+    private String style(String colorOverride) {
         StringBuilder sb = new StringBuilder();
-        String color = colorJson(delegate.getColor());
-        if (color != null) {
-            sb.append(",\"color\":").append(Json.string(color));
+        Color color = delegate.getPaint() instanceof Color paintColor
+                ? paintColor : delegate.getColor();
+        String hex = colorOverride != null
+                ? colorOverride : colorJson(color);
+        // AlphaComposite alpha multiplies the color alpha (F6).
+        if (colorOverride == null && color != null
+                && delegate.getComposite()
+                        instanceof AlphaComposite composite
+                && composite.getAlpha() < 1f) {
+            int alpha = Math.round(
+                    color.getAlpha() * composite.getAlpha());
+            hex = colorJson(new Color(color.getRed(), color.getGreen(),
+                    color.getBlue(), alpha));
         }
-        if (delegate.getStroke() instanceof BasicStroke stroke
-                && stroke.getLineWidth() != 1.0f
-                && Float.isFinite(stroke.getLineWidth())) {
-            sb.append(",\"width\":").append(Json.number(
-                    Math.min(stroke.getLineWidth(), MAX_COORD)));
+        if (hex != null) {
+            sb.append(",\"color\":").append(Json.string(hex));
+        }
+        if (delegate.getStroke() instanceof BasicStroke stroke) {
+            double width = stroke.getLineWidth() * transformScale();
+            if (width != 1.0 && Double.isFinite(width)) {
+                sb.append(",\"width\":").append(Json.number(
+                        Math.min(width, MAX_COORD)));
+            }
+            float[] dash = stroke.getDashArray();
+            if (dash != null && dash.length > 0) {
+                sb.append(",\"dash\":[");
+                int count = Math.min(dash.length, 16);
+                for (int i = 0; i < count; i++) {
+                    if (i > 0) sb.append(',');
+                    sb.append(Json.number(Math.min(
+                            dash[i] * transformScale(), MAX_COORD)));
+                }
+                sb.append(']');
+            }
+        }
+        // Clip bounding box in battlefield coords (F6); a
+        // non-rectangular clip is approximated by its bounds.
+        Shape clip = delegate.getClip();
+        if (clip != null) {
+            Rectangle2D bounds = clip.getBounds2D();
+            Point2D a = point(bounds.getX(), bounds.getY());
+            Point2D b = point(bounds.getX() + bounds.getWidth(),
+                    bounds.getY() + bounds.getHeight());
+            double cx = Math.min(a.getX(), b.getX());
+            double cy = Math.min(a.getY(), b.getY());
+            double cw = Math.abs(b.getX() - a.getX());
+            double ch = Math.abs(b.getY() - a.getY());
+            if (inBounds(cx, cy, cw, ch)) {
+                sb.append(",\"clip\":[").append(Json.number(cx))
+                        .append(',').append(Json.number(cy))
+                        .append(',').append(Json.number(cw))
+                        .append(',').append(Json.number(ch)).append(']');
+            }
         }
         return sb.toString();
     }
@@ -147,6 +216,18 @@ final class CapturingGraphics2D extends Graphics2D {
 
     private void box(String op, double x, double y, double w, double h,
                      boolean fill, double start, double extent) {
+        box(op, x, y, w, h, fill, start, extent, null);
+    }
+
+    private void box(String op, double x, double y, double w, double h,
+                     boolean fill, double start, double extent,
+                     String colorOverride) {
+        if (!axisAligned()) {
+            // Rotated/sheared rects/ovals/arcs are not axis-aligned
+            // boxes (F6): flatten to sampled points instead.
+            flattenBox(op, x, y, w, h, fill, start, extent);
+            return;
+        }
         Point2D a = point(x, y);
         Point2D b = point(x + w, y + h);
         double nx = Math.min(a.getX(), b.getX());
@@ -168,32 +249,83 @@ final class CapturingGraphics2D extends Graphics2D {
             sb.append(",\"start\":").append(Json.number(start));
             sb.append(",\"extent\":").append(Json.number(extent));
         }
+        sb.append(style(colorOverride)).append('}');
+        buffer.add(sb.toString());
+    }
+
+    /** Sample a transformed rect/oval/arc as polygon/polyline. */
+    private void flattenBox(String op, double x, double y, double w,
+                            double h, boolean fill, double start,
+                            double extent) {
+        List<Point2D> pts = new ArrayList<>();
+        if ("rect".equals(op)) {
+            pts.add(point(x, y));
+            pts.add(point(x + w, y));
+            pts.add(point(x + w, y + h));
+            pts.add(point(x, y + h));
+            emitPoints("polygon", pts, fill);
+            return;
+        }
+        double cx = x + w / 2;
+        double cy = y + h / 2;
+        double startDeg = "arc".equals(op) ? start : 0;
+        double extentDeg = "arc".equals(op) ? extent : 360;
+        int segments = 48;
+        if (fill && "arc".equals(op)) {
+            pts.add(point(cx, cy));
+        }
+        for (int i = 0; i <= segments; i++) {
+            double rad = Math.toRadians(
+                    startDeg + extentDeg * i / segments);
+            pts.add(point(cx + w / 2 * Math.cos(rad),
+                    cy + h / 2 * Math.sin(rad)));
+        }
+        emitPoints(fill ? "polygon" : "polyline", pts, fill);
+    }
+
+    /** Emit sampled points (already in battlefield coords). */
+    private void emitPoints(String op, List<Point2D> pts, boolean fill) {
+        List<Point2D> sampled = sample(pts);
+        StringBuilder sb = new StringBuilder();
+        sb.append("{\"op\":").append(Json.string(op))
+                .append(",\"points\":[");
+        for (int i = 0; i < sampled.size(); i++) {
+            Point2D pt = sampled.get(i);
+            if (!inBounds(pt.getX(), pt.getY())) {
+                return;
+            }
+            if (i > 0) sb.append(',');
+            sb.append('[').append(Json.number(pt.getX())).append(',')
+                    .append(Json.number(pt.getY())).append(']');
+        }
+        sb.append(']');
+        if (fill) sb.append(",\"fill\":true");
         sb.append(style()).append('}');
         buffer.add(sb.toString());
     }
 
+    /** Evenly sample to at most MAX_POINTS, keeping first/last,
+     * instead of truncating the tail and reshaping (F6). */
+    private static <T> List<T> sample(List<T> pts) {
+        if (pts.size() <= MAX_POINTS) {
+            return pts;
+        }
+        List<T> out = new ArrayList<>(MAX_POINTS);
+        for (int i = 0; i < MAX_POINTS; i++) {
+            int index = (int) Math.round(
+                    (double) i * (pts.size() - 1) / (MAX_POINTS - 1));
+            out.add(pts.get(index));
+        }
+        return out;
+    }
+
     private void points(String op, int[] xs, int[] ys, int n, boolean fill) {
         int count = Math.min(n, Math.min(xs.length, ys.length));
-        count = Math.min(count, MAX_POINTS);
-        StringBuilder sb = new StringBuilder();
-        sb.append("{\"op\":").append(Json.string(op)).append(",\"points\":[");
+        List<Point2D> pts = new ArrayList<>(count);
         for (int i = 0; i < count; i++) {
-            Point2D p = point(xs[i], ys[i]);
-            if (!inBounds(p.getX(), p.getY())) {
-                return;
-            }
-            if (i > 0) {
-                sb.append(',');
-            }
-            sb.append('[').append(Json.number(p.getX())).append(',')
-                    .append(Json.number(p.getY())).append(']');
+            pts.add(point(xs[i], ys[i]));
         }
-        sb.append(']');
-        if (fill) {
-            sb.append(",\"fill\":true");
-        }
-        sb.append(style()).append('}');
-        buffer.add(sb.toString());
+        emitPoints(op, pts, fill);
     }
 
     private void text(String text, double x, double y) {
@@ -206,9 +338,16 @@ final class CapturingGraphics2D extends Graphics2D {
         if (!inBounds(p.getX(), p.getY())) {
             return;
         }
+        double fontSize = delegate.getFont().getSize2D()
+                * transformScale();
+        String font = Double.isFinite(fontSize) && fontSize > 0
+                ? ",\"fontSize\":" + Json.number(
+                        Math.min(fontSize, MAX_COORD))
+                : "";
         buffer.add("{\"op\":\"text\",\"x\":" + Json.number(p.getX())
                 + ",\"y\":" + Json.number(p.getY())
-                + ",\"text\":" + Json.string(clipped) + style() + "}");
+                + ",\"text\":" + Json.string(clipped)
+                + font + style() + "}");
     }
 
     private void shape(Shape shape, boolean fill) {
@@ -227,8 +366,64 @@ final class CapturingGraphics2D extends Graphics2D {
         } else if (shape instanceof Polygon polygon) {
             points("polygon", polygon.xpoints, polygon.ypoints,
                     polygon.npoints, fill);
+        } else if (shape != null) {
+            // Path2D / RoundRectangle2D / Area / etc: flatten the
+            // outline (F6). Images and glyph vectors remain
+            // uncaptured (documented in the schema).
+            flattenShape(shape, fill);
         }
-        // Other shapes are not captured (documented in the schema).
+    }
+
+    private void flattenShape(Shape shape, boolean fill) {
+        PathIterator it = shape.getPathIterator(null, 1.0);
+        double[] coords = new double[6];
+        List<Point2D> pts = new ArrayList<>();
+        Point2D start = null;
+        Point2D current = null;
+        while (!it.isDone()) {
+            int segment = it.currentSegment(coords);
+            switch (segment) {
+                case PathIterator.SEG_MOVETO -> {
+                    if (pts.size() > 1) {
+                        emitPoints(fill ? "polygon" : "polyline",
+                                pts, fill);
+                    }
+                    pts = new ArrayList<>();
+                    current = point(coords[0], coords[1]);
+                    start = current;
+                    pts.add(current);
+                }
+                case PathIterator.SEG_LINETO -> {
+                    current = point(coords[0], coords[1]);
+                    pts.add(current);
+                }
+                case PathIterator.SEG_QUADTO, PathIterator.SEG_CUBICTO -> {
+                    // Flatness argument above already subdivides
+                    // curves into line segments on most JDKs; treat
+                    // any remaining curve by its end point.
+                    int end = segment == PathIterator.SEG_QUADTO ? 2 : 4;
+                    current = point(coords[end], coords[end + 1]);
+                    pts.add(current);
+                }
+                case PathIterator.SEG_CLOSE -> {
+                    if (start != null) {
+                        pts.add(start);
+                    }
+                    if (pts.size() > 1) {
+                        emitPoints("polygon", pts, fill);
+                    }
+                    pts = new ArrayList<>();
+                    current = null;
+                    start = null;
+                }
+                default -> {
+                }
+            }
+            it.next();
+        }
+        if (pts.size() > 1) {
+            emitPoints(fill ? "polygon" : "polyline", pts, fill);
+        }
     }
 
     // --- captured drawing ---
@@ -244,6 +439,8 @@ final class CapturingGraphics2D extends Graphics2D {
         box("rect", x, y, w, h, true, 0, 0); delegate.fillRect(x, y, w, h);
     }
     @Override public void clearRect(int x, int y, int w, int h) {
+        box("rect", x, y, w, h, true, 0, 0,
+                colorJson(delegate.getBackground()));
         delegate.clearRect(x, y, w, h);
     }
     @Override public void drawRoundRect(int x, int y, int w, int h, int aw, int ah) {
@@ -284,10 +481,25 @@ final class CapturingGraphics2D extends Graphics2D {
         text(s, x, y); delegate.drawString(s, x, y);
     }
     @Override public void drawString(AttributedCharacterIterator it, int x, int y) {
+        text(attributedText(it), x, y);
         delegate.drawString(it, x, y);
     }
     @Override public void drawString(AttributedCharacterIterator it, float x, float y) {
+        text(attributedText(it), x, y);
         delegate.drawString(it, x, y);
+    }
+
+    private static String attributedText(
+            AttributedCharacterIterator it) {
+        StringBuilder sb = new StringBuilder();
+        for (char c = it.first(); c != AttributedCharacterIterator.DONE;
+                c = it.next()) {
+            sb.append(c);
+            if (sb.length() > MAX_TEXT_CHARS) {
+                break;
+            }
+        }
+        return sb.toString();
     }
     @Override public void drawGlyphVector(GlyphVector v, float x, float y) {
         delegate.drawGlyphVector(v, x, y);

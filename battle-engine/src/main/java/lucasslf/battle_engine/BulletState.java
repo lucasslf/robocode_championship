@@ -19,6 +19,9 @@ final class BulletState {
     robocode.Bullet robotBullet;
     /** Turn the bullet was created on; it first moves the next turn (slice 4). */
     final long createdTurn;
+    /** Bullet color at fire time (hex), or null if unset (F10):
+     * changing bullet color must not recolor bullets in flight. */
+    String color;
 
     // Slice 7: the bullet's most recent movement segment, from
     // (prevX, prevY) to (x, y). The bullet-bullet check (and the

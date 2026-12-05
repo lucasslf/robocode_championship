@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 
 import { BattleVisualizer } from "@/components/BattleVisualizer";
 import {
@@ -19,11 +19,22 @@ export default async function BattlePage({
   searchParams,
 }: {
   params: Promise<{ id: string }>;
-  searchParams: Promise<{ round?: string; speed?: string; paused?: string }>;
+  searchParams: Promise<{
+    round?: string;
+    speed?: string;
+    paused?: string;
+    detail?: string;
+  }>;
 }) {
   const { id } = await params;
   const query = await searchParams;
-  const round = Math.max(1, Number(query.round ?? "1") || 1);
+  // Clamp junk rounds instead of forwarding them to a 400 (F11).
+  const parsedRound = Number(query.round ?? "1");
+  const round =
+    Number.isInteger(parsedRound) && parsedRound >= 1
+      ? Math.min(parsedRound, 200)
+      : 1;
+  const stride = query.detail === "full" ? 1 : 2;
   const speed = [0.5, 1, 2, 4].includes(Number(query.speed))
     ? Number(query.speed)
     : 1;
@@ -42,9 +53,14 @@ export default async function BattlePage({
 
   let replay: BattleReplay | null = null;
   try {
-    replay = await getBattleReplay(id, round, battle.capture_access);
+    replay = await getBattleReplay(id, round, battle.capture_access, stride);
   } catch (e) {
     if (!(e instanceof ApiError && e.status === 404)) throw e;
+    if (round > 1) {
+      // Round beyond the recording (e.g. a match-killed battle):
+      // fall back to round 1 rather than claiming no recording.
+      redirect(`/battles/${id}?round=1`);
+    }
   }
 
   const name1 = battle.robot_1_name ?? battle.robot_1.slice(0, 8);

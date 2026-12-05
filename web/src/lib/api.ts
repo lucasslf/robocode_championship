@@ -70,6 +70,8 @@ type RequestOptions = {
   json?: unknown;
   formData?: FormData;
   service?: "robot" | "championship" | "battle";
+  /** Seconds to reuse a GET response in the Next data cache. */
+  revalidateSeconds?: number;
 };
 
 async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
@@ -113,7 +115,9 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
       method: options.method ?? "GET",
       headers: requestHeaders,
       body,
-      cache: "no-store",
+      ...(options.revalidateSeconds
+        ? { next: { revalidate: options.revalidateSeconds } }
+        : { cache: "no-store" as const }),
     });
   } catch {
     throw new ApiError(
@@ -605,11 +609,18 @@ export type PaintOp = {
   x1?: number; y1?: number; x2?: number; y2?: number;
   points?: [number, number][];
   text?: string;
+  /** #rrggbb or #rrggbbaa (alpha captured since issue #160). */
   color?: string;
   width?: number;
   fill?: boolean;
   start?: number;
   extent?: number;
+  /** Robot font size in battlefield units, for text ops. */
+  fontSize?: number;
+  /** Stroke dash pattern in battlefield units. */
+  dash?: number[];
+  /** Clip rectangle [x, y, w, h] in battlefield coords. */
+  clip?: [number, number, number, number];
 };
 
 export type ReplayCaptureEvent = {
@@ -622,6 +633,8 @@ export type ReplayCaptureEvent = {
   stackTrace?: string;
   ops?: PaintOp[];
   properties?: Record<string, string>;
+  /** Capture for this event hit a bound and was truncated. */
+  truncated?: boolean;
 };
 
 export type ReplayBullet = {
@@ -633,6 +646,8 @@ export type ReplayBullet = {
   prevY?: number;
   heading: number;
   power: number;
+  /** Bullet color at fire time; absent in old recordings. */
+  color?: string;
 };
 
 export type ReplayExplosion = ReplayBullet & {
@@ -666,6 +681,8 @@ export type ReplayTimelineEvent = {
 };
 
 export type ReplayParticipant = {
+  /** Unique participant identity (name, or name#2 for duplicates). */
+  identity?: string;
   name: string;
   version: string | null;
   displayName: string;
@@ -688,6 +705,14 @@ export type BattleReplay = {
   stride: number;
   frames: ReplayFrame[];
   timelineEvents?: ReplayTimelineEvent[];
+  /** Timeline payload hit the server cap; important events kept. */
+  timelineTruncated?: boolean;
+  /** battle_ended results, when the replay scan reached them. */
+  battleResults?: {
+    robotName: string;
+    totalScore: number;
+    [key: string]: unknown;
+  }[];
   schemaVersion?: number;
   events?: ReplayCaptureEvent[];
   /** Capture payload hit the server cap and was truncated. */
@@ -708,6 +733,7 @@ export function getBattleReplay(
   battleId: string,
   round: number,
   captureAccess?: { robot_1: boolean; robot_2: boolean },
+  stride: 1 | 2 = 2,
 ) {
   // Participant indices (robot_1, robot_2 order) whose capture
   // data the viewer owns; battle-service defaults to none, so a
@@ -718,7 +744,12 @@ export function getBattleReplay(
   ].filter(Boolean).join(",");
   const captureParam = capture ? `&capture=${capture}` : "";
   return request<BattleReplay>(
-    `/battles/${encodeURIComponent(battleId)}/recording?round=${round}&stride=2${captureParam}`,
-    { service: "battle" },
+    `/battles/${encodeURIComponent(battleId)}/recording?round=${round}&stride=${stride}${captureParam}`,
+    // Recordings are immutable; reuse for the controller's
+    // 5-minute private-cache window instead of no-store (F12).
+    // Capture rights are in the URL, so owner/non-owner payloads
+    // cache separately, and battle authorization still runs
+    // uncached before this fetch.
+    { service: "battle", revalidateSeconds: 300 },
   );
 }

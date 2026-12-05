@@ -24,7 +24,7 @@ export default async function RegisterPage({
       <h1>Register</h1>
       <p className="muted">
         {inviteRequired
-          ? "Registration is invite-only while we test."
+          ? "Registration is invite-only while we test. To request an invite, ask the player or admin who told you about the ladders — they can issue you a code."
           : "Create an account to upload robots and enter the ladders."}
       </p>
       <RegisterForm initialError={error} inviteRequired={inviteRequired} />
