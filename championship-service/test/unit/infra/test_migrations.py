@@ -50,7 +50,7 @@ def _upgrade_old_schema(engine):
             "SELECT status FROM championship_projection "
             "WHERE id='old-1'")).scalar() == 'finished'
         assert conn.execute(text(
-            'SELECT version_num FROM alembic_version')).scalar() == '0002'
+            'SELECT version_num FROM alembic_version')).scalar() == '0003'
 
 def test_upgrade_old_schema_sqlite(tmp_path):
     _upgrade_old_schema(create_engine('sqlite:///' + str(tmp_path / 'old.db')))

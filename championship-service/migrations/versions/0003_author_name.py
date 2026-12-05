@@ -7,8 +7,8 @@ column from create_all.
 """
 from alembic import op
 from sqlalchemy import inspect, text
-revision = '0002'
-down_revision = '0001'
+revision = '0003'
+down_revision = '0002'
 branch_labels = None
 depends_on = None
 
