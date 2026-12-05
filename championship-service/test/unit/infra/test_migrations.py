@@ -12,9 +12,13 @@ def _upgrade_old_schema(engine):
             'CREATE TABLE championship_projection '
             '(id VARCHAR(36) PRIMARY KEY, status VARCHAR(32))'))
         conn.execute(text(
-            'CREATE TABLE battle_result (id VARCHAR(36) PRIMARY KEY)'))
+            'CREATE TABLE battle_result (id VARCHAR(36) PRIMARY KEY, '
+            'status VARCHAR(32), robot_1 VARCHAR(36), '
+            'robot_2 VARCHAR(36), created_at DATETIME, '
+            'championship_id VARCHAR(36))'))
         conn.execute(text(
-            'CREATE TABLE public_ladder_entry (id VARCHAR(36) PRIMARY KEY)'))
+            'CREATE TABLE public_ladder_entry (id VARCHAR(36) PRIMARY KEY, '
+            'ladder VARCHAR(32), active BOOLEAN)'))
         conn.execute(text(
             "INSERT INTO championship_projection (id, status) "
             "VALUES ('old-1', 'finished')"))
@@ -28,6 +32,15 @@ def _upgrade_old_schema(engine):
     entry = {c['name'] for c in inspect(engine).get_columns(
         'public_ladder_entry')}
     assert 'jar_sha256' in entry
+    battle_idx = {i['name'] for i in inspect(engine).get_indexes(
+        'battle_result')}
+    assert {'ix_battle_result_status_robot_1',
+            'ix_battle_result_status_robot_2',
+            'ix_battle_result_status_created',
+            'ix_battle_result_champ_status'} <= battle_idx
+    entry_idx = {i['name'] for i in inspect(engine).get_indexes(
+        'public_ladder_entry')}
+    assert 'ix_public_ladder_entry_ladder_active' in entry_idx
     with engine.connect() as conn:
         assert conn.execute(text(
             "SELECT status FROM championship_projection "
