@@ -1,8 +1,10 @@
 package lucasslf.battle_service.infra;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import lucasslf.battle_service.event.BattleFinishedEvent;
 import org.apache.kafka.clients.producer.ProducerRecord;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.kafka.support.SendResult;
 import org.springframework.stereotype.Component;
@@ -15,10 +17,14 @@ import java.util.concurrent.TimeoutException;
 @lucasslf.battle_service.RunnerRole
 public class KafkaSender {
 
-    // Package-visible so tests can inject a mock template and
-    // shrink the retry timing.
-    @Autowired
-    KafkaTemplate<String, String> kafkaTemplate;
+    private static final Logger log =
+            LoggerFactory.getLogger(KafkaSender.class);
+
+    private final KafkaTemplate<String, String> kafkaTemplate;
+
+    public KafkaSender(KafkaTemplate<String, String> kafkaTemplate) {
+        this.kafkaTemplate = kafkaTemplate;
+    }
 
     // Package-visible so tests can stub signing (env keys are not
     // set under surefire); production always signs (issue #83).
@@ -41,7 +47,7 @@ public class KafkaSender {
      */
     public void sendBattleFinishedEvent(BattleFinishedEvent event) {
         String json = event.toJson();
-        System.out.println("Sending Battle Finished event: " + json);
+        log.info("Sending Battle Finished event: " + json);
         Exception lastFailure = null;
         for (int attempt = 1; attempt <= maxAttempts; attempt++) {
             // Fresh record per attempt; same payload bytes, so the
@@ -66,7 +72,7 @@ public class KafkaSender {
             } catch (ExecutionException | TimeoutException
                      | RuntimeException e) {
                 lastFailure = e;
-                System.err.println("ERROR: BattleFinished delivery "
+                log.error("ERROR: BattleFinished delivery "
                         + "failed (attempt " + attempt + "/"
                         + maxAttempts + "): " + e);
                 if (attempt < maxAttempts) {

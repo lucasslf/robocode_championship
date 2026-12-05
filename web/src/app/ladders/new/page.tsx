@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 
 import { LadderForm, type RobotWithVersions } from "@/components/LadderForm";
-import { listRobots, listVersions } from "@/lib/api";
+import { listRobots, listVersionsBatch } from "@/lib/api";
 import { requireUser } from "@/lib/session";
 
 export const metadata: Metadata = { title: "New private ladder" };
@@ -16,12 +16,16 @@ export default async function NewLadderPage({
   const { error } = await searchParams;
 
   const robots = await listRobots();
-  const withVersions: RobotWithVersions[] = await Promise.all(
-    robots.map(async (robot) => ({
-      robot,
-      versions: await listVersions(robot.id).catch(() => []),
-    })),
+  // One batch request instead of one versions request per robot;
+  // a robot-service outage now surfaces as an error instead of
+  // silently rendering every robot versionless (#163).
+  const versionsByRobot = await listVersionsBatch(
+    robots.map((robot) => robot.id),
   );
+  const withVersions: RobotWithVersions[] = robots.map((robot) => ({
+    robot,
+    versions: versionsByRobot[robot.id] ?? [],
+  }));
 
   return (
     <div className="stack">

@@ -34,9 +34,8 @@ class KafkaConsumerTest {
             "robot-service", "robot-secret-0000000000000000");
 
     private KafkaConsumer consumer() {
-        KafkaConsumer consumer = new KafkaConsumer();
-        consumer.battleService = battleService;
-        consumer.robotService = robotService;
+        KafkaConsumer consumer = new KafkaConsumer(
+                robotService, battleService);
         consumer.signingKeys = KEYS;
         return consumer;
     }
@@ -71,7 +70,7 @@ class KafkaConsumerTest {
                 + ",\"robot_2\":\"" + robot2 + "\""
                 + ",\"event\":\"BattleCreated\"}";
 
-        consumer().listenToChampionshipEvents(signed(
+        consumer().listenToBattleEvents(signed(
                 "robot-championship.championships", json,
                 "championship-service"));
 
@@ -105,7 +104,7 @@ class KafkaConsumerTest {
                 + ",\"robot_2_jar_sha256\":\"" + "b".repeat(64) + "\""
                 + ",\"event\":\"BattleCreated\"}";
 
-        consumer().listenToChampionshipEvents(signed(
+        consumer().listenToBattleEvents(signed(
                 "robot-championship.championships", json,
                 "championship-service"));
 
@@ -151,7 +150,7 @@ class KafkaConsumerTest {
 
     @Test
     void unknownChampionshipEventIsIgnored() throws Exception {
-        consumer().listenToChampionshipEvents(unsigned(
+        consumer().listenToBattleEvents(unsigned(
                 "robot-championship.championships",
                 "{\"id\":\"" + UUID.randomUUID()
                         + "\",\"event\":\"BattleFinished\"}"));
@@ -213,7 +212,7 @@ class KafkaConsumerTest {
         // Poison-message policy: logged and skipped, never thrown
         // into the listener container to stall/redeliver forever.
         assertDoesNotThrow(
-                () -> consumer().listenToChampionshipEvents(unsigned(
+                () -> consumer().listenToBattleEvents(unsigned(
                         "robot-championship.championships", "not json")));
         assertDoesNotThrow(
                 () -> consumer().listenToBattleEvents(unsigned(

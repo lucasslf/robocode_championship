@@ -2,7 +2,7 @@
 
 Deliberately simple: state lives in this process's memory, which is
 correct for the v1 single-instance deployment (one gunicorn worker on
-one host). If championship-service ever runs multiple workers/replicas, this
+one host). If this service ever runs multiple workers/replicas, this
 must move to a shared store (Redis/DB) or each instance will enforce
 its own separate quota. Limits are configured by environment in
 the API modules; a limit of 0 disables that bucket.

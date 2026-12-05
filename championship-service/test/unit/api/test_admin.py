@@ -91,21 +91,16 @@ def _seed(name='Cup', visibility='private', kind='championship',
 
 
 @pytest.fixture()
-def fake_repo(monkeypatch):
-    saved = []
+def fake_sender(monkeypatch):
+    sent = []
 
-    class FakeRepo:
-        def save(self, championship):
-            saved.append(championship)
+    class FakeSender:
+        def send(self, event):
+            sent.append(event)
 
-        def get(self, championship_id):
-            from championship_service.domain.championship import Championship
-            championship = Championship(championship_id)
-            championship.current_state.status = 'ready'
-            return championship
-
-    monkeypatch.setattr(championship_api, '_repo', lambda: FakeRepo())
-    return saved
+    monkeypatch.setattr(
+        championship_api, 'championship_message_sender', FakeSender())
+    return sent
 
 
 class TestAdminList:
@@ -143,7 +138,7 @@ class TestAdminList:
 class TestAdminDelete:
 
     def test_admin_deletes_private_ladder_idempotently(
-            self, app, client, fake_repo):
+            self, app, client, fake_sender):
         championship_id, _ = _seed()
         admin = _auth(role='admin')
         assert client.delete(
@@ -158,20 +153,52 @@ class TestAdminDelete:
             f'/championship/{championship_id}',
             headers=admin).status_code == 204
 
-    def test_delete_unknown_championship_404(self, app, client, monkeypatch):
-        from championship_service.domain.championship import Championship
-
-        class EmptyRepo:
-            def get(self, championship_id):
-                return Championship(championship_id)  # transient
-
-            def save(self, championship):
-                raise AssertionError('must not save')
-
-        monkeypatch.setattr(championship_api, '_repo', lambda: EmptyRepo())
+    def test_delete_unknown_championship_404(
+            self, app, client, fake_sender):
         assert client.delete(
             f'/championship/{uuid4()}',
             headers=_auth(role='admin')).status_code == 404
+
+
+class TestProjectionDrivenStart:
+    """#157: start reads the SQL projection, never Kafka replay."""
+
+    def _validate(self, championship_id):
+        results.record_event(ChampionshipEvent.decode({
+            'id': str(uuid4()),
+            'championship_id': str(championship_id),
+            'created_at': datetime.now(timezone.utc).isoformat(),
+            'event': 'ChampionshipValidated',
+        }))
+
+    def test_start_ready_ladder_sends_started_event(
+            self, app, client, fake_sender):
+        championship_id, owner_id = _seed()
+        self._validate(championship_id)
+        response = client.post(
+            f'/championship/{championship_id}/start',
+            headers=_auth(owner_id))
+        assert response.status_code == 200
+        assert response.get_json()['status'] == 'started'
+        assert [e.event for e in fake_sender] == ['ChampionshipStarted']
+        assert fake_sender[0].entries  # snapshot travels with event
+        assert results.get_championship(
+            championship_id)['status'] == 'started'
+
+    def test_start_pending_ladder_conflicts(
+            self, app, client, fake_sender):
+        championship_id, owner_id = _seed()
+        response = client.post(
+            f'/championship/{championship_id}/start',
+            headers=_auth(owner_id))
+        assert response.status_code == 409
+        assert fake_sender == []
+
+    def test_start_unknown_ladder_404(self, app, client, fake_sender):
+        response = client.post(
+            f'/championship/{uuid4()}/start', headers=_auth())
+        assert response.status_code == 404
+        assert fake_sender == []
 
 
 class TestAccountRecheck:

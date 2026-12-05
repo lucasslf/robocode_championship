@@ -422,3 +422,37 @@ class TestAdminApiKeySessionGate:
             path, json={'ai_built': True}, headers=key)
         assert resp.status_code == 403, resp.data
         assert test_client.delete(path, headers=key).status_code == 204
+
+
+class TestBatchVersionsAndPagination:
+    """#163: batch versions endpoint, SQL filters, pagination."""
+
+    def test_batch_versions_and_filters(self, client):
+        test_client, _ = client
+        token = _player_token(test_client)
+        first = _create(test_client, token, name='First')
+        assert first.status_code == 201, first.data
+        second = _create(test_client, token, ai_built='true',
+                         name='Second')
+        assert second.status_code == 201, second.data
+        first_id = first.get_json()['id']
+        second_id = second.get_json()['id']
+        owner_id = first.get_json()['owner_id']
+
+        resp = test_client.get(
+            f'/robots/versions?ids={first_id},{second_id},bogus')
+        assert resp.status_code == 200, resp.data
+        grouped = resp.get_json()
+        assert [v['version_label'] for v in grouped[first_id]] == ['1.0']
+        assert [v['version_label'] for v in grouped[second_id]] == ['1.0']
+
+        resp = test_client.get(f'/robots/?owner_id={owner_id}')
+        assert {r['id'] for r in resp.get_json()} == {first_id, second_id}
+        resp = test_client.get('/robots/?owner_id=not-a-uuid')
+        assert resp.get_json() == []
+        resp = test_client.get('/robots/?ai_built=true')
+        assert [r['id'] for r in resp.get_json()] == [second_id]
+        resp = test_client.get('/robots/?limit=1&offset=1')
+        assert len(resp.get_json()) == 1
+        resp = test_client.get('/robots/?limit=nope')
+        assert resp.status_code == 400

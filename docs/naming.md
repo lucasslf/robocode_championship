@@ -16,7 +16,10 @@
   `ladder_contexts`; there is no projection row for it.
 - **Tournaments / public championships**: removed 2026-12-04.
   Legacy rows/events still decode; nothing creates them.
-- `robot_1`/`robot_2` on battle events carry robot ids;
+- `robot_1`/`robot_2` on battle events carry robot ids for
+  public-ladder battles, but *entry* ids (the snapshotted robot
+  version ids) for private-ladder battles;
   `robot_1_version_id`/`robot_2_version_id` carry the exact
-  version ids that fought. Private-ladder `entries` snapshot
-  entry ids (robot + version) at creation time.
+  version ids that fought on public-ladder battles.
+  Private-ladder `entries` snapshot entry ids (robot + version)
+  at creation time.

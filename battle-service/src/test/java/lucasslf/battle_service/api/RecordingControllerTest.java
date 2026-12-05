@@ -350,8 +350,7 @@ class RecordingControllerTest {
 
     private static RecordingController controllerCounting(
             AtomicInteger reads) {
-        RecordingController controller = new RecordingController();
-        controller.recordingStore = new RecordingStore() {
+        RecordingStore store = new RecordingStore() {
             @Override
             public void write(UUID battleId, List<String> events) {
             }
@@ -382,7 +381,7 @@ class RecordingControllerTest {
                         "b1", Instant.EPOCH));
             }
         };
-        return controller;
+        return new RecordingController(store);
     }
 
     @Test

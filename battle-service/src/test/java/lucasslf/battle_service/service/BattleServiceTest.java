@@ -22,8 +22,7 @@ class BattleServiceTest {
 
     @Test
     void handleRunsBattleWithTheEventRobots() {
-        BattleService service = new BattleService();
-        service.battleManager = battleManager;
+        BattleService service = new BattleService(battleManager);
         UUID battleId = UUID.randomUUID();
         UUID championshipId = UUID.randomUUID();
         UUID robot1 = UUID.randomUUID();

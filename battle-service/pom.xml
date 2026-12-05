@@ -20,9 +20,10 @@
 
     <dependencies>
         <dependency>
-            <!-- The lean engine (Phase 4): battles run in-process in
-                 this service now; the old robocode-battle-runner
-                 process and the vendored Robocode jars are gone.
+            <!-- The lean engine (Phase 4): battles run in a sandbox
+                 JVM spawned by this service; the old
+                 robocode-battle-runner process and the vendored
+                 Robocode jars are gone.
                  Installed into the local repo first (see the
                  Dockerfile and the CI workflow): battle-engine has
                  zero dependencies, so this is a plain `mvn install`. -->

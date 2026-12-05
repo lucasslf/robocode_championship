@@ -1,5 +1,8 @@
 package lucasslf.battle_service;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.boot.builder.SpringApplicationBuilder;
@@ -10,9 +13,12 @@ import org.springframework.scheduling.annotation.EnableScheduling;
 @EnableScheduling
 public class BattleServiceApplication {
 
+    private static final Logger log =
+            LoggerFactory.getLogger(BattleServiceApplication.class);
+
     public static void main(String[] args) {
         BattleRole role = BattleRole.fromEnv();
-        System.out.println("battle-service role: " + role);
+        log.info("battle-service role: " + role);
         SpringApplicationBuilder builder =
                 new SpringApplicationBuilder(BattleServiceApplication.class);
         if (role == BattleRole.RUNNER) {

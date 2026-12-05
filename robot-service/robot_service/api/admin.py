@@ -14,12 +14,12 @@ bp = Blueprint('admin', __name__, url_prefix='/admin')
 
 @bp.errorhandler(AuthError)
 def handle_auth_error(error):
-    return jsonify(error=error.message), error.status
+    return jsonify(error=error.message, code=error.code), error.status
 
 
 @bp.errorhandler(RobotError)
 def handle_robot_error(error):
-    return jsonify(error=error.message), error.status
+    return jsonify(error=error.message, code=error.code), error.status
 
 
 @bp.route('/users', methods=['GET'])
