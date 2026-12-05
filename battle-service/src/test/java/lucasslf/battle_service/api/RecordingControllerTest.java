@@ -40,7 +40,7 @@ class RecordingControllerTest {
         assertEquals("b1", replay.path("battle_id").asText());
         assertEquals(800, replay.path("config")
                 .path("battlefieldWidth").asInt());
-        assertEquals(2, replay.path("rounds").asInt());
+        assertEquals(35, replay.path("rounds").asInt());
         assertEquals(3, replay.path("frames").size());
         assertEquals(0, replay.path("frames").get(0).path("turn").asInt());
         assertEquals(2, replay.path("frames").get(1).path("turn").asInt());
@@ -85,6 +85,27 @@ class RecordingControllerTest {
         assertEquals(2, replay.path("frames").size());
         assertEquals(0, replay.path("frames").get(0).path("turn").asInt());
         assertEquals(2, replay.path("frames").get(1).path("turn").asInt());
+    }
+
+    @Test
+    void stopsReadingAfterRequestedRound() {
+        // Issue #98: with config rounds known, the stream is not
+        // consumed past the next round_started.
+        AtomicInteger consumed = new AtomicInteger();
+        Stream<String> events = Stream.of(
+                        "{\"type\":\"battle_started\",\"battleId\":\"b1\","
+                                + "\"config\":{\"rounds\":35},"
+                                + "\"participants\":[\"A\",\"B\"]}",
+                        "{\"type\":\"round_started\",\"round\":1}",
+                        turn(1, 0), turn(1, 1),
+                        "{\"type\":\"round_started\",\"round\":2}",
+                        turn(2, 0), turn(2, 1))
+                .peek(event -> consumed.incrementAndGet());
+        JsonNode replay = RecordingController.buildReplay(
+                "b1", events, 1, 1);
+        assertEquals(35, replay.path("rounds").asInt());
+        assertEquals(2, replay.path("frames").size());
+        assertEquals(5, consumed.get());
     }
 
     @Test

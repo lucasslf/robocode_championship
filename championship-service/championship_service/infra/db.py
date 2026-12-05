@@ -31,6 +31,7 @@ def init_db(app):
     with app.app_context():
         db.create_all()
         _add_missing_columns()
+        _add_missing_indexes()
     logger.info('Results store ready (%s)', _redacted(url))
 
 
@@ -96,3 +97,34 @@ def _add_missing_columns():
                     connection.execute(text(
                         f'ALTER TABLE {table} ADD COLUMN {name} {ddl}'))
                     logger.info('Added column %s.%s', table, name)
+
+
+# Indexes added after the tables first shipped (issue #98);
+# create_all only creates them on fresh tables.
+_INDEXES = {
+    'battle_result': {
+        'ix_battle_result_status_robot_1': '(status, robot_1)',
+        'ix_battle_result_status_robot_2': '(status, robot_2)',
+        'ix_battle_result_status_created': '(status, created_at)',
+        'ix_battle_result_champ_status': '(championship_id, status)',
+    },
+    'public_ladder_entry': {
+        'ix_public_ladder_entry_ladder_active': '(ladder, active)',
+    },
+}
+
+
+def _add_missing_indexes():
+    inspector = inspect(db.engine)
+    tables = set(inspector.get_table_names())
+    with db.engine.begin() as connection:
+        for table, indexes in _INDEXES.items():
+            if table not in tables:
+                continue
+            existing = {i['name']
+                        for i in inspector.get_indexes(table)}
+            for name, columns in indexes.items():
+                if name not in existing:
+                    connection.execute(text(
+                        f'CREATE INDEX {name} ON {table} {columns}'))
+                    logger.info('Added index %s on %s', name, table)

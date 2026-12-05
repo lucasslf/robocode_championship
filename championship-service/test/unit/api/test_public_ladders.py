@@ -447,3 +447,49 @@ class TestApi:
                                json={'force': True}, headers=admin)
         assert response.status_code == 200
         assert response.get_json()['ran'] is True
+
+
+class TestQueryPerformance:
+    """Issue #98: bounded/indexed standings+scheduler queries."""
+
+    def test_battle_result_indexes_exist(self, app):
+        from sqlalchemy import inspect as sa_inspect
+        names = {i['name'] for i in sa_inspect(db.engine).get_indexes(
+            'battle_result')}
+        assert {'ix_battle_result_status_robot_1',
+                'ix_battle_result_status_robot_2',
+                'ix_battle_result_status_created',
+                'ix_battle_result_champ_status'} <= names
+
+    def test_ladder_query_excludes_stale_and_private(self, app):
+        robots = [_robot('A'), _robot('B')]
+        public_ladders.sync_memberships(robots)
+        producer = FakeProducer()
+        public_ladders.schedule_battles(
+            producer, config=LadderConfig(), limit=1, sync=False)
+        _finish(producer.events[0])
+        # Noise: stale-version ladder battle + private battle.
+        for contexts, version in ((['human', 'mega'], 'stale'),
+                                  (None, robots[0]['active_version_id'])):
+            db.session.add(results.BattleResultRecord(
+                battle_id=str(uuid4()), championship_id=str(uuid4()),
+                robot_1=robots[0]['id'], robot_2=robots[1]['id'],
+                status='finished', score_1=9999, score_2=0,
+                result_1={'score': '9999'}, result_2={},
+                # Omit ladder_contexts for private battles, as the
+                # projection does (SQL NULL, not JSON null).
+                **({'ladder_contexts': contexts} if contexts else {}),
+                robot_1_version_id=version,
+                robot_2_version_id=version))
+        db.session.commit()
+        db.session.expire_all()
+
+        records = public_ladders._ladder_battle_query(
+            ('finished',)).all()
+        assert len(records) == 1
+        # Result payloads are not loaded by the light query.
+        from sqlalchemy import inspect as sa_inspect
+        assert 'result_1' in sa_inspect(records[0]).unloaded
+        standings = public_ladders.ladder_standings('human')
+        rows = standings['divisions']['access']
+        assert sum(row['battles'] for row in rows) == 2
