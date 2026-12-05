@@ -38,14 +38,28 @@ public class KafkaConsumer {
     // championships listener stays so battles queued before the
     // switch still run; producers send BattleCreated to exactly
     // one of the two topics, never both.
+    // Poison-message policy (adversarial review 2026-12-04): a
+    // malformed message is logged with its stack trace and skipped,
+    // never thrown into the listener container to stall/redeliver
+    // forever. The container thread itself is Spring-supervised.
     @KafkaListener(topics = "robot-championship.battles", groupId = "battle-service")
-    public void listenToBattleEvents(@Payload String event) throws Exception {
-        handleChampionshipEvent(event);
+    public void listenToBattleEvents(@Payload String event) {
+        try {
+            handleChampionshipEvent(event);
+        } catch (Exception e) {
+            System.err.println("Skipping poison battles message: " + e);
+            e.printStackTrace(System.err);
+        }
     }
 
     @KafkaListener(topics = "robot-championship.championships", groupId = "battle-service")
-    public void listenToChampionshipEvents(@Payload String event) throws Exception {
-        handleChampionshipEvent(event);
+    public void listenToChampionshipEvents(@Payload String event) {
+        try {
+            handleChampionshipEvent(event);
+        } catch (Exception e) {
+            System.err.println("Skipping poison championships message: " + e);
+            e.printStackTrace(System.err);
+        }
     }
 
     private void handleChampionshipEvent(String event) throws Exception {
@@ -73,7 +87,16 @@ public class KafkaConsumer {
     }
 
     @KafkaListener(topics = "robot-championship.robots", groupId = "battle-service")
-    public void listenToRobotsEvents(@Payload String event) throws Exception {
+    public void listenToRobotsEvents(@Payload String event) {
+        try {
+            handleRobotsEvent(event);
+        } catch (Exception e) {
+            System.err.println("Skipping poison robots message: " + e);
+            e.printStackTrace(System.err);
+        }
+    }
+
+    private void handleRobotsEvent(String event) throws Exception {
         ObjectMapper mapper = new ObjectMapper();
         Map<String, String> map = mapper.readValue(event, new TypeReference<Map<String, String>>() {
         });
