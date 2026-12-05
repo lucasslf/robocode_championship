@@ -1,6 +1,8 @@
 // Server-side only: imported exclusively by Server Components and
 // Server Actions. The browser never calls backend services directly.
 import { headers } from "next/headers";
+import { ApiError } from "./errors";
+export { ApiError } from "./errors";
 export type User = {
   id: string;
   username: string;
@@ -38,16 +40,6 @@ export type AuthResponse = {
   user: User;
   token: string;
 };
-
-export class ApiError extends Error {
-  constructor(
-    message: string,
-    readonly status: number,
-  ) {
-    super(message);
-    this.name = "ApiError";
-  }
-}
 
 function robotServiceUrl(): string {
   return (process.env.ROBOT_SERVICE_URL ?? "http://localhost:8080").replace(

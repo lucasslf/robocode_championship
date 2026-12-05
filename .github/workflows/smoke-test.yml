@@ -44,14 +44,14 @@ jobs:
         run: |
           python -m pytest test -q \
             --cov=robot_service --cov-report=term-missing \
-            --cov-report=xml:coverage-robot.xml
+            --cov-report=xml:coverage-robot.xml --cov-fail-under=60
 
       - name: Test championship-service
         working-directory: championship-service
         run: |
           python -m pytest test -q \
             --cov=championship_service --cov-report=term-missing \
-            --cov-report=xml:coverage-championship.xml
+            --cov-report=xml:coverage-championship.xml --cov-fail-under=60
 
       - name: Upload coverage reports
         uses: actions/upload-artifact@v4
@@ -199,6 +199,7 @@ jobs:
           # scripts/auth-keys.py --from-secret.
           printf 'AUTH_VERIFY_PUBLIC_KEY=bxmXDDJcQIvfNgVIneD-ep3CtUvA1f0b_bNRia2GLtQ\n' >> .env
           printf 'EVENT_SIGNING_KEYS=championship-service=smoke-championship-secret-000000,battle-service=smoke-battle-secret-0000000000,robot-service=smoke-robot-secret-00000000000\n' >> .env
+          printf 'PUBLIC_LADDER_ACCESS_ROUNDS=35\n' >> .env
           printf 'ADMIN_USERNAME=smoke-admin\n' >> .env
           printf 'ADMIN_PASSWORD=smoke-admin-password\n' >> .env
 
@@ -241,6 +242,8 @@ jobs:
           PYEOF
 
       - name: Start the stack
+        env:
+          IMAGE_TAG: ${{ github.sha }}
         run: docker compose up -d --build
 
       - name: Run smoke test

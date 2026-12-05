@@ -143,6 +143,7 @@ deploy_sha() { # sha label health-deadline
   echo "deploy: checkout $1 ($2)"
   "${GIT[@]}" fetch origin master || return 1
   "${GIT[@]}" checkout -f "$1" || return 1
+  export IMAGE_TAG="$1"
   "${COMPOSE[@]}" up -d --build || return 1
   health_check "$3" "$2"
 }
