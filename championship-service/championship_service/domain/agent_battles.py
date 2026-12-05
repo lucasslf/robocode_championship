@@ -27,9 +27,13 @@ a retry with the same key and the same request fingerprint returns
 the original battles without charging budget or enqueueing again.
 The same key with a different fingerprint is a 409 conflict.
 
-Single-instance assumption matches infra.rate_limit: one gunicorn
-worker, and a process lock serializes check-budget + insert + emit
-so concurrent requests cannot both pass the budget check.
+A process lock serializes check-budget + insert + emit within
+this worker, and a DB quota anchor (infra.leader_lock.lock_anchor)
+serializes check-budget + ledger insert across workers/replicas,
+so concurrent requests cannot both pass the budget check either
+way. The emit happens after the ledger commit, outside the DB
+lock: the rows already count against the budget, and a failed
+emit deletes its row, refunding it.
 """
 
 import hashlib
@@ -48,6 +52,7 @@ from championship_service.domain.results import (
     BattleResultRecord,
 )
 from championship_service.infra.db import db
+from championship_service.infra.leader_lock import quota_anchor
 
 logger = logging.getLogger(__name__)
 
@@ -187,10 +192,16 @@ def _pending_counts(owner_id):
     return mine, len(pending)
 
 
-def budget_snapshot(owner_id, now=None):
-    """Today's meter for one account (UTC day)."""
+def budget_snapshot(owner_id, now=None, expire=True):
+    """Today's meter for one account (UTC day).
+
+    expire=False inside the quota-anchor section: expiring stale
+    pending battles commits, which would release the anchor
+    mid-check; create_agent_battles expires before locking.
+    """
     now = now or _utcnow()
-    _expire_stale_pending(now)
+    if expire:
+        _expire_stale_pending(now)
     rows = AgentBattleRequest.query.filter(
         AgentBattleRequest.owner_id == str(owner_id),
         AgentBattleRequest.created_at >= _day_start(now),
@@ -241,7 +252,7 @@ def battle_status(battle_id):
 
 
 def _check_budget(owner_id, battle_count, rounds_each, now):
-    snapshot = budget_snapshot(owner_id, now=now)
+    snapshot = budget_snapshot(owner_id, now=now, expire=False)
     retry_after = _seconds_until_reset(now)
     if snapshot['battles']['remaining'] < battle_count:
         raise AgentBattleError(
@@ -298,6 +309,21 @@ def create_agent_battles(owner_id, robot, opponents, rounds,
     """
     now = now or _utcnow()
     with _create_lock:
+        # Expire before locking: it commits, which would release
+        # the quota anchor mid-check (see budget_snapshot).
+        _expire_stale_pending(now)
+        return _create_agent_battles_locked(
+            owner_id, robot, opponents, rounds, idempotency_key,
+            request_fingerprint, producer, now)
+
+
+def _create_agent_battles_locked(owner_id, robot, opponents, rounds,
+                                 idempotency_key,
+                                 request_fingerprint, producer, now):
+    # DB anchor serializes budget check + ledger insert across
+    # processes; the commit below releases it, so the emits after
+    # it do not hold the DB lock (rows already count).
+    with quota_anchor():
         existing = find_idempotent(owner_id, idempotency_key)
         if existing:
             if any(row.request_fingerprint != request_fingerprint

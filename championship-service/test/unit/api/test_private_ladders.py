@@ -1,6 +1,7 @@
 import base64
 import hashlib
 import json
+import threading
 import time
 from datetime import datetime, timezone
 from uuid import uuid4
@@ -29,8 +30,12 @@ PUBLIC_KEY = base64.urlsafe_b64encode(
 
 
 @pytest.fixture()
-def app(monkeypatch):
-    monkeypatch.setenv('CHAMPIONSHIP_DATABASE_URL', 'sqlite:///:memory:')
+def app(monkeypatch, tmp_path):
+    # File-backed like prod: in-memory SQLite is per-connection,
+    # so threaded requests would each see a different database.
+    monkeypatch.setenv(
+        'CHAMPIONSHIP_DATABASE_URL',
+        'sqlite:///' + str(tmp_path / 't.db'))
     monkeypatch.setenv('AUTH_VERIFY_PUBLIC_KEY', PUBLIC_KEY)
     flask_app = Flask(__name__)
     init_db(flask_app)
@@ -361,6 +366,65 @@ class TestPrivateLadderQuotas:
         assert response.status_code == 400
         assert b'quota' in response.data
 
+    def _concurrently(self, app, fn, count=2):
+        barrier = threading.Barrier(count)
+        responses = [None] * count
+        errors = []
+
+        def run(index):
+            try:
+                barrier.wait(timeout=10)
+                responses[index] = fn(app.test_client(), index)
+            except Exception as error:
+                errors.append(error)
+
+        threads = [threading.Thread(target=run, args=(i,))
+                   for i in range(count)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=30)
+        assert not errors, errors
+        return responses
+
+    def test_concurrent_create_cannot_both_pass_quota(
+            self, app, client, fake_stack, monkeypatch):
+        monkeypatch.setenv('MAX_ACTIVE_PRIVATE_LADDERS_PER_USER', '1')
+        robots, _ = fake_stack
+        creator = uuid4()
+        entries = self._two_robots(robots, creator)
+        responses = self._concurrently(
+            app, lambda c, i: _create_private(c, creator, entries))
+        assert sorted(r.status_code for r in responses) == [200, 400]
+
+    def test_create_send_failure_frees_quota(
+            self, app, client, fake_stack, monkeypatch):
+        monkeypatch.setenv('MAX_ACTIVE_PRIVATE_LADDERS_PER_USER', '1')
+        robots, sent = fake_stack
+        creator = uuid4()
+        entries = self._two_robots(robots, creator)
+
+        class FailingSender:
+            def send(self, event):
+                raise RuntimeError('kafka down')
+
+        monkeypatch.setattr(
+            championship_api, 'championship_message_sender',
+            FailingSender())
+        assert _create_private(
+            client, creator, entries).status_code == 500
+
+        class WorkingSender:
+            def send(self, event):
+                sent.append(event)
+
+        monkeypatch.setattr(
+            championship_api, 'championship_message_sender',
+            WorkingSender())
+        # The failed create left no projection consuming quota.
+        assert _create_private(
+            client, creator, entries).status_code == 200
+
     def test_creation_rate_limit(self, app, client, fake_stack,
                                  monkeypatch):
         monkeypatch.setenv(
@@ -427,6 +491,79 @@ class TestPrivateLadderQuotas:
             headers=_auth(creator))
         assert response.status_code == 429
         assert b'queue is full' in response.data
+
+    def test_concurrent_starts_cannot_both_pass_daily_budget(
+            self, app, client, fake_stack, monkeypatch):
+        # Each ladder: 2 battles x 50 rounds = 100; budget fits one.
+        monkeypatch.setenv(
+            'PRIVATE_LADDER_DAILY_ROUND_BUDGET_PER_USER', '100')
+        robots, saved = fake_stack
+        creator = uuid4()
+        first = self._ready_ladder(client, creator, robots, saved)
+        second = self._ready_ladder(client, creator, robots, saved)
+        ids = [first, second]
+        responses = self._concurrently(
+            app,
+            lambda c, i: c.post(
+                f'/championship/{ids[i]}/start',
+                headers=_auth(creator)))
+        assert sorted(r.status_code for r in responses) == [200, 429]
+        # Only the winning ladder's battles were reserved.
+        pending = results.BattleResultRecord.query.filter_by(
+            status='pending').count()
+        assert pending == 2
+
+    def test_concurrent_double_start_same_ladder(
+            self, app, client, fake_stack):
+        robots, saved = fake_stack
+        creator = uuid4()
+        championship_id = self._ready_ladder(
+            client, creator, robots, saved)
+        responses = self._concurrently(
+            app,
+            lambda c, i: c.post(
+                f'/championship/{championship_id}/start',
+                headers=_auth(creator)))
+        assert sorted(r.status_code for r in responses) == [200, 409]
+        started = [e for e in saved
+                   if e.event == 'ChampionshipStarted']
+        assert len(started) == 1
+
+    def test_start_send_failure_releases_reservation(
+            self, app, client, fake_stack, monkeypatch):
+        robots, saved = fake_stack
+        creator = uuid4()
+        championship_id = self._ready_ladder(
+            client, creator, robots, saved)
+
+        class FailingSender:
+            def send(self, event):
+                raise RuntimeError('kafka down')
+
+        monkeypatch.setattr(
+            championship_api, 'championship_message_sender',
+            FailingSender())
+        assert client.post(
+            f'/championship/{championship_id}/start',
+            headers=_auth(creator)).status_code == 500
+        assert results.get_championship(
+            championship_id)['status'] == 'ready'
+        assert results.BattleResultRecord.query.filter_by(
+            championship_id=str(championship_id)).count() == 0
+
+        class WorkingSender:
+            def send(self, event):
+                saved.append(event)
+
+        monkeypatch.setattr(
+            championship_api, 'championship_message_sender',
+            WorkingSender())
+        assert client.post(
+            f'/championship/{championship_id}/start',
+            headers=_auth(creator)).status_code == 200
+        assert results.BattleResultRecord.query.filter_by(
+            championship_id=str(championship_id),
+            status='pending').count() == 2
 
     def test_standings_cached_with_cache_control(
             self, app, client, monkeypatch):

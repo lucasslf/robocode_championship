@@ -5,6 +5,22 @@ from typing import Optional
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 
+def private_ladder_battle_id(championship_id, entry_id_1, entry_id_2,
+                             index):
+    """Deterministic battle id for one private-ladder pairing
+    (issue #150): retrying or redelivering ChampionshipStarted
+    re-emits the same ids, which the recorder and battle-service
+    dedupe. Entry ids are sorted so entry order cannot mint a
+    second battle for the same pairing. The start endpoint also
+    pre-creates pending records under these ids as its budget
+    reservation, so both sides must derive them identically."""
+    entry_ids = sorted([str(entry_id_1), str(entry_id_2)])
+    return uuid5(
+        NAMESPACE_URL,
+        'private-ladder-battle:{}:{}:{}:{}'.format(
+            championship_id, entry_ids[0], entry_ids[1], index))
+
+
 @dataclass
 class BattleEvent:
     id: UUID

@@ -252,6 +252,19 @@ def _record_championship_event_once(event: ChampionshipEvent, owner_id=None,
     if projection.created_at is None:
         projection.created_at = _naive_utc(event.created_at)
     projection.updated_at = _utcnow()
+    if event.event == 'ChampionshipDeleted':
+        # Pending battles of a deleted ladder will never be
+        # emitted (the handler skips a deleted ladder's Started),
+        # so fail their records: the global pending cap is freed,
+        # while the rows stay as the daily compute-budget charge
+        # (start/delete/repeat must not refund it). A battle that
+        # was already in flight still flips failed -> finished
+        # when its BattleFinished lands.
+        BattleResultRecord.query.filter(
+            BattleResultRecord.championship_id
+            == str(event.championship_id),
+            BattleResultRecord.status == 'pending',
+        ).update({'status': 'failed'}, synchronize_session=False)
     db.session.commit()
     return projection
 
