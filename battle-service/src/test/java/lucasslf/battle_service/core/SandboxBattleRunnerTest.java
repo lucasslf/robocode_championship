@@ -463,4 +463,59 @@ class SandboxBattleRunnerTest {
             assertEquals(0, b, "seed line bytes must be zeroed on start failure");
         }
     }
+
+    /** Forfeit attribution from stderr / trailing robot_error. */
+    @Test
+    void faultAttributionFromEvidence(@TempDir Path tempDir) throws Exception {
+        List<String> participants = List.of("test.A", "test.B");
+        Path stderr = tempDir.resolve("stderr.log");
+        Path recording = tempDir.resolve("recording.jsonl");
+
+        Files.writeString(stderr,
+                "battle failed: java.io.IOException: cannot instantiate "
+                        + "robot test.B from /robots/test.B_1.0.jar");
+        Files.writeString(recording, "{\"type\":\"battle_started\"}\n");
+        assertEquals(1, SandboxBattleRunner.faultRobotIndex(
+                stderr, recording, participants));
+
+        Files.writeString(stderr, "some unrelated crash");
+        Files.writeString(recording,
+                "{\"type\":\"turn\"}\n"
+                        + "{\"type\":\"robot_error\",\"robot\":\"test.A\","
+                        + "\"error\":\"boom\"}\n");
+        assertEquals(0, SandboxBattleRunner.faultRobotIndex(
+                stderr, recording, participants));
+
+        Files.writeString(recording, "{\"type\":\"turn\"}\n");
+        assertEquals(-1, SandboxBattleRunner.faultRobotIndex(
+                stderr, recording, participants));
+        BattleFailureException failure =
+                SandboxBattleRunner.afterStartFailure(
+                        "timeout", "timed out", stderr, recording,
+                        participants);
+        assertEquals(BattleFailureException.Kind.UNATTRIBUTABLE_AFTER_START,
+                failure.kind());
+    }
+
+    /** An unloadable jar forfeits its robot, not the battle. */
+    @Test
+    void unloadableJarIsRobotFault(@TempDir Path tempDir) throws Exception {
+        Path badJar = tempDir.resolve("bad.jar");
+        Files.writeString(badJar, "not a jar");
+        Path goodJar = tempDir.resolve("good.jar");
+        try (java.util.jar.JarOutputStream jar =
+                     new java.util.jar.JarOutputStream(
+                             Files.newOutputStream(goodJar))) {
+            jar.putNextEntry(new java.util.jar.JarEntry("test/B.properties"));
+            jar.write("robot.classname=test.B\n"
+                    .getBytes(StandardCharsets.UTF_8));
+            jar.closeEntry();
+        }
+        BattleFailureException failure = assertThrows(
+                BattleFailureException.class,
+                () -> SandboxBattleRunner.expectedParticipants(badJar, goodJar));
+        assertEquals(BattleFailureException.Kind.ROBOT_FAULT, failure.kind());
+        assertEquals(0, failure.faultRobotIndex());
+        assertEquals("unloadable_jar", failure.reason());
+    }
 }

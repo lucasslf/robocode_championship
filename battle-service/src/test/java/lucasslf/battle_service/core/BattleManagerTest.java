@@ -280,6 +280,93 @@ class BattleManagerTest {
      * API and jars it (class + .properties, the way the engine's
      * RobotLoader expects) at {@code jarPath}.
      */
+
+    /**
+     * Forfeit semantics: an attributable robot fault finishes the
+     * battle with that robot losing 0 and the opponent winning
+     * every round — never a void/reroll.
+     */
+    @Test
+    void robotFaultForfeitsBattle() throws Exception {
+        BattleManager manager = manager();
+        Battle battle = new Battle(UUID.randomUUID(), UUID.randomUUID(),
+                UUID.randomUUID(), UUID.randomUUID());
+        Robot robot1 = new Robot(battle.getRobot1(), "test.A",
+                "http://x/test.A_1.0.jar");
+        Robot robot2 = new Robot(battle.getRobot2(), "test.B",
+                "http://x/test.B_1.0.jar");
+        org.mockito.ArgumentCaptor<BattleFinishedEvent> captor =
+                org.mockito.ArgumentCaptor.forClass(BattleFinishedEvent.class);
+
+        manager.handleBattleFailure(battle, robot1, robot2, 10,
+                BattleFailureException.robotFault(
+                        1, "sandbox_crash", "cannot instantiate robot test.B"));
+
+        verify(messageSender).sendBattleFinishedEvent(captor.capture());
+        com.fasterxml.jackson.databind.JsonNode node =
+                new com.fasterxml.jackson.databind.ObjectMapper()
+                        .readTree(captor.getValue().toJson());
+        com.fasterxml.jackson.databind.JsonNode r1 =
+                node.path("battle_result_robot_1");
+        com.fasterxml.jackson.databind.JsonNode r2 =
+                node.path("battle_result_robot_2");
+        assertEquals(600, r1.path("score").asInt());
+        assertEquals(10, r1.path("firsts").asInt());
+        assertFalse(r1.path("forfeit").asBoolean());
+        assertEquals(0, r2.path("score").asInt());
+        assertEquals(10, r2.path("seconds").asInt());
+        assertTrue(r2.path("forfeit").asBoolean());
+        assertEquals("sandbox_crash", r2.path("forfeit_reason").asText());
+    }
+
+    /** Unattributable after start: double forfeit, battle counts. */
+    @Test
+    void unattributableFailureDoubleForfeits() throws Exception {
+        BattleManager manager = manager();
+        Battle battle = new Battle(UUID.randomUUID(), UUID.randomUUID(),
+                UUID.randomUUID(), UUID.randomUUID());
+        Robot robot1 = new Robot(battle.getRobot1(), "test.A",
+                "http://x/test.A_1.0.jar");
+        Robot robot2 = new Robot(battle.getRobot2(), "test.B",
+                "http://x/test.B_1.0.jar");
+        org.mockito.ArgumentCaptor<BattleFinishedEvent> captor =
+                org.mockito.ArgumentCaptor.forClass(BattleFinishedEvent.class);
+
+        manager.handleBattleFailure(battle, robot1, robot2, 35,
+                BattleFailureException.unattributable(
+                        "timeout", "sandbox timed out"));
+
+        verify(messageSender).sendBattleFinishedEvent(captor.capture());
+        com.fasterxml.jackson.databind.JsonNode node =
+                new com.fasterxml.jackson.databind.ObjectMapper()
+                        .readTree(captor.getValue().toJson());
+        assertEquals(0, node.path("battle_result_robot_1")
+                .path("score").asInt());
+        assertEquals(0, node.path("battle_result_robot_2")
+                .path("score").asInt());
+        assertTrue(node.path("battle_result_robot_1")
+                .path("forfeit").asBoolean());
+        assertTrue(node.path("battle_result_robot_2")
+                .path("forfeit").asBoolean());
+    }
+
+    /** Infra failure before start: no result, retryable. */
+    @Test
+    void infraFailureBeforeStartSendsNoResult() {
+        BattleManager manager = manager();
+        Battle battle = new Battle(UUID.randomUUID(), UUID.randomUUID(),
+                UUID.randomUUID(), UUID.randomUUID());
+        Robot robot1 = new Robot(battle.getRobot1(), "test.A",
+                "http://x/test.A_1.0.jar");
+        Robot robot2 = new Robot(battle.getRobot2(), "test.B",
+                "http://x/test.B_1.0.jar");
+
+        manager.handleBattleFailure(battle, robot1, robot2, 10,
+                BattleFailureException.infra("netns unavailable"));
+
+        verifyNoInteractions(messageSender);
+    }
+
     private static void buildRobotJar(String className, Path jarPath) throws Exception {
         String simpleName = className.substring(className.lastIndexOf('.') + 1);
         String source = "package test;\n"
