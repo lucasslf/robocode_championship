@@ -28,7 +28,7 @@ export default async function LaddersPage() {
       </p>
       {error ? (
         <section className="card">
-          <p className="alert error">{error}</p>
+          <p className="alert error" role="alert">{error}</p>
         </section>
       ) : ladders.length === 0 ? (
         <section className="card">

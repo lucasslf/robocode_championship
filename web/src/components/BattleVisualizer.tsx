@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ResponsiveTable } from "./ResponsiveTable";
 
 import type {
   BattleReplay,
@@ -263,7 +264,11 @@ function draw(
       robot.energy,
     ).toFixed(0)}`;
     ctx.fillStyle = "#fff";
-    ctx.font = `${12 * scale}px system-ui, sans-serif`;
+    const displayScale = canvas.clientWidth
+      ? canvas.clientWidth / canvas.width
+      : 1;
+    const labelPx = Math.min(30, Math.max(12, Math.round(12 / displayScale)));
+    ctx.font = `${labelPx}px system-ui, sans-serif`;
     ctx.textAlign = "center";
     const halfLabel = ctx.measureText(label).width / 2;
     const labelX = Math.min(
@@ -401,7 +406,8 @@ export function BattleVisualizer({ replay }: { replay: BattleReplay }) {
         width={width * 2}
         height={height * 2}
         className="battle-canvas"
-        aria-label={`Battle replay, round ${replay.round}`}
+        role="img"
+        aria-label={`Battle replay, round ${replay.round}: ${replay.participants.join(" versus ")}`}
       />
       <div className="row">
         <button
@@ -538,16 +544,17 @@ export function BattleVisualizer({ replay }: { replay: BattleReplay }) {
         </div>
       ) : null}
       {current ? (
-        <table>
+        <ResponsiveTable label="Battle replay statistics">
+          <table>
           <thead>
             <tr>
-              <th>Robot</th>
-              <th>Energy</th>
-              <th>Gun heat</th>
-              <th>Battle score</th>
-              <th>Velocity</th>
-              <th>Position</th>
-              <th>Headings (body/gun/radar)</th>
+              <th scope="col">Robot</th>
+              <th scope="col">Energy</th>
+              <th scope="col">Gun heat</th>
+              <th scope="col">Battle score</th>
+              <th scope="col">Velocity</th>
+              <th scope="col">Position</th>
+              <th scope="col">Headings (body/gun/radar)</th>
             </tr>
           </thead>
           <tbody>
@@ -577,6 +584,7 @@ export function BattleVisualizer({ replay }: { replay: BattleReplay }) {
             ))}
           </tbody>
         </table>
+          </ResponsiveTable>
       ) : (
         <p className="muted">No frames recorded for this round.</p>
       )}
