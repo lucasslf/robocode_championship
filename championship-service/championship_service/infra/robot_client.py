@@ -26,13 +26,23 @@ def _base_url():
         'ROBOT_SERVICE_URL', 'http://robot-service:8080').rstrip('/')
 
 
+# Bound the response body (#162): a wedged/compromised peer must
+# not stream unbounded bytes into this single-worker service. The
+# largest legitimate reply (robot list) is far below this.
+MAX_RESPONSE_BYTES = 8 * 1024 * 1024
+
+
 def _get_json(path, headers=None):
     request = urllib.request.Request(
         f'{_base_url()}{path}',
         headers={'Accept': 'application/json', **(headers or {})})
     try:
         with urllib.request.urlopen(request, timeout=10) as response:
-            return json.loads(response.read().decode('utf-8'))
+            body = response.read(MAX_RESPONSE_BYTES + 1)
+            if len(body) > MAX_RESPONSE_BYTES:
+                raise RobotServiceError(
+                    'robot-service response too large')
+            return json.loads(body.decode('utf-8'))
     except urllib.error.HTTPError as error:
         if error.code == 404:
             return None

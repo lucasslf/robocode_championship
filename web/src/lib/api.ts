@@ -74,6 +74,36 @@ type RequestOptions = {
   revalidateSeconds?: number;
 };
 
+// Backend fetch bounds (#162): a wedged backend must not hang a
+// web request forever or stream unbounded bytes into memory.
+// Replay payloads are the largest legitimate responses (MBs).
+const BACKEND_TIMEOUT_MS = 60_000;
+const MAX_RESPONSE_BYTES = 32 * 1024 * 1024;
+
+async function readTextCapped(response: Response): Promise<string> {
+  if (!response.body) {
+    return response.text();
+  }
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let text = "";
+  let bytes = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) {
+      break;
+    }
+    bytes += value.byteLength;
+    if (bytes > MAX_RESPONSE_BYTES) {
+      await reader.cancel().catch(() => undefined);
+      throw new ApiError("Backend response too large", 502);
+    }
+    text += decoder.decode(value, { stream: true });
+  }
+  text += decoder.decode();
+  return text;
+}
+
 async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
   const requestHeaders = new Headers();
   if (options.token) {
@@ -118,6 +148,7 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
       ...(options.revalidateSeconds
         ? { next: { revalidate: options.revalidateSeconds } }
         : { cache: "no-store" as const }),
+      signal: AbortSignal.timeout(BACKEND_TIMEOUT_MS),
     });
   } catch {
     throw new ApiError(
@@ -134,7 +165,7 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
     return undefined as T;
   }
 
-  const text = await response.text();
+  const text = await readTextCapped(response);
   let data: unknown = null;
   if (text) {
     try {

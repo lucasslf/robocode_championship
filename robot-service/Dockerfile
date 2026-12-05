@@ -33,6 +33,6 @@ RUN chmod +x /code/docker-entrypoint.sh && cp /code/docker-entrypoint.sh /docker
 # loading in the master before fork can deadlock worker boot (threads do
 # not survive fork, inherited locks/connections do). Load in the worker.
 ENTRYPOINT ["/docker-entrypoint.sh"]
-CMD ["gunicorn", "-b=0.0.0.0:8080", "--timeout=60", "--workers=1", "robot_service.app:app"]
+CMD ["gunicorn", "-b=0.0.0.0:8080", "--timeout=60", "--workers=1", "--threads=4", "robot_service.app:app"]
 
 EXPOSE 8080

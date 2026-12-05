@@ -176,6 +176,10 @@ def _client_ip():
     never choose its own rate-limit bucket (#94). Locally the header
     is ignored unless TRUST_PROXY_HEADERS=true.
     """
+    try:
+        remote_addr = request.remote_addr
+    except RuntimeError:
+        return 'unknown'  # no request context (service-level call)
     if os.environ.get('TRUST_PROXY_HEADERS', '').lower() == 'true':
         forwarded = request.headers.get('X-Forwarded-For', '')
         if forwarded.strip():
@@ -184,7 +188,7 @@ def _client_ip():
                 return str(ipaddress.ip_address(candidate))
             except ValueError:
                 pass
-    return request.remote_addr or 'unknown'
+    return remote_addr or 'unknown'
 
 
 def _rate_limit(name, key, limit, window_seconds):
@@ -330,12 +334,33 @@ def token_for(user: User) -> str:
     )
 
 
+def _revoke_api_keys(user: User):
+    """Revoke every active API key (#162): credential rotation must
+    kill a stolen key too, not just JWTs. Caller commits."""
+    now = _utcnow()
+    keys = db.session.execute(
+        db.select(ApiKey).where(
+            ApiKey.user_id == user.id,
+            ApiKey.revoked_at.is_(None))).scalars().all()
+    for key in keys:
+        key.revoked_at = now
+    return len(keys)
+
+
 def change_password(user: User, current_password, new_password):
-    """Change password; revokes every existing JWT via token_version.
+    """Change password; revokes every existing JWT via token_version
+    and every API key (#162).
 
     Returns a fresh token for the current session.
     """
+    # Rate-limit before the scrypt (#162): a stolen session must not
+    # brute-force the current password at full hash speed on the
+    # single worker. Per user+IP; 0 disables.
+    _rate_limit(
+        'change-password', '%s:%s' % (_client_ip(), user.id),
+        _env_int('CHANGE_PASSWORD_RATE_LIMIT_PER_HOUR', 10), 3600)
     if not isinstance(current_password, str) \
+            or len(current_password) > MAX_PASSWORD_LENGTH \
             or not check_password_hash(
                 user.password_hash, current_password):
         raise AuthError('current password is incorrect', status=401)
@@ -344,6 +369,7 @@ def change_password(user: User, current_password, new_password):
         raise AuthError('new password must differ from the current one')
     user.password_hash = generate_password_hash(new_password)
     user.token_version = (user.token_version or 0) + 1
+    _revoke_api_keys(user)
     db.session.commit()
     return token_for(user)
 
@@ -409,6 +435,7 @@ def reset_password(token_value, new_password):
         raise AuthError('invalid reset token', status=403)
     user.password_hash = password_hash
     user.token_version = (user.token_version or 0) + 1
+    _revoke_api_keys(user)
     db.session.commit()
     return user
 
@@ -421,6 +448,13 @@ def create_invite(admin: User, expires_in_days=None):
     """
     if expires_in_days is None:
         expires_in_days = DEFAULT_INVITE_EXPIRY_DAYS
+    # Bounded (#162): an unbounded value overflowed timedelta into
+    # a 500, and a near-permanent invite defeats expiry anyway.
+    if isinstance(expires_in_days, bool) \
+            or not isinstance(expires_in_days, int) \
+            or expires_in_days <= 0 or expires_in_days > 365:
+        raise AuthError(
+            'expires_in_days must be a positive integer (max 365)')
     code = 'inv_' + secrets.token_urlsafe(24)
     invite = InviteCode(
         code_hash=_hash_secret(code),
@@ -515,24 +549,28 @@ def authenticate():
         if api_key is None or api_key.revoked_at is not None \
                 or (api_key.expires_at is not None
                     and api_key.expires_at <= now):
-            # Throttle invalid-key probing per client IP (#94).
+            # Throttle invalid-key probing per client IP (#94),
+            # then fall through (#162): a stale X-Api-Key header
+            # must not mask an otherwise valid JWT session.
             _rate_limit(
                 'api-key-invalid', _client_ip(),
                 _env_int('API_KEY_INVALID_RATE_LIMIT_PER_MINUTE', 60), 60)
-            return None, None
-        user = db.session.get(User, api_key.user_id)
-        if user is None or not user.is_active:
-            return None, None
-        _rate_limit(
-            'api-key', str(api_key.id),
-            _env_int('API_KEY_RATE_LIMIT_PER_MINUTE', 600), 60)
-        # Batch last_used_at writes (#94): at most one per 5 minutes.
-        if api_key.last_used_at is None \
-                or api_key.last_used_at < now - timedelta(minutes=5):
-            api_key.last_used_at = now
-            db.session.commit()
-        g.api_key_scopes = api_key.scope_list()
-        return user, 'api_key'
+            api_key = None
+        if api_key is not None:
+            user = db.session.get(User, api_key.user_id)
+            if user is None or not user.is_active:
+                return None, None
+            _rate_limit(
+                'api-key', str(api_key.id),
+                _env_int('API_KEY_RATE_LIMIT_PER_MINUTE', 600), 60)
+            # Batch last_used_at writes (#94): at most one per
+            # 5 minutes.
+            if api_key.last_used_at is None \
+                    or api_key.last_used_at < now - timedelta(minutes=5):
+                api_key.last_used_at = now
+                db.session.commit()
+            g.api_key_scopes = api_key.scope_list()
+            return user, 'api_key'
 
     header = request.headers.get('Authorization', '')
     if header.startswith('Bearer '):

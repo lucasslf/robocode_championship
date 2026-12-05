@@ -68,13 +68,13 @@ public class RecordingController {
     // behind the single API-role instance. Cache hits bypass the
     // semaphore. Sizes are env-tunable; 0 disables the cache.
     static final int MAX_ROUND = 200;
-    private final int cacheMaxEntries = envInt(
-            "RECORDING_CACHE_MAX_ENTRIES", 32);
-    // Byte bound as well as count (F12): 32 large replays must not
-    // pin unbounded heap. TTL matches the Cache-Control max-age so
-    // a pruned/replaced recording is not served forever.
-    private final long cacheMaxBytes = envInt(
-            "RECORDING_CACHE_MAX_BYTES", 64 * 1024 * 1024);
+    private final int cacheMaxEntries;
+    // Byte bound as well as entry bound (#162): 32 replay bodies
+    // of several MB each pressured the API role's 1g heap. Body
+    // length approximates bytes (JSON is near-ASCII). TTL matches
+    // the Cache-Control max-age so a pruned/replaced recording is
+    // not served forever.
+    private final long cacheMaxBytes;
     private final long cacheTtlMillis = envInt(
             "RECORDING_CACHE_TTL_SECONDS", 300) * 1000L;
     private final Semaphore buildPermits = new Semaphore(
@@ -94,10 +94,22 @@ public class RecordingController {
         }
     }
 
-    private CachedReplay cacheGet(String key) {
+    @Autowired
+    public RecordingController() {
+        this(envInt("RECORDING_CACHE_MAX_ENTRIES", 32),
+                envLong("RECORDING_CACHE_MAX_BYTES",
+                        64L * 1024 * 1024));
+    }
+
+    RecordingController(int cacheMaxEntries, long cacheMaxBytes) {
+        this.cacheMaxEntries = cacheMaxEntries;
+        this.cacheMaxBytes = cacheMaxBytes;
+    }
+
+    private CachedReplay cachedReplay(String key) {
         synchronized (cache) {
             CachedReplay hit = cacheMaxEntries > 0
-                    ? cache.get(key) : null;
+                    && cacheMaxBytes > 0 ? cache.get(key) : null;
             if (hit != null
                     && hit.expiresAtMillis() <= System.currentTimeMillis()) {
                 cache.remove(key);
@@ -108,8 +120,20 @@ public class RecordingController {
         }
     }
 
+    /** Test-facing body view of the cache (#162). */
+    String cacheGet(String key) {
+        CachedReplay hit = cachedReplay(key);
+        return hit == null ? null : hit.body();
+    }
+
+    /** Test-facing put (#162); production builds use CachedReplay. */
+    void cachePut(String key, String body) {
+        cachePut(key, new CachedReplay(body, etagOf(body),
+                System.currentTimeMillis() + cacheTtlMillis));
+    }
+
     private void cachePut(String key, CachedReplay value) {
-        if (cacheMaxEntries <= 0
+        if (cacheMaxEntries <= 0 || cacheMaxBytes <= 0
                 || value.body().length() > cacheMaxBytes) {
             return;
         }
@@ -130,6 +154,12 @@ public class RecordingController {
                 cacheBytes -= eldest.getValue().body().length();
                 iterator.remove();
             }
+        }
+    }
+
+    long cacheBytes() {
+        synchronized (cache) {
+            return cacheBytes;
         }
     }
 
@@ -173,12 +203,12 @@ public class RecordingController {
         // cache, or vice versa.
         String cacheKey = battleId + "/" + round + "/" + stride
                 + "/" + new java.util.TreeSet<>(captureParticipants);
-        CachedReplay cached = cacheGet(cacheKey);
+        CachedReplay cached = cachedReplay(cacheKey);
         if (cached == null) {
             Object lock = buildLocks[Math.floorMod(
                     cacheKey.hashCode(), buildLocks.length)];
             synchronized (lock) {
-                cached = cacheGet(cacheKey);
+                cached = cachedReplay(cacheKey);
                 if (cached == null) {
                     cached = buildAndCache(battleId, round, stride,
                             captureParticipants, cacheKey);
@@ -605,6 +635,14 @@ public class RecordingController {
             details.add(detail);
         }
         return details;
+    }
+
+    private static long envLong(String name, long fallback) {
+        try {
+            return Long.parseLong(System.getenv(name));
+        } catch (RuntimeException e) {
+            return fallback;
+        }
     }
 
     private static int envInt(String name, int fallback) {

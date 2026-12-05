@@ -79,6 +79,9 @@ def deactivate_user(admin, user_id):
                 'cannot deactivate the last active admin', status=400)
     now = _utcnow()
     user.is_active = False
+    # Bump token_version (#162): without it, reactivating within
+    # the JWT lifetime resurrects the pre-deactivation token.
+    user.token_version = (user.token_version or 0) + 1
     keys = db.session.execute(
         db.select(ApiKey).where(
             ApiKey.user_id == user.id, ApiKey.revoked_at.is_(None))

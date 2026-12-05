@@ -157,7 +157,9 @@ services:
 
 
     web:
-        networks: [frontend, backend]
+        # host-access is dev-only (published 3000; frontend is
+        # internal since #155) and removed by the prod override.
+        networks: [frontend, backend, host-access]
         image: lucasslf/web:${IMAGE_TAG:-local}
         build:
             context: ./web/
@@ -278,14 +280,19 @@ services:
                 condition: service_completed_successfully
 
 # Segmented networks (issue #103): a compromised container only
-# reaches what it needs. frontend: caddy<->web (prod). backend:
-# web/championship -> robot/championship/battle APIs. events:
-# Kafka producers/consumers. db: robot-service<->MySQL only.
-# mongo: battle roles<->Mongo only. jars: runner fetches jars
-# from robot-service (cannot reach web/championship). egress:
-# battle roles reach S3/IMDS; everything else internal-only.
+# reaches what it needs. frontend: caddy<->web (prod), internal
+# so web has no egress at all (#155: IMDS unreachable from web).
+# caddy-egress: caddy only, for ACME/inbound; the deploy host
+# firewall drops container traffic to IMDS except from egress.
+# backend: web/championship -> robot/championship/battle APIs.
+# events: Kafka producers/consumers. db: robot-service<->MySQL
+# only. mongo: battle roles<->Mongo only. jars: runner fetches
+# jars from robot-service (cannot reach web/championship).
+# egress: battle roles reach S3/IMDS; everything else internal.
 networks:
     frontend:
+        internal: true
+    caddy-egress:
     backend:
         internal: true
     events:
