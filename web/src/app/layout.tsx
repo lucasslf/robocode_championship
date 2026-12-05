@@ -3,6 +3,8 @@ import Link from "next/link";
 import type { ReactNode } from "react";
 
 import { SiteNav } from "@/components/SiteNav";
+import { supportContact } from "@/lib/api";
+import { supportContactHref } from "@/lib/contact";
 import { getCurrentUser } from "@/lib/session";
 
 import "./globals.css";
@@ -25,6 +27,7 @@ export const viewport: Viewport = { themeColor: "#17202a" };
 
 export default async function RootLayout({ children }: { children: ReactNode }) {
   const user = await getCurrentUser().catch(() => null);
+  const contact = await supportContact();
 
   return (
     <html lang="en">
@@ -65,6 +68,12 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
           <span className="site-footer-links">
             <Link href="/">Standings</Link>
             <Link href="/help">Help</Link>
+            <Link href="/help#claim-takedown">
+              Legacy robot claim / takedown
+            </Link>
+            {contact ? (
+              <a href={supportContactHref(contact)}>{contact}</a>
+            ) : null}
           </span>
         </footer>
       </body>

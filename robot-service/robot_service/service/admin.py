@@ -7,15 +7,26 @@ keys are revoked, and the user's live robots are soft-deleted with
 ladder participation switched off so public-ladder sync drops them.
 Reactivating restores login only; revoked keys and deleted robots are
 not resurrected.
+
+Hard purge (docs/unclaimed-legacy.md) is the takedown follow-through:
+admin-session only, only for an already soft-deleted robot, and only
+with the exact robot name re-typed plus a reason. It removes the
+robot row, its version rows, and its stored jars from this service.
+It does not purge championship-service standings/results or
+battle-service recordings; those remain a separate launch gate.
 """
 
+import logging
 from datetime import datetime, timezone
 from uuid import UUID
 
 from robot_service.domain.account import ROLE_ADMIN, ApiKey, InviteCode, User
-from robot_service.domain.robot import Robot
+from robot_service.domain.robot import Robot, RobotVersion
 from robot_service.infra.db import db
+from robot_service.infra.upload import delete_robot_file
 from robot_service.service.auth import AuthError
+
+logger = logging.getLogger(__name__)
 
 
 def _utcnow():
@@ -117,7 +128,7 @@ def list_robots(include_deleted=False):
     return [robot.serialize() for robot in robots]
 
 
-def delete_robot(robot_id):
+def _get_robot(robot_id):
     try:
         robot_id = UUID(str(robot_id))
     except (ValueError, AttributeError):
@@ -125,9 +136,92 @@ def delete_robot(robot_id):
     robot = db.session.get(Robot, robot_id)
     if robot is None:
         raise AuthError('robot not found', status=404)
+    return robot
+
+
+def delete_robot(robot_id):
+    robot = _get_robot(robot_id)
     _soft_delete_robot(robot, _utcnow())
     db.session.commit()
+    logger.warning(
+        'admin soft-deleted robot %s (%s, author %s, owner %s)',
+        robot.id, robot.name, robot.author_name, robot.owner_id)
     return robot.serialize()
+
+
+def purge_robot(admin, robot_id, confirm_robot_name, reason):
+    """Hard-purge a soft-deleted robot from robot-service.
+
+    Takedown order matters (docs/unclaimed-legacy.md): freeze first
+    with soft delete, then purge. A live robot is refused (409) so
+    purge can never be the first step, and the admin must re-type
+    the exact robot name and give a reason, both checked before
+    anything is removed. Stored jars still referenced by another
+    robot/version row are retained. The DB rows go first; jar files
+    are removed after commit, so a failed commit never strands a
+    live row without its jar, and a failed file removal leaves an
+    orphan the startup sweep reclaims.
+    """
+    robot = _get_robot(robot_id)
+    if robot.deleted_at is None:
+        raise AuthError(
+            'robot must be soft-deleted before hard purge', status=409)
+    if confirm_robot_name != robot.name:
+        raise AuthError(
+            'confirm_robot_name must match the robot name exactly',
+            status=400)
+    if not isinstance(reason, str) or not reason.strip():
+        raise AuthError('a purge reason is required', status=400)
+    reason = ' '.join(reason.split())
+    if len(reason) > 200:
+        raise AuthError(
+            'purge reason must be at most 200 characters', status=400)
+
+    versions = list(robot.versions)
+    file_names = {robot.file_name} | {v.file_name for v in versions}
+    file_names.discard(None)
+    file_names.discard('')
+    # A jar shared with another robot/version row (manual legacy
+    # rows can share a stored name) must survive this purge.
+    shared = set()
+    if file_names:
+        shared.update(db.session.execute(
+            db.select(Robot.file_name).where(
+                Robot.id != robot.id,
+                Robot.file_name.in_(file_names))).scalars())
+        shared.update(db.session.execute(
+            db.select(RobotVersion.file_name).where(
+                RobotVersion.robot_id != robot.id,
+                RobotVersion.file_name.in_(file_names))).scalars())
+    report = {
+        'purged': True,
+        'robot_id': str(robot.id),
+        'name': robot.name,
+        'author_name': robot.author_name,
+        'owner_id': str(robot.owner_id) if robot.owner_id else None,
+        'unclaimed': robot.owner_id is None,
+        'versions_removed': len(versions),
+        'jar_files_removed': len(file_names - shared),
+        'jar_files_retained_shared': len(file_names & shared),
+        # Honest scope: other services keep their own records.
+        'scope': 'robot-service only; championship standings/results '
+                 'and battle recordings are not purged by this '
+                 'endpoint',
+    }
+    for version in versions:
+        db.session.delete(version)
+    db.session.delete(robot)
+    db.session.commit()
+    for file_name in sorted(file_names - shared):
+        delete_robot_file(file_name)
+    logger.warning(
+        'admin %s (%s) hard-purged robot %s (%s, author %s, '
+        'owner %s, %d versions, %d jar files): %s',
+        admin.id, admin.username, report['robot_id'], report['name'],
+        report['author_name'], report['owner_id'],
+        report['versions_removed'], report['jar_files_removed'],
+        reason)
+    return report
 
 
 def _username(user_id):

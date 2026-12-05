@@ -1,5 +1,8 @@
 """Robot ownership and versions (app slice 2)."""
 
+import hashlib
+import json
+import logging
 import os
 from datetime import datetime, timezone
 from uuid import UUID
@@ -17,6 +20,9 @@ from robot_service.infra.upload import (
 
 class RobotError(ApiError):
     code = 'robot_error'
+
+
+logger = logging.getLogger(__name__)
 
 
 def _env_int(name, default):
@@ -81,6 +87,62 @@ def _check_storage_quota(owner_id, incoming_bytes):
 
 def _utcnow():
     return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def upload_fingerprint(kind, target_robot_id, form, file):
+    """SHA-256 pinning one upload request for idempotency.
+
+    Covers the endpoint kind, the target robot (version uploads),
+    every form field, and the exact jar bytes, so reusing a key
+    with any of those changed is a conflict, not a replay. The
+    file stream is rewound for the scanner/save that follow.
+    """
+    jar = hashlib.sha256()
+    stream = getattr(file, 'stream', file)
+    try:
+        position = stream.tell()
+    except (OSError, ValueError, AttributeError):
+        position = 0
+    try:
+        stream.seek(0)
+        for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+            jar.update(chunk)
+    finally:
+        try:
+            stream.seek(position)
+        except (OSError, ValueError, AttributeError):
+            pass
+    payload = {
+        'kind': kind,
+        'target_robot_id': str(target_robot_id)
+        if target_robot_id else None,
+        'form': {key: form.get(key) for key in sorted(form)},
+        'jar_sha256': jar.hexdigest(),
+        'filename': getattr(file, 'filename', None),
+    }
+    return hashlib.sha256(json.dumps(
+        payload, sort_keys=True, separators=(',', ':')
+    ).encode('utf-8')).hexdigest()
+
+
+def find_upload_replay(actor_id, idempotency_key, fingerprint):
+    """The RobotVersion an earlier upload with this key created,
+    or None. Same key with a different payload is a 409
+    idempotency_conflict (mirrors POST /battles)."""
+    if not idempotency_key:
+        return None
+    version = db.session.execute(
+        db.select(RobotVersion).where(
+            RobotVersion.upload_actor_id == actor_id,
+            RobotVersion.upload_idempotency_key == idempotency_key,
+        )).scalar_one_or_none()
+    if version is None:
+        return None
+    if version.upload_fingerprint != fingerprint:
+        raise RobotError(
+            'Idempotency-Key was already used for a different '
+            'upload', status=409, code='idempotency_conflict')
+    return version
 
 
 def parse_bool(value, field):
@@ -174,7 +236,9 @@ def sweep_orphan_robot_files():
     return sweep_orphan_files(known)
 
 
-def add_robot(owner, data, file, author_name=None):
+def add_robot(owner, data, file, author_name=None,
+              upload_actor_id=None, idempotency_key=None,
+              fingerprint=None):
     """Create a robot from an uploaded jar. The jar is required and
     has already passed the malicious-code scan in the API layer.
     Name is inferred from the jar unless explicitly provided;
@@ -226,11 +290,21 @@ def add_robot(owner, data, file, author_name=None):
             file_name=file_name,
             jar_sha256=robot_file_sha256(file_name),
             is_active=True,
+            upload_actor_id=upload_actor_id,
+            upload_idempotency_key=idempotency_key,
+            upload_fingerprint=fingerprint,
         )
         db.session.add(version)
         Repository.save(robot)
     except Exception:
         _discard_if_orphan(file_name)
+        # Lost a race with a concurrent retry of the same request:
+        # the unique (actor, key) row now exists, so replay it
+        # instead of failing the retry.
+        replay = find_upload_replay(
+            upload_actor_id, idempotency_key, fingerprint)
+        if replay is not None:
+            return replay.robot
         raise
     return robot
 
@@ -294,29 +368,19 @@ def update_robot(user, robot_id, data, auth_method=None):
     _require_owner_or_admin(user, robot, auth_method)
     if not isinstance(data, dict) or not data:
         raise RobotError('JSON body with fields to update is required')
+    # Validate admin-managed fields before mutating anything, so a
+    # rejected claim/attribution change cannot leave earlier fields
+    # dirty in the session for a later commit to persist.
     if 'ai_built' in data:
         # Declared at registration; only an admin session may correct
         # it (#147), so a robot cannot quietly switch human/AI
         # pipelines and a leaked admin API key cannot flip it either.
-        # Checked before any field is mutated.
         if user.role != ROLE_ADMIN:
             raise RobotError(
                 'ai_built is declared at registration and can only be '
                 'corrected by an admin', status=403)
         _require_admin_session(auth_method)
-    if 'name' in data:
-        name = _validate_name(data['name'])
-        _check_name_available(robot.owner_id, name,
-                              exclude_robot_id=robot.id)
-        robot.name = name
-    if 'ladder_participation' in data:
-        robot.ladder_participation = parse_bool(
-            data['ladder_participation'], 'ladder_participation')
-    if 'private_ladder_allowed' in data:
-        robot.private_ladder_allowed = parse_bool(
-            data['private_ladder_allowed'], 'private_ladder_allowed')
-    if 'ai_built' in data:
-        robot.ai_built = parse_bool(data['ai_built'], 'ai_built')
+    new_author_name = None
     if 'author_name' in data:
         # Attribution is admin-managed: an owner cannot rewrite who
         # originally authored a legacy robot, and a claimant cannot
@@ -326,7 +390,8 @@ def update_robot(user, robot_id, data, auth_method=None):
                 'author_name can only be corrected by an admin',
                 status=403)
         _require_admin_session(auth_method)
-        robot.author_name = validate_author_name(data['author_name'])
+        new_author_name = validate_author_name(data['author_name'])
+    new_owner_id = robot.owner_id
     if 'owner_id' in data:
         # Manual claim / unclaim, admin only until a self-service
         # claim flow exists: owner_id null unclaims the robot, a
@@ -338,15 +403,53 @@ def update_robot(user, robot_id, data, auth_method=None):
                 status=403)
         _require_admin_session(auth_method)
         new_owner_id = _validated_owner_id(data['owner_id'])
-        if new_owner_id is None and not robot.author_name:
+        effective_author = (new_author_name
+                            if 'author_name' in data
+                            else robot.author_name)
+        if new_owner_id is None and not effective_author:
             raise RobotError(
                 'author_name must be recorded before a robot can '
                 'be unclaimed: the original author must always '
                 'be clear')
-        _check_name_available(new_owner_id, robot.name,
+    # Parse/validate the remaining fields before mutation too.
+    new_name = (_validate_name(data['name']) if 'name' in data
+                else robot.name)
+    if 'name' in data or 'owner_id' in data:
+        _check_name_available(new_owner_id, new_name,
                               exclude_robot_id=robot.id)
+    ladder_participation = (
+        parse_bool(data['ladder_participation'],
+                   'ladder_participation')
+        if 'ladder_participation' in data
+        else robot.ladder_participation)
+    private_ladder_allowed = (
+        parse_bool(data['private_ladder_allowed'],
+                   'private_ladder_allowed')
+        if 'private_ladder_allowed' in data
+        else robot.private_ladder_allowed)
+    ai_built = (parse_bool(data['ai_built'], 'ai_built')
+                if 'ai_built' in data else robot.ai_built)
+
+    old_author_name = robot.author_name
+    old_owner_id = robot.owner_id
+    robot.name = new_name
+    robot.ladder_participation = ladder_participation
+    robot.private_ladder_allowed = private_ladder_allowed
+    robot.ai_built = ai_built
+    if 'author_name' in data:
+        robot.author_name = new_author_name
+    if 'owner_id' in data:
         robot.owner_id = new_owner_id
     Repository.commit()
+    if 'author_name' in data or 'owner_id' in data:
+        # Audit trail for manual claim/correction until a
+        # self-service claim flow with its own log exists.
+        logger.warning(
+            'admin %s (%s) updated robot %s (%s) attribution/claim: '
+            'author %r -> %r, owner %s -> %s',
+            user.id, user.username, robot.id, robot.name,
+            old_author_name, robot.author_name,
+            old_owner_id, robot.owner_id)
     return robot
 
 
@@ -365,7 +468,8 @@ def _validated_owner_id(value):
     return owner.id
 
 
-def add_version(user, robot_id, file, activate=True, auth_method=None):
+def add_version(user, robot_id, file, activate=True, auth_method=None,
+                idempotency_key=None, fingerprint=None):
     robot = get_robot(robot_id)
     _require_owner_or_admin(user, robot, auth_method)
     _check_version_quota(robot)
@@ -381,6 +485,9 @@ def add_version(user, robot_id, file, activate=True, auth_method=None):
             file_name=file_name,
             jar_sha256=robot_file_sha256(file_name),
             is_active=False,
+            upload_actor_id=user.id,
+            upload_idempotency_key=idempotency_key,
+            upload_fingerprint=fingerprint,
         )
         db.session.add(version)
         if activate:
@@ -390,6 +497,10 @@ def add_version(user, robot_id, file, activate=True, auth_method=None):
             Repository.commit()
     except Exception:
         _discard_if_orphan(file_name)
+        replay = find_upload_replay(
+            user.id, idempotency_key, fingerprint)
+        if replay is not None:
+            return replay
         raise
     return version
 

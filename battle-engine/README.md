@@ -21,6 +21,9 @@ battle-engine/
     lucasslf/battle_engine/   the engine (BattleEngine, RobotHost, RobotLoader,
                               BattleConfig, BattleResult, ScoreKeeper, ...)
       recording/              RecordingWriter interface + JSON Lines writer
+      protocol/               Phase 2 per-turn protocol codec + intent gate
+                              (docs/phase2-design.md slice 1; not wired into
+                              the Phase 1 battle path, no trust claim)
     robocode/                 the compat API: Robot, AdvancedRobot, events,
                               Rules, Bullet, ... (see "API surface")
   src/test/java/

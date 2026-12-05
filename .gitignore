@@ -16,3 +16,7 @@ target/
 # redistribute or commit) and Python virtualenvs.
 /reference-battles/
 .venv/
+
+# Robot template build output (templates/robot/build.sh).
+/templates/robot/build/
+/templates/robot/*.jar

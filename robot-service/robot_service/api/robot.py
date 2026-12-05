@@ -1,5 +1,6 @@
 import logging
 import os
+import re
 from uuid import UUID
 
 from flask import Blueprint, g, jsonify, request
@@ -16,18 +17,56 @@ from robot_service.service.robot import (
     add_robot,
     add_version,
     delete_robot,
+    find_upload_replay,
     get_robots,
     get_robots_by_id,
     list_versions,
     list_versions_for_robots,
     parse_bool,
     update_robot,
+    upload_fingerprint,
 )
 from robot_service.utils import serializer
 
 bp = Blueprint('robots', __name__, url_prefix='/robots')
 
 logger = logging.getLogger(__name__)
+
+# Same key shape as POST /battles (championship-service agent API).
+_IDEMPOTENCY_KEY_RE = re.compile(r'^[A-Za-z0-9._:-]{8,128}$')
+
+
+def _upload_idempotency(kind, target_robot_id=None):
+    """(key, fingerprint, replay_version) for an upload request.
+
+    The Idempotency-Key header is optional on uploads (the web UI
+    does not send one; agents/CLI do). When present it must be
+    well-formed, and a retry of an accepted upload replays the
+    original robot/version before rate limiting, scanning, or
+    quotas spend anything. Same key, different payload: 409
+    idempotency_conflict from find_upload_replay.
+    """
+    key = request.headers.get('Idempotency-Key', '').strip()
+    if not key:
+        return None, None, None
+    if not _IDEMPOTENCY_KEY_RE.match(key):
+        raise RobotError(
+            'Idempotency-Key must be 8-128 chars: letters, digits, '
+            '. _ : -', status=400, code='idempotency_key_invalid')
+    if not request.files or 'file' not in request.files:
+        raise RobotError('Robot jar file is required')
+    fingerprint = upload_fingerprint(
+        kind, target_robot_id, request.form, request.files['file'])
+    replay = find_upload_replay(g.current_user.id, key, fingerprint)
+    return key, fingerprint, replay
+
+
+def _upload_response(payload, key, replayed, status):
+    body = dict(payload)
+    if key:
+        body['idempotency_key'] = key
+        body['idempotent_replay'] = replayed
+    return json_response(body), status
 
 
 @bp.errorhandler(RobotError)
@@ -61,6 +100,10 @@ def list_robots():
 @bp.route('/', methods=['POST'])
 @auth_service.require_auth(scope='robots:write')
 def create_robot():
+    key, fingerprint, replay = _upload_idempotency('create_robot')
+    if replay is not None:
+        return _upload_response(
+            replay.robot.serialize(), key, True, 200)
     _check_upload_rate_limit()
     try:
         _validate_new_robot_data(request.form, request.files)
@@ -74,7 +117,9 @@ def create_robot():
         _scan_robot_jar(request.files['file'])
         robot = add_robot(
             owner, request.form, request.files['file'],
-            author_name=author_name)
+            author_name=author_name,
+            upload_actor_id=g.current_user.id,
+            idempotency_key=key, fingerprint=fingerprint)
     except RobotError:
         raise
     except RejectedJarError:
@@ -87,7 +132,7 @@ def create_robot():
     except Exception:
         logger.exception('robot upload failed')
         raise RobotError('internal server error', status=500)
-    return json_response(robot), 201
+    return _upload_response(robot.serialize(), key, False, 201)
 
 
 @bp.route('/<robot_id>', methods=['GET'])
@@ -133,6 +178,10 @@ def versions(robot_id):
 @bp.route('/<robot_id>/versions', methods=['POST'])
 @auth_service.require_auth(scope='robots:write')
 def create_version(robot_id):
+    key, fingerprint, replay = _upload_idempotency(
+        'create_version', target_robot_id=robot_id)
+    if replay is not None:
+        return _upload_response(replay.serialize(), key, True, 200)
     _check_upload_rate_limit()
     try:
         if not request.files or 'file' not in request.files:
@@ -142,7 +191,8 @@ def create_version(robot_id):
             request.form.get('activate', 'true'), 'activate')
         version = add_version(
             g.current_user, robot_id, request.files['file'],
-            activate=activate, auth_method=g.auth_method)
+            activate=activate, auth_method=g.auth_method,
+            idempotency_key=key, fingerprint=fingerprint)
     except RobotError:
         raise
     except RejectedJarError:
@@ -155,7 +205,7 @@ def create_version(robot_id):
     except Exception:
         logger.exception('robot upload failed')
         raise RobotError('internal server error', status=500)
-    return json_response(version), 201
+    return _upload_response(version.serialize(), key, False, 201)
 
 
 @bp.route('/<robot_id>/versions/<version_id>/activate', methods=['POST'])
