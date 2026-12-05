@@ -6,6 +6,7 @@ import { EmptyState } from "@/components/PageState";
 import { ResponsiveTable } from "@/components/ResponsiveTable";
 import { ApiError, getPublicLadderRobotDetails } from "@/lib/api";
 import { attributionLabel } from "@/lib/attribution";
+import { formatUtc } from "@/lib/format-time";
 
 export const metadata: Metadata = { title: "Robot standings detail" };
 
@@ -14,7 +15,7 @@ function percent(value: number | null) {
 }
 
 function dateTime(value: string | null) {
-  return value ? value.slice(0, 16).replace("T", " ") : "—";
+  return formatUtc(value) ?? "—";
 }
 
 export default async function PublicLadderRobotPage({
@@ -40,7 +41,9 @@ export default async function PublicLadderRobotPage({
   return (
     <div className="stack">
       <p>
-        <Link href="/">← Public ladders</Link>
+        <Link href={`/?ladder=${encodeURIComponent(ladder)}`}>
+          ← Public ladders
+        </Link>
       </p>
       <section className="card">
         <h1>{name}</h1>
@@ -68,7 +71,7 @@ export default async function PublicLadderRobotPage({
               <td>
                 {percent(robot.aps)}
                 {summary.aps_ci !== null
-                  ? ` ±${summary.aps_ci.toFixed(1)}`
+                  ? ` ±${summary.aps_ci.toFixed(1)} (95% CI)`
                   : ""}
               </td>
             </tr>
@@ -131,7 +134,10 @@ export default async function PublicLadderRobotPage({
             <dt>APS</dt>
             <dd>
               Average percentage score across opponents faced in this
-              ladder.
+              ladder. The ± figure is the 95% confidence interval
+              across opponents: APS plausibly sits within that range
+              of the shown value, and it narrows as more opponents
+              are faced.
             </dd>
             <dt>PWIN</dt>
             <dd>Percentage of opponents this robot outscores on APS.</dd>
@@ -171,7 +177,7 @@ export default async function PublicLadderRobotPage({
         {opponents.length === 0 ? (
           <EmptyState
             title="No counted battles yet."
-            actionHref="/"
+            actionHref={`/?ladder=${encodeURIComponent(ladder)}`}
             actionLabel="Back to standings"
           >
             Opponent metrics appear after this robot finishes scheduled

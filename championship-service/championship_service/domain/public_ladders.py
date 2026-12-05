@@ -872,6 +872,13 @@ def schedule_battles(producer, config=None, limit=None, sync=True):
                 'robot_1': entry_1.robot_id,
                 'robot_2': entry_2.robot_id,
             }))
+        # Stamp last_schedule_at in the same locked section (and
+        # commit) as the reservation: _state() creates the
+        # singleton row on first use, so doing it after the emits,
+        # outside the anchor, let two concurrent first schedulers
+        # both insert id=1 and one died on the unique constraint.
+        state = _state()
+        state.last_schedule_at = _utcnow()
         db.session.commit()
 
     scheduled = []
@@ -887,9 +894,6 @@ def schedule_battles(producer, config=None, limit=None, sync=True):
             continue
         scheduled.append(summary)
 
-    state = _state()
-    state.last_schedule_at = _utcnow()
-    db.session.commit()
     return {'scheduled': len(scheduled), 'errors': errors,
             'battles': scheduled}
 
