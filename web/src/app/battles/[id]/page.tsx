@@ -42,7 +42,7 @@ export default async function BattlePage({
 
   let replay: BattleReplay | null = null;
   try {
-    replay = await getBattleReplay(id, round);
+    replay = await getBattleReplay(id, round, battle.capture_access);
   } catch (e) {
     if (!(e instanceof ApiError && e.status === 404)) throw e;
   }

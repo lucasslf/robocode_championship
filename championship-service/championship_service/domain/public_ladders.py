@@ -16,6 +16,7 @@ same pairing twice for two ladders.
 
 import logging
 import math
+import random
 import threading
 import time
 from datetime import timedelta
@@ -201,6 +202,21 @@ def _entries(ladder, active_only=True):
     if active_only:
         query = query.filter_by(active=True)
     return query.all()
+
+
+def sample_opponent_ids(ladder, exclude_robot_id, sample):
+    """Random active member robot ids from a ladder (agent battles).
+
+    Membership only: the caller still resolves each robot against
+    robot-service (active version, private_ladder_allowed opt-out)
+    before enqueueing. Returns at most `sample` ids, fewer when the
+    ladder is smaller than the sample.
+    """
+    ids = [entry.robot_id for entry in _entries(ladder)
+           if entry.robot_id != str(exclude_robot_id)]
+    if len(ids) <= sample:
+        return ids
+    return random.SystemRandom().sample(ids, sample)
 
 
 # Columns standings/scheduler actually read. result_1/result_2 are

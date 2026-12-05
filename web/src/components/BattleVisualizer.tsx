@@ -713,6 +713,11 @@ export function BattleVisualizer({
         (e) => e.type !== "paint" && e.turn <= current.turn + 1) ? (
         <div className="stack">
           <h3>Robot console</h3>
+          {replay.captureTruncated ? (
+            <p className="muted">
+              Capture data truncated at the server cap for this round.
+            </p>
+          ) : null}
           <pre style={{ maxHeight: 240, overflow: "auto", whiteSpace: "pre-wrap" }}>
             {(replay.events ?? [])
               .filter((e) => e.type !== "paint" && e.turn <= current.turn + 1)

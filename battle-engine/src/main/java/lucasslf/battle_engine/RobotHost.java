@@ -291,10 +291,21 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
             String text = line.toString();
             line.setLength(0);
             synchronized (RobotHost.this) {
-                if (consoleChars >= MAX_CONSOLE_CHARS_PER_BATTLE) {
+                // Issue #152: charge text.length() + 1 (the newline)
+                // so empty lines are bounded too, and clip the line
+                // to the remaining budget instead of recording past
+                // the cap the validator enforces. Capture must never
+                // invalidate a battle the robot played legally.
+                long remaining = MAX_CONSOLE_CHARS_PER_BATTLE
+                        - consoleChars;
+                if (remaining <= 0) {
                     return;
                 }
-                consoleChars += text.length();
+                if (text.length() + 1L > remaining) {
+                    text = text.substring(0,
+                            (int) Math.max(0, remaining - 1));
+                }
+                consoleChars += text.length() + 1L;
             }
             engine.recordConsole(RobotHost.this, text);
         }

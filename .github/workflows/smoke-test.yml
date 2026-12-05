@@ -1,6 +1,6 @@
 name: Smoke test
 
-# CI for the Robocode Championship stack. Five jobs, each failing on its
+# CI for the Robocode Championship stack. Six jobs, each failing on its
 # own thing; all run on every PR and on pushes to master. Public repos get
 # standard GitHub-hosted runners free, so this costs nothing.
 #
@@ -36,12 +36,23 @@ jobs:
           pip install -r championship-service/requirements.txt
           pip install pytest-cov ruff
 
+      - name: Check battle-runner seccomp profile
+        # Guards the custom profile's denied/required syscall sets;
+        # the smoke job then proves it live in the runner container.
+        run: python3 scripts/check-seccomp-profile.py
+
       - name: Lint Python (pyflakes rules only)
         # Full ruff has 89 findings on this 2021-era codebase, mostly
         # import order and style; the pyflakes subset (unused imports,
         # undefined names, ...) is clean and is the gate. Widen the rule
         # set only after a dedicated formatting pass.
-        run: ruff check --select F robot-service championship-service
+        run: ruff check --select F robot-service championship-service cli
+
+      - name: Test deploy backup/restore drill (issue #151)
+        # Stubbed-docker drill: backup all state, mutate it, roll
+        # back, assert the snapshots are restored (and that a
+        # no-migration rollback preserves live data).
+        run: bash scripts/test-deploy-host.sh
 
       - name: Test robot-service
         working-directory: robot-service
@@ -57,6 +68,9 @@ jobs:
             --cov=championship_service --cov-report=term-missing \
             --cov-report=xml:coverage-championship.xml --cov-fail-under=60
 
+      - name: Test agent CLI
+        run: python -m pytest cli/test -q
+
       - name: Upload coverage reports
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -71,7 +85,7 @@ jobs:
     timeout-minutes: 10
     services:
       mysql:
-        image: mysql:8.4
+        image: mysql:8.4@sha256:dda33f32f0a2dce4cdbf3ffc3ea4db2a99d8f3fa4f22ad41986995f5b9fa46e5
         env:
           MYSQL_ALLOW_EMPTY_PASSWORD: 'yes'
           MYSQL_ROOT_HOST: '%'
@@ -82,8 +96,8 @@ jobs:
     env:
       MIGRATION_TEST_MYSQL_URL: mysql+pymysql://root@127.0.0.1:3306/migration_test
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.13"
       - run: |
