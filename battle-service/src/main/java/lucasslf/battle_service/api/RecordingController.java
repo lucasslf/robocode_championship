@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import lucasslf.battle_service.infra.MongoRecordingStore;
 import lucasslf.battle_service.infra.RecordingStore;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -176,6 +177,7 @@ public class RecordingController {
 
     private final RecordingStore recordingStore;
 
+    @Autowired
     public RecordingController(RecordingStore recordingStore) {
         this(recordingStore,
                 envInt("RECORDING_CACHE_MAX_ENTRIES", 32),
