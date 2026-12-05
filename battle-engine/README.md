@@ -102,8 +102,13 @@ reproduce today's game: 800×600 battlefield, 50 rounds, 2 robots,
 100 energy, 36×36 robots, gun cooling 0.1/turn, no round turn cap
 (classic Robocode has none either — stalemates end by the inactivity
 rule, slice 5; `maxTurnsPerRound` remains as an opt-in cap).
-Everything else (rounds, arena, seed, gun cooling, inactivity time,
-sentry border, per-turn wait limit) is a builder option.
+Everything else (rounds, arena, gun cooling, inactivity time,
+sentry border, per-turn wait limit) is a builder option. The seed
+is a builder option only for tests/offline reproduction: by
+default each builder draws a fresh secret seed from
+`SecureRandom`, and production callers refresh it per battle
+(`withRounds(...)` carries the seed over, so it must be followed
+by `withSeed(freshSecret)`).
 
 `maxTurnsPerRound` (default no cap) is an opt-in safety valve: it ends
 a round when neither robot can kill the other, both survivors getting
@@ -112,10 +117,17 @@ ends such rounds with its inactivity rule instead (slice 5).
 
 ## Determinism
 
-Seeded `java.util.Random` from the config; start positions and
-headings derive from the seed. Same config + seed + robots = same
-battle (byte-identical recording — verified, see below). Two caveats,
-both inherent, not bugs:
+The master seed is a per-battle secret (fresh `SecureRandom` value
+per battle; never in argv, the environment, logs, or the
+recording). There is no battle-long RNG: each round derives
+independent `java.util.Random` streams per purpose — `placement`
+(start positions/headings) and `bullets` (bullet processing
+shuffle) — from the first 8 bytes of HMAC-SHA256 keyed with the
+master seed over `robocode-round-seed-v1:<round>:<purpose>`, so
+observing one round cannot recover the seed or predict later
+rounds. Same config + seed + robots = same battle (byte-identical
+recording — verified, see below). Two caveats, both inherent, not
+bugs:
 
 - Robots that use their own randomness (`Math.random()`,
   `Utils.getRandom()`) are outside the engine's control, exactly as
@@ -135,7 +147,7 @@ types:
 
 | type | when |
 |---|---|
-| `battle_started` | once; config, seed, participants |
+| `battle_started` | once; config (no seed — it is secret), participants |
 | `round_started` | each round |
 | `turn` | every turn; per-robot x/y/headings/velocity/energy/gunHeat/score, bullets in flight |
 | `shot` | a bullet is created |
@@ -1511,9 +1523,16 @@ sh battle-engine/build.sh demo   # full battle, SmokeBotA vs SmokeBotB
 ```
 
 `DemoBattle` is the CLI: `DemoBattle <battleId> <jar1> [jar2 ...]
-[--seed N] [--rounds N] [--width N] [--height N] [--max-turns N]
+[--seed-stdin] [--rounds N] [--width N] [--height N] [--max-turns N]
 [--recording file.jsonl]`. It prints the `BattleResult` lines to
-stdout, exactly as the old runner did.
+stdout, exactly as the old runner did. There is no `--seed` argv
+option (argv is robot-readable via `/proc/self/cmdline`): with
+`--seed-stdin` the supervisor writes one bounded decimal seed line
+to the child's stdin pipe, which DemoBattle reads, then closes
+stdin and replaces `System.in` with an empty stream before loading
+any robot jar (stdin is closed/replaced without the flag too, and
+a fresh `SecureRandom` seed is used). A missing/malformed seed
+line exits 1 without echoing the value.
 
 ## Verification (2026-12-01, this VM)
 
@@ -1550,10 +1569,12 @@ stdout, exactly as the old runner did.
   47,120 turns, 2,602 shots, 560 bullet hits, 19 deaths. No
   `NoSuchMethodError` — the jars run on the engine's `robocode.*`.
 - Determinism with real jars: `--seed 12345` twice → byte-identical
-  recordings (`cmp` clean) and identical scores.
+  recordings (`cmp` clean) and identical scores. (Historical:
+  `--seed` argv has since been removed for seed secrecy; the seed
+  now arrives via `--seed-stdin`.)
 - Non-default config: `--seed 999 --rounds 10 --width 1000
   --height 800` → 10 rounds, 10,000 turns, `battle_started`
-  records 1000×800.
+  records 1000×800. (Historical, same `--seed` note as above.)
 - Slice-5 20-battle batch (seeds 1–20, no cap, deterministic
   re-run reproduces the numbers exactly): A mean 3080
   (2454–3983), B mean 2768 (2243–3445), A wins 15/20, draws

@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -20,7 +21,9 @@ import static org.junit.jupiter.api.Assertions.*;
  * deadline kill — all without Docker or a real engine jar.
  * Slice 5 adds sandbox UID/netns env parsing, isolation-chain
  * command construction, and probe-based plan resolution with a
- * fake probe.
+ * fake probe. Seed secrecy: the seed never appears in argv or the
+ * environment, is delivered on the child's stdin pipe, and the
+ * supervisor's byte copy is zeroed.
  */
 class SandboxBattleRunnerTest {
 
@@ -166,10 +169,11 @@ class SandboxBattleRunnerTest {
     }
 
     @Test
-    void commandCarriesHeapCapAndConfig(@TempDir Path tempDir) {
+    void commandCarriesHeapCapAndConfigButNeverTheSeed(@TempDir Path tempDir) {
         UUID battleId = UUID.randomUUID();
+        long seed = 424242424242L;
         BattleConfig config = BattleConfig.builder()
-                .seed(42).rounds(10).battlefieldWidth(800).battlefieldHeight(600)
+                .seed(seed).rounds(10).battlefieldWidth(800).battlefieldHeight(600)
                 .build();
         List<String> command = SandboxBattleRunner.buildCommand(
                 Path.of("/usr/bin/java"), "512m",
@@ -189,8 +193,17 @@ class SandboxBattleRunnerTest {
         assertTrue(command.contains("-jar"), command.toString());
         assertTrue(command.contains("/battle-engine.jar"), command.toString());
         assertTrue(command.contains(battleId.toString()), command.toString());
-        assertTrue(command.contains("--seed") && command.contains("42"),
+        // The seed is secret: argv carries only --seed-stdin, never
+        // --seed or the value (argv is robot-readable via
+        // /proc/self/cmdline), and neither does the environment.
+        assertTrue(command.contains("--seed-stdin"), command.toString());
+        assertFalse(command.contains("--seed"), command.toString());
+        assertTrue(command.stream()
+                        .noneMatch(arg -> arg.contains(Long.toString(seed))),
                 command.toString());
+        assertTrue(SandboxBattleRunner.scrubbedEnvironment(tempDir).values()
+                        .stream()
+                        .noneMatch(value -> value.contains(Long.toString(seed))));
         assertTrue(command.contains("--rounds") && command.contains("10"),
                 command.toString());
         assertTrue(command.contains("--recording"), command.toString());
@@ -381,7 +394,7 @@ class SandboxBattleRunnerTest {
                 tempDir,
                 SandboxBattleRunner.scrubbedEnvironment(tempDir),
                 Duration.ofMillis(500),
-                stdout, stderr, null);
+                stdout, stderr, null, null);
         long elapsedMillis = (System.nanoTime() - started) / 1_000_000;
 
         assertTrue(outcome.timedOut());
@@ -401,12 +414,53 @@ class SandboxBattleRunnerTest {
                 tempDir,
                 SandboxBattleRunner.scrubbedEnvironment(tempDir),
                 Duration.ofSeconds(30),
-                stdout, stderr, null);
+                stdout, stderr, null, null);
 
         assertEquals(0, outcome.exitCode());
         String out = Files.readString(stdout);
         assertTrue(out.contains("HOME=" + tempDir), out);
         assertTrue(out.contains("SECRET=unset"), out);
         assertTrue(out.contains("JAVA_TOOL_OPTIONS=unset"), out);
+    }
+
+    @Test
+    void executeDeliversSeedLineOnStdinAndZeroesIt(@TempDir Path tempDir)
+            throws Exception {
+        Path stdout = tempDir.resolve("stdout.log");
+        Path stderr = tempDir.resolve("stderr.log");
+        byte[] seedLine = "424242424242\n".getBytes(StandardCharsets.UTF_8);
+        // The child reads one line, then must see EOF on stdin
+        // (the pipe is closed after the seed line): cat would hang
+        // to the deadline if the pipe stayed open.
+        SandboxBattleRunner.ProcessOutcome outcome = SandboxBattleRunner.execute(
+                List.of("/bin/sh", "-c",
+                        "IFS= read -r line; printf '%s' \"$line\"; "
+                                + "if IFS= read -r extra; then printf EXTRA; "
+                                + "else printf EOF; fi"),
+                tempDir,
+                SandboxBattleRunner.scrubbedEnvironment(tempDir),
+                Duration.ofSeconds(30),
+                stdout, stderr, null, seedLine);
+
+        assertEquals(0, outcome.exitCode());
+        assertEquals("424242424242EOF", Files.readString(stdout));
+        for (byte b : seedLine) {
+            assertEquals(0, b, "seed line bytes must be zeroed after delivery");
+        }
+    }
+
+    @Test
+    void executeZeroesSeedLineWhenProcessFailsToStart(@TempDir Path tempDir) {
+        byte[] seedLine = "424242424242\n".getBytes(StandardCharsets.UTF_8);
+        assertThrows(IOException.class, () -> SandboxBattleRunner.execute(
+                List.of("/no/such/binary"),
+                tempDir,
+                SandboxBattleRunner.scrubbedEnvironment(tempDir),
+                Duration.ofSeconds(30),
+                tempDir.resolve("stdout.log"), tempDir.resolve("stderr.log"),
+                null, seedLine));
+        for (byte b : seedLine) {
+            assertEquals(0, b, "seed line bytes must be zeroed on start failure");
+        }
     }
 }

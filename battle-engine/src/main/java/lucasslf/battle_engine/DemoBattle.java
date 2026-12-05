@@ -1,8 +1,12 @@
 package lucasslf.battle_engine;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
 import lucasslf.battle_engine.recording.JsonLinesRecordingWriter;
@@ -16,15 +20,33 @@ import lucasslf.battle_engine.recording.RecordingWriter;
  *
  * <pre>
  * java lucasslf.battle_engine.DemoBattle &lt;battleId&gt; &lt;robotJar1&gt; [&lt;robotJar2&gt; ...]
- *     [--seed N] [--rounds N] [--width N] [--height N]
+ *     [--seed-stdin] [--rounds N] [--width N] [--height N]
  *     [--max-turns N] [--recording file.jsonl]
  * </pre>
  *
- * With no {@code --recording}, the recording is discarded (the
+ * <p>The battle seed is secret and is never accepted on argv (a
+ * robot could read it from {@code /proc/self/cmdline}) or the
+ * environment. With {@code --seed-stdin} the supervisor writes one
+ * decimal seed line to this process's stdin pipe; it is read
+ * (bounded), then stdin is closed and {@code System.in} replaced
+ * with an empty stream before any robot jar is loaded, so robot
+ * code cannot read the seed — or anything else — from stdin.
+ * Without the flag a fresh {@code SecureRandom} seed is used and
+ * stdin is still closed/replaced before robots load. A missing or
+ * malformed seed line exits 1 without echoing the value.
+ *
+ * <p>With no {@code --recording}, the recording is discarded (the
  * results are still printed). Exit code 0 on a completed battle,
  * 1 on bad arguments, 2 on a battle error.
  */
 public final class DemoBattle {
+
+    /**
+     * Bound on the seed line: a signed 64-bit decimal needs at most
+     * 20 characters; 32 leaves slack for surrounding whitespace/CR
+     * while keeping the read finite whatever the pipe contains.
+     */
+    private static final int MAX_SEED_LINE_BYTES = 32;
 
     private DemoBattle() {
     }
@@ -34,7 +56,7 @@ public final class DemoBattle {
             run(args);
         } catch (IllegalArgumentException e) {
             System.err.println("usage: DemoBattle <battleId> <robotJar1> [<robotJar2> ...] "
-                    + "[--seed N] [--rounds N] [--width N] [--height N] "
+                    + "[--seed-stdin] [--rounds N] [--width N] [--height N] "
                     + "[--max-turns N] [--recording file.jsonl]");
             System.err.println("error: " + e.getMessage());
             System.exit(1);
@@ -50,11 +72,20 @@ public final class DemoBattle {
         UUID battleId = null;
         BattleConfig.Builder config = BattleConfig.builder();
         Path recordingPath = null;
+        boolean seedStdin = false;
 
         for (int i = 0; i < args.length; i++) {
             String arg = args[i];
             switch (arg) {
-                case "--seed" -> config.seed(Long.parseLong(next(args, ++i, "--seed")));
+                // No --seed option: argv is robot-readable
+                // (/proc/self/cmdline). The seed arrives only via
+                // the stdin pipe, read below before robots load.
+                case "--seed-stdin" -> {
+                    if (seedStdin) {
+                        throw new IllegalArgumentException("duplicate --seed-stdin");
+                    }
+                    seedStdin = true;
+                }
                 case "--rounds" -> config.rounds(Integer.parseInt(next(args, ++i, "--rounds")));
                 case "--width" -> config.battlefieldWidth(Integer.parseInt(next(args, ++i, "--width")));
                 case "--height" -> config.battlefieldHeight(Integer.parseInt(next(args, ++i, "--height")));
@@ -74,6 +105,16 @@ public final class DemoBattle {
         }
         if (battleId == null || jars.isEmpty()) {
             throw new IllegalArgumentException("need a battleId and at least one robot jar");
+        }
+
+        // Seed first, robots second: read the seed line (if any),
+        // then close stdin and replace System.in with an empty
+        // stream — in both cases before any robot jar is loaded,
+        // so robot code can never read the seed from stdin.
+        if (seedStdin) {
+            config.seed(readSeedFromStdin());
+        } else {
+            sealStdin();
         }
 
         List<RobotSpec> specs = new ArrayList<>();
@@ -99,6 +140,66 @@ public final class DemoBattle {
             for (BattleResult result : results) {
                 System.out.println(result);
             }
+        }
+    }
+
+    /**
+     * Reads one bounded decimal seed line from stdin, then seals
+     * stdin (see {@link #sealStdin()}) whether the line was valid
+     * or not. Missing/malformed input is an
+     * {@link IllegalArgumentException} (exit 1 in main) whose
+     * message never echoes the value read.
+     */
+    private static long readSeedFromStdin() {
+        InputStream in = System.in;
+        byte[] buffer = new byte[MAX_SEED_LINE_BYTES];
+        try {
+            int length = 0;
+            boolean tooLong = false;
+            int c;
+            while ((c = in.read()) != -1) {
+                if (c == '\n') {
+                    break;
+                }
+                if (length >= MAX_SEED_LINE_BYTES) {
+                    tooLong = true;
+                    break;
+                }
+                buffer[length++] = (byte) c;
+            }
+            String text = new String(buffer, 0, length,
+                    StandardCharsets.US_ASCII).trim();
+            if (tooLong || text.isEmpty()) {
+                throw new IllegalArgumentException(
+                        "--seed-stdin requires one decimal seed line on stdin");
+            }
+            try {
+                return Long.parseLong(text);
+            } catch (NumberFormatException e) {
+                // Never echo the value: it may be (near-)the seed.
+                throw new IllegalArgumentException(
+                        "--seed-stdin requires one decimal seed line on stdin");
+            }
+        } catch (IOException e) {
+            throw new IllegalArgumentException(
+                    "--seed-stdin: could not read seed from stdin");
+        } finally {
+            Arrays.fill(buffer, (byte) 0);
+            sealStdin(in);
+        }
+    }
+
+    /** Closes stdin and replaces {@code System.in} with an empty stream. */
+    private static void sealStdin() {
+        sealStdin(System.in);
+    }
+
+    private static void sealStdin(InputStream in) {
+        System.setIn(new ByteArrayInputStream(new byte[0]));
+        try {
+            in.close();
+        } catch (IOException ignored) {
+            // Already replaced; nothing robot-visible remains.
         }
     }
 

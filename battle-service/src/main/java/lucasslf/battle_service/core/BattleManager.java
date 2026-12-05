@@ -19,6 +19,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -43,10 +44,31 @@ public class BattleManager {
     RecordingStore recordingStore;
 
     /**
-     * Battle config: 800x600, 50 rounds by default. Package-visible
-     * so tests can run a short fixed-seed battle instead.
+     * Base battle config: 800x600, 50 rounds by default.
+     * Package-visible so tests can run a short battle instead.
+     * Never used as-is for a battle: {@link #configForBattle}
+     * derives a per-battle copy with the battle's rounds and a
+     * fresh secret seed, so this base seed is never reused.
      */
     BattleConfig battleConfig = BattleConfig.defaults();
+
+    /** CSPRNG for per-battle secret seeds (thread-safe). */
+    private static final SecureRandom SECURE_RANDOM = new SecureRandom();
+
+    /**
+     * The config for one battle: the base config with the battle's
+     * round count (when set) and a fresh secret seed drawn from
+     * {@link SecureRandom} for this battle only. withRounds carries
+     * the base seed over, so withSeed must follow it — every battle
+     * (sandbox and in-process alike) gets its own seed, never
+     * visible to a robot and never reused.
+     */
+    BattleConfig configForBattle(Battle battle) {
+        BattleConfig config = battle.getRounds() != null && battle.getRounds() > 0
+                ? battleConfig.withRounds(battle.getRounds())
+                : battleConfig;
+        return config.withSeed(SECURE_RANDOM.nextLong());
+    }
 
     /**
      * Robot lookup retries: a BattleCreated event can arrive before
@@ -230,9 +252,7 @@ public class BattleManager {
             runBattleInProcess(battle, robot1, robot2);
             return;
         }
-        BattleConfig config = battle.getRounds() != null && battle.getRounds() > 0
-                ? battleConfig.withRounds(battle.getRounds())
-                : battleConfig;
+        BattleConfig config = configForBattle(battle);
         SandboxBattleRunner runner = new SandboxBattleRunner(
                 engineJar, battleDeadline, battleDeadlinePerRound,
                 sandboxXmx, recordingStore, sandboxUid, sandboxNetnsMode,
@@ -304,9 +324,7 @@ public class BattleManager {
                 : new BufferingRecordingWriter(battle.getId(), recordingStore);
         List<lucasslf.battle_engine.BattleResult> results;
         try {
-            BattleConfig config = battle.getRounds() != null && battle.getRounds() > 0
-                    ? battleConfig.withRounds(battle.getRounds())
-                    : battleConfig;
+            BattleConfig config = configForBattle(battle);
             BattleEngine engine = new BattleEngine(battle.getId(), config, recording);
             results = engine.runBattle(specs);
         } catch (IOException e) {

@@ -7,8 +7,10 @@ import java.net.URLClassLoader;
 import java.nio.file.Path;
 import java.util.Enumeration;
 import java.util.Properties;
+import java.util.jar.Attributes;
 import java.util.jar.JarEntry;
 import java.util.jar.JarFile;
+import java.util.jar.Manifest;
 import robocode._RobotBase;
 
 /**
@@ -75,26 +77,81 @@ public final class RobotLoader implements AutoCloseable {
         }
     }
 
-    /** Reads the first .properties file that has robot.classname. */
+    /**
+     * Reads the one .properties file that declares robot.classname.
+     *
+     * <p>Every .properties entry is considered, including ones under
+     * a {@code <Robot>.data/} directory, and more than one
+     * declaration is an error: the upload scanner applies the same
+     * rule, so the class validated at upload is the class loaded
+     * here (first-in-jar-order would let a second declaration make
+     * the engine instantiate a different class). A declaration is a
+     * robot.classname whose trimmed value is non-empty; other
+     * .properties files are ignored. Also rejects a manifest
+     * {@code Class-Path} (any section), which URLClassLoader would
+     * honour by loading unscanned code from other jars or URLs.
+     */
     static Properties findRobotProperties(Path jarPath) throws IOException {
+        Properties found = null;
+        String foundIn = null;
         try (JarFile jar = new JarFile(jarPath.toFile())) {
             Enumeration<JarEntry> entries = jar.entries();
             while (entries.hasMoreElements()) {
                 JarEntry entry = entries.nextElement();
-                if (!entry.getName().endsWith(".properties")) {
+                String name = entry.getName();
+                if (name.equalsIgnoreCase("META-INF/MANIFEST.MF")) {
+                    rejectManifestClassPath(jar, entry, jarPath);
+                    continue;
+                }
+                if (!name.endsWith(".properties")) {
                     continue;
                 }
                 Properties props = new Properties();
                 try (InputStream in = jar.getInputStream(entry)) {
                     props.load(in);
+                } catch (IllegalArgumentException e) {
+                    // Malformed unicode escape in the properties file.
+                    throw new IOException(
+                            "invalid .properties file " + name + " in " + jarPath, e);
                 }
                 String className = props.getProperty("robot.classname");
-                if (className != null && !className.isBlank()) {
-                    return props;
+                if (className != null && !className.trim().isEmpty()) {
+                    if (found != null) {
+                        throw new IOException(
+                                "multiple .properties files declare robot.classname in "
+                                        + jarPath + " (" + foundIn + ", " + name + ")");
+                    }
+                    found = props;
+                    foundIn = name;
                 }
             }
         }
-        return null;
+        return found;
+    }
+
+    /**
+     * Rejects a manifest declaring Class-Path in the main section or
+     * any per-entry section. The manifest entry name is matched
+     * case-insensitively by the caller; java.util.jar.Manifest
+     * handles continuation lines and case-insensitive attribute
+     * names.
+     */
+    private static void rejectManifestClassPath(JarFile jar, JarEntry entry, Path jarPath)
+            throws IOException {
+        Manifest manifest;
+        try (InputStream in = jar.getInputStream(entry)) {
+            manifest = new Manifest(in);
+        }
+        if (manifest.getMainAttributes().containsKey(Attributes.Name.CLASS_PATH)) {
+            throw new IOException(
+                    "manifest " + entry.getName() + " declares Class-Path in " + jarPath);
+        }
+        for (Attributes attributes : manifest.getEntries().values()) {
+            if (attributes.containsKey(Attributes.Name.CLASS_PATH)) {
+                throw new IOException(
+                        "manifest " + entry.getName() + " declares Class-Path in " + jarPath);
+            }
+        }
     }
 
     @Override

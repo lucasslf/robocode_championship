@@ -1,6 +1,14 @@
 package lucasslf.battle_engine;
 
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.security.InvalidKeyException;
+import java.security.NoSuchAlgorithmException;
+import java.security.SecureRandom;
+import java.util.Arrays;
 import java.util.Random;
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
 
 /**
  * First-class battle configuration. Every value the engine uses comes
@@ -12,6 +20,17 @@ import java.util.Random;
  * possible without touching engine code. Slice 1 implements the
  * standard Robocode values as defaults; slices 2 and 5 verify and
  * tune the physics and scoring against the reference battles.
+ *
+ * <p>The seed is a per-battle secret: a fresh builder draws it from
+ * {@link SecureRandom}, and production callers refresh it for every
+ * battle (see {@link #withSeed(long)}). It must never be visible to
+ * a robot — never in argv, the environment, logs, or the recording
+ * (see {@link #toJson()}). The engine never uses it directly as a
+ * battle-long RNG seed; each round derives independent sub-seeds
+ * from it (see {@link #roundRandom(int, String)}), so observing one
+ * round's placements does not reveal the master seed or predict
+ * later rounds. Pinning a seed through the builder remains possible
+ * for tests and offline reproduction.
  */
 public final class BattleConfig {
 
@@ -74,6 +93,12 @@ public final class BattleConfig {
         return rounds;
     }
 
+    /**
+     * The master seed. Secret: trusted supervisor/engine code only.
+     * Never log it, record it, or pass it to a robot-visible channel
+     * (argv, environment, system properties); the sandbox supervisor
+     * delivers it to the engine over the child's stdin pipe instead.
+     */
     public long seed() {
         return seed;
     }
@@ -208,13 +233,12 @@ public final class BattleConfig {
         return bulletExplosionTurns;
     }
 
-    /** Copy with a different round count (per-battle rounds, app
-     * slice 6: access divisions run fewer rounds than main). */
-    public BattleConfig withRounds(int newRounds) {
+    /** A builder pre-filled with every value of this config. */
+    Builder toBuilder() {
         Builder b = new Builder();
         b.battlefieldWidth = battlefieldWidth;
         b.battlefieldHeight = battlefieldHeight;
-        b.rounds = newRounds;
+        b.rounds = rounds;
         b.seed = seed;
         b.maxTurnsPerRound = maxTurnsPerRound;
         b.gunCoolingRate = gunCoolingRate;
@@ -229,20 +253,71 @@ public final class BattleConfig {
         b.initialGunHeat = initialGunHeat;
         b.bulletWallMargin = bulletWallMargin;
         b.bulletExplosionTurns = bulletExplosionTurns;
-        return b.build();
+        return b;
     }
 
-    /** A fresh RNG seeded from this config. Same seed = same battle. */
-    public Random newRandom() {
-        return new Random(seed);
+    /**
+     * Copy with a different round count (per-battle rounds, app
+     * slice 6: access divisions run fewer rounds than main). The
+     * seed is carried over unchanged, so a caller deriving a
+     * per-battle config from a shared base must follow this with
+     * {@link #withSeed(long)} carrying a fresh secret seed —
+     * otherwise every battle would reuse the base config's seed.
+     */
+    public BattleConfig withRounds(int newRounds) {
+        return toBuilder().rounds(newRounds).build();
     }
 
-    /** JSON fragment for the recording's battle_started event. */
+    /**
+     * Copy with a different master seed, everything else unchanged.
+     * Production callers pass a fresh {@link SecureRandom} value for
+     * every battle (after {@link #withRounds(int)} when rounds are
+     * also overridden); a pinned value is for tests/reproduction.
+     */
+    public BattleConfig withSeed(long newSeed) {
+        return toBuilder().seed(newSeed).build();
+    }
+
+    /**
+     * The RNG stream for one purpose in one round, derived from the
+     * secret master seed: the first 8 bytes (big-endian) of
+     * HMAC-SHA256 keyed with the master seed's 8 big-endian bytes
+     * over {@code "robocode-round-seed-v1:<round>:<purpose>"} seed a
+     * {@link Random}. Deterministic for a given master seed, but a
+     * robot observing one round/purpose stream (e.g. its start
+     * position) cannot recover the master seed or derive another
+     * round's stream — unlike a battle-long {@code Random(seed)},
+     * whose state is recoverable from observed outputs. There is
+     * deliberately no battle-long RNG.
+     */
+    Random roundRandom(int round, String purpose) {
+        byte[] key = ByteBuffer.allocate(Long.BYTES).putLong(seed).array();
+        try {
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(key, "HmacSHA256"));
+            byte[] digest = mac.doFinal(("robocode-round-seed-v1:"
+                    + round + ":" + purpose).getBytes(StandardCharsets.UTF_8));
+            long subSeed = ByteBuffer.wrap(digest).getLong();
+            Arrays.fill(digest, (byte) 0);
+            return new Random(subSeed);
+        } catch (NoSuchAlgorithmException | InvalidKeyException e) {
+            // HmacSHA256 is a required JCA algorithm; unreachable.
+            throw new IllegalStateException("HMAC-SHA256 unavailable", e);
+        } finally {
+            Arrays.fill(key, (byte) 0);
+        }
+    }
+
+    /**
+     * JSON fragment for the recording's battle_started event.
+     * Deliberately carries NO seed field: recordings are visible
+     * after the battle, and the seed must never be recoverable
+     * from one.
+     */
     String toJson() {
         return "{\"battlefieldWidth\":" + battlefieldWidth
                 + ",\"battlefieldHeight\":" + battlefieldHeight
                 + ",\"rounds\":" + rounds
-                + ",\"seed\":" + seed
                 + ",\"maxTurnsPerRound\":" + maxTurnsPerRound
                 + ",\"gunCoolingRate\":" + Json.number(gunCoolingRate)
                 + ",\"inactivityTime\":" + inactivityTime
@@ -257,10 +332,14 @@ public final class BattleConfig {
     }
 
     public static final class Builder {
+        // Shared CSPRNG for default seeds (SecureRandom is
+        // thread-safe); every fresh builder draws a new secret.
+        private static final SecureRandom SECURE_RANDOM = new SecureRandom();
+
         private int battlefieldWidth = 800;
         private int battlefieldHeight = 600;
         private int rounds = 50;
-        private long seed = new Random().nextLong();
+        private long seed = SECURE_RANDOM.nextLong();
         private int maxTurnsPerRound = Integer.MAX_VALUE;
         private double gunCoolingRate = 0.1;
         private long inactivityTime = 450;
@@ -295,6 +374,11 @@ public final class BattleConfig {
             return this;
         }
 
+        /**
+         * Pin the master seed (tests/offline reproduction). The
+         * default is a fresh {@link SecureRandom} value per builder;
+         * production battles must not pin or reuse a seed.
+         */
         public Builder seed(long s) {
             this.seed = s;
             return this;

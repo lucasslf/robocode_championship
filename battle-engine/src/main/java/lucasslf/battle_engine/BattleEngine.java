@@ -86,12 +86,17 @@ import robocode.Droid;
  * battle is capped at {@code config.rounds()} rounds.
  *
  * <h2>Determinism</h2>
- * Start positions and headings come from a {@link Random} seeded
- * from the config; the turn gate (see {@link RobotHost}) makes the
- * turn order independent of thread scheduling. Same config + seed +
- * robots = same battle (robots that use their own randomness, e.g.
- * {@code Math.random()} or {@code Utils.getRandom()}, are outside
- * the engine's control, exactly as in Robocode).
+ * Start positions/headings and bullet processing order come from
+ * per-round, per-purpose {@link Random} streams derived by HMAC
+ * from the config's secret master seed (see
+ * {@link BattleConfig#roundRandom(int, String)}); there is no
+ * battle-long RNG, so observing one round cannot reveal the seed
+ * or predict later rounds. The turn gate (see {@link RobotHost})
+ * makes the turn order independent of thread scheduling. Same
+ * config + seed + robots = same battle (robots that use their own
+ * randomness, e.g. {@code Math.random()} or
+ * {@code Utils.getRandom()}, are outside the engine's control,
+ * exactly as in Robocode).
  *
  * <h2>Physics (slices 2–4)</h2>
  * Standard Robocode formulas (see {@link Rules}), measured on the
@@ -133,7 +138,12 @@ public final class BattleEngine {
 
     private final List<RobotHost> hosts = new ArrayList<>();
     private final List<BulletState> bullets = new ArrayList<>();
-    private final Random random;
+    /**
+     * This round's "bullets" stream (bullet processing shuffle),
+     * re-derived from the secret master seed at each round start.
+     * Placement uses its own per-round stream, local to runRound.
+     */
+    private Random bulletRandom;
     private int nextBulletId = 1;
     private int totalTurns;
 
@@ -204,7 +214,6 @@ public final class BattleEngine {
         this.battleId = battleId;
         this.config = config;
         this.recording = recording;
-        this.random = config.newRandom();
     }
 
     // ------------------------------------------------------------------
@@ -284,9 +293,15 @@ public final class BattleEngine {
         energyLossAccumulator = 0;
         roundActive = true;
         bullets.clear();
+        // Fresh per-round, per-purpose streams from the secret
+        // master seed (HMAC sub-seeds): placement draws cannot
+        // reveal or perturb the bullet shuffle, and neither stream
+        // carries into the next round.
+        Random placementRandom = config.roundRandom(roundNum, "placement");
+        bulletRandom = config.roundRandom(roundNum, "bullets");
         for (RobotHost host : hosts) {
             host.score.resetRound();
-            resetRobot(host);
+            resetRobot(host, placementRandom);
         }
         // Round-start status notice at clock 0, delivered before
         // run() is invoked (probe on the original engine: first
@@ -357,15 +372,15 @@ public final class BattleEngine {
     long eventTime() {
         return inTurnSimulation ? turn + 1 : turn;
     }
-    private void resetRobot(RobotHost host) {
+    private void resetRobot(RobotHost host, Random placementRandom) {
         // Fresh instance per round for jar/class robots (the old
         // engine re-instantiates per round); instance robots are
         // reused. Must run before startRound spawns the thread.
         host.resetRobotForRound();
         double margin = config.robotSize();
-        double x = margin + random.nextDouble() * (config.battlefieldWidth() - 2 * margin);
-        double y = margin + random.nextDouble() * (config.battlefieldHeight() - 2 * margin);
-        double heading = random.nextDouble() * 2 * Math.PI;
+        double x = margin + placementRandom.nextDouble() * (config.battlefieldWidth() - 2 * margin);
+        double y = margin + placementRandom.nextDouble() * (config.battlefieldHeight() - 2 * margin);
+        double heading = placementRandom.nextDouble() * 2 * Math.PI;
         host.state.reset(x, y, heading, config.initialEnergy(), config.initialGunHeat());
         host.state.prevRadarHeading = heading;
         host.dead = false;
@@ -987,8 +1002,8 @@ public final class BattleEngine {
      * <p>Slice 7 replaces the slice-4 end-of-turn distance check
      * with the old engine's actual rule (see the slice-7 spec in
      * reference-battles/slice7-bullet-bullet-spec.md): bullets are
-     * processed one at a time in a shuffled order (from the battle's
-     * seeded random source, so same config + seed stays
+     * processed one at a time in a shuffled order (from this round's
+     * "bullets" HMAC sub-seed stream, so same config + seed stays
      * deterministic), and for each bullet, in order:
      * <ol>
      *   <li>it moves, recording its movement segment;</li>
@@ -1019,10 +1034,10 @@ public final class BattleEngine {
         double wallMargin = config.bulletWallMargin();
         double width = config.battlefieldWidth();
         double height = config.battlefieldHeight();
-        // Shuffled per-bullet processing order (slice 7), from the
-        // battle's seeded random source.
+        // Shuffled per-bullet processing order (slice 7), from this
+        // round's "bullets" stream.
         List<BulletState> order = new ArrayList<>(bullets);
-        Collections.shuffle(order, random);
+        Collections.shuffle(order, bulletRandom);
         for (BulletState bullet : order) {
             if (!bullet.active) {
                 continue;

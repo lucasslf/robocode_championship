@@ -6,6 +6,7 @@ import lucasslf.battle_engine.RobotSpec;
 import lucasslf.battle_engine.recording.JsonLinesRecordingWriter;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import robocode.AdvancedRobot;
 import robocode.Robot;
 import robocode.ScannedRobotEvent;
 
@@ -15,64 +16,141 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * Battle-runner slice 2: the supervisor validates the sandbox
- * recording and recomputes scores from events. Synthetic
- * recordings cover the tamper cases; a real engine recording
+ * Battle-runner slice 2 + anti-cheat binding/continuity: the
+ * supervisor validates the sandbox recording against the expected
+ * participants and recomputes scores from events. Synthetic
+ * recordings cover the tamper cases; real engine recordings
  * (generated in-test, no fixture files) must pass.
  */
 class RecordingValidatorTest {
 
     private static final UUID BATTLE_ID =
             UUID.fromString("00000000-0000-0000-0000-0000000000aa");
+    private static final List<String> EXPECTED =
+            List.of("test.A", "test.B");
     private static final BattleConfig CONFIG = BattleConfig.builder()
             .seed(42).rounds(1).battlefieldWidth(800).battlefieldHeight(600)
+            .initialEnergy(10)
             .build();
 
+    private static List<BattleResult> validate(Path file,
+                                               BattleConfig config,
+                                               List<BattleResult> stdout)
+            throws IOException {
+        return RecordingValidator.validate(
+                file, BATTLE_ID, config, EXPECTED, stdout);
+    }
+
+    private static String configJson(int rounds, int maxTurnsPerRound,
+                                     int maxConsecutiveDraws,
+                                     double initialEnergy) {
+        return "{\"battlefieldWidth\":800,\"battlefieldHeight\":600,"
+                + "\"rounds\":" + rounds
+                + ",\"maxTurnsPerRound\":" + maxTurnsPerRound
+                + ",\"gunCoolingRate\":0.1,\"inactivityTime\":450"
+                + ",\"maxConsecutiveDraws\":" + maxConsecutiveDraws
+                + ",\"initialEnergy\":" + initialEnergy
+                + ",\"robotSize\":36,\"initialGunHeat\":3}";
+    }
+
+    private static String battleStarted(String configJson) {
+        return "{\"type\":\"battle_started\",\"battleId\":\"" + BATTLE_ID
+                + "\",\"config\":" + configJson
+                + ",\"participants\":[\"test.A\",\"test.B\"]}";
+    }
+
+    private static String turnLine(int round, int turn, double heatA,
+                                   double heatB, double energyA,
+                                   double energyB, double scoreA,
+                                   double scoreB, boolean aliveB) {
+        return String.format(Locale.ROOT,
+                "{\"type\":\"turn\",\"battleId\":\"%s\",\"round\":%d,"
+                        + "\"turn\":%d,\"robots\":["
+                        + "{\"name\":\"test.A\",\"alive\":true,\"x\":100,"
+                        + "\"y\":100,\"heading\":0,\"gunHeading\":0,"
+                        + "\"radarHeading\":0,\"velocity\":0,"
+                        + "\"energy\":%.4f,\"gunHeat\":%.4f,\"score\":%.4f},"
+                        + "{\"name\":\"test.B\",\"alive\":%s,\"x\":200,"
+                        + "\"y\":200,\"heading\":0,\"gunHeading\":0,"
+                        + "\"radarHeading\":0,\"velocity\":0,"
+                        + "\"energy\":%.4f,\"gunHeat\":%.4f,\"score\":%.4f}],"
+                        + "\"bullets\":[]}",
+                BATTLE_ID, round, turn, energyA, heatA, scoreA,
+                aliveB, energyB, heatB, scoreB);
+    }
+
     /**
-     * One round: A shoots B for 10 (power 2), B dies by bullet,
-     * A wins. A: survival 50 + bonus 10 + bullet 10 + bullet kill
-     * bonus 2 = 72, firsts 1. B: 0, seconds 1.
+     * One legal round: both idle while the guns cool (heat 3.0
+     * cooling 0.1/turn reaches 0 at the turn-29 snapshot), A fires
+     * power 2 on turn 30 (energy 10 -&gt; 8, hit bonus +6 -&gt; 14),
+     * B takes the full 10 damage and dies by bullet. A: survival
+     * 50 + bonus 10 + bullet 10 + bullet kill bonus 2 = 72,
+     * firsts 1. B: 0, seconds 1.
      */
     private static List<String> validRecording() {
         String id = BATTLE_ID.toString();
-        return new ArrayList<>(List.of(
-                "{\"type\":\"battle_started\",\"battleId\":\"" + id + "\","
-                        + "\"config\":{\"battlefieldWidth\":800,"
-                        + "\"battlefieldHeight\":600,\"rounds\":1,\"seed\":42,"
-                        + "\"initialEnergy\":100,\"robotSize\":36},"
-                        + "\"participants\":[\"test.A\",\"test.B\"]}",
-                "{\"type\":\"round_started\",\"battleId\":\"" + id
-                        + "\",\"round\":1}",
-                "{\"type\":\"bullet_hit\",\"battleId\":\"" + id
-                        + "\",\"round\":1,\"turn\":0,\"shooter\":\"test.A\","
-                        + "\"victim\":\"test.B\",\"power\":2,\"damage\":10,"
-                        + "\"victimEnergy\":0}",
-                "{\"type\":\"death\",\"battleId\":\"" + id
-                        + "\",\"round\":1,\"turn\":0,\"robot\":\"test.B\","
-                        + "\"killer\":\"test.A\",\"cause\":\"bullet\"}",
-                "{\"type\":\"turn\",\"battleId\":\"" + id
-                        + "\",\"round\":1,\"turn\":0,\"robots\":["
-                        + "{\"name\":\"test.A\",\"alive\":true,\"x\":100,\"y\":100,"
-                        + "\"heading\":0,\"gunHeading\":0,\"radarHeading\":0,"
-                        + "\"velocity\":0,\"energy\":100,\"gunHeat\":2.9,"
-                        + "\"score\":12},"
-                        + "{\"name\":\"test.B\",\"alive\":false,\"x\":200,\"y\":200,"
-                        + "\"heading\":0,\"gunHeading\":0,\"radarHeading\":0,"
-                        + "\"velocity\":0,\"energy\":0,\"gunHeat\":2.9,"
-                        + "\"score\":0}],\"bullets\":[]}",
-                "{\"type\":\"round_ended\",\"battleId\":\"" + id
-                        + "\",\"round\":1,\"turns\":1,\"winner\":\"test.A\"}",
-                "{\"type\":\"battle_ended\",\"battleId\":\"" + id
-                        + "\",\"endReason\":\"completed\",\"results\":["
-                        + resultJson("test.A", 72, 50, 10, 10, 0, 0, 1, 0)
-                        + ","
-                        + resultJson("test.B", 0, 0, 0, 0, 0, 0, 0, 1)
-                        + "]}"));
+        List<String> lines = new ArrayList<>();
+        lines.add(battleStarted(configJson(1, Integer.MAX_VALUE, 10, 10)));
+        lines.add("{\"type\":\"round_started\",\"battleId\":\"" + id
+                + "\",\"round\":1}");
+        for (int turn = 0; turn < 30; turn++) {
+            double heat = 3 - 0.1 * (turn + 1);
+            lines.add(turnLine(1, turn, heat, heat, 10, 10, 0, 0, true));
+        }
+        lines.add("{\"type\":\"shot\",\"battleId\":\"" + id
+                + "\",\"round\":1,\"turn\":30,\"robot\":\"test.A\","
+                + "\"power\":2,\"x\":100,\"y\":100,\"heading\":0}");
+        lines.add("{\"type\":\"death\",\"battleId\":\"" + id
+                + "\",\"round\":1,\"turn\":30,\"robot\":\"test.B\","
+                + "\"killer\":\"test.A\",\"cause\":\"bullet\"}");
+        lines.add("{\"type\":\"bullet_hit\",\"battleId\":\"" + id
+                + "\",\"round\":1,\"turn\":30,\"shooter\":\"test.A\","
+                + "\"victim\":\"test.B\",\"power\":2,\"damage\":10,"
+                + "\"victimEnergy\":0}");
+        lines.add(turnLine(1, 30, 1.3, 0, 14, 0, 12, 0, false));
+        lines.add("{\"type\":\"round_ended\",\"battleId\":\"" + id
+                + "\",\"round\":1,\"turns\":31,\"winner\":\"test.A\"}");
+        lines.add("{\"type\":\"battle_ended\",\"battleId\":\"" + id
+                + "\",\"endReason\":\"completed\",\"results\":["
+                + resultJson("test.A", 72, 50, 10, 10, 0, 0, 1, 0)
+                + ","
+                + resultJson("test.B", 0, 0, 0, 0, 0, 0, 0, 1)
+                + "]}");
+        return lines;
+    }
+
+    /**
+     * Two drawn rounds (turn cap 1, both alive) then match_killed:
+     * legal only when maxConsecutiveDraws is 2.
+     */
+    private static List<String> inconclusiveRecording(int maxDraws) {
+        String id = BATTLE_ID.toString();
+        List<String> lines = new ArrayList<>();
+        lines.add(battleStarted(configJson(5, 1, maxDraws, 100)));
+        for (int round = 1; round <= 2; round++) {
+            lines.add("{\"type\":\"round_started\",\"battleId\":\"" + id
+                    + "\",\"round\":" + round + "}");
+            lines.add(turnLine(round, 0, 2.9, 2.9, 100, 100,
+                    (round - 1) * 50, (round - 1) * 50, true));
+            lines.add("{\"type\":\"round_ended\",\"battleId\":\"" + id
+                    + "\",\"round\":" + round
+                    + ",\"turns\":1,\"winner\":null}");
+        }
+        lines.add("{\"type\":\"match_killed\",\"battleId\":\"" + id
+                + "\",\"round\":2,\"turn\":0,\"reason\":\"inconclusive\"}");
+        lines.add("{\"type\":\"battle_ended\",\"battleId\":\"" + id
+                + "\",\"endReason\":\"inconclusive\",\"results\":["
+                + resultJson("test.A", 100, 100, 0, 0, 0, 0, 2, 0)
+                + ","
+                + resultJson("test.B", 100, 100, 0, 0, 0, 0, 2, 0)
+                + "]}");
+        return lines;
     }
 
     private static String resultJson(String name, int score, int survival,
@@ -103,28 +181,92 @@ class RecordingValidatorTest {
         return file;
     }
 
-    @Test
-    void energyCappedShotPowerZeroPasses(@TempDir Path dir) throws Exception {
-        // Engine caps shot power at remaining energy; a nearly-dead
-        // robot's final shot records power 0.0 and must not fail.
-        List<String> lines = validRecording();
-        lines.add(2, "{\"type\":\"shot\",\"battleId\":\"" + BATTLE_ID
-                + "\",\"round\":1,\"turn\":0,\"robot\":\"test.B\","
-                + "\"power\":0,\"x\":200,\"y\":200,\"heading\":0}");
-        assertEquals(2, RecordingValidator.validate(
-                writeRecording(dir, lines),
-                BATTLE_ID, CONFIG, stdoutResults()).size());
+    private static void assertRejected(Path dir, List<String> lines,
+                                       String messagePart)
+            throws IOException {
+        IOException e = assertThrows(IOException.class, () ->
+                validate(writeRecording(dir, lines),
+                        CONFIG, stdoutResults()));
+        assertTrue(e.getMessage().contains(messagePart),
+                e.getMessage() + " (expected to contain " + messagePart
+                        + ")");
     }
 
     @Test
     void validSyntheticRecordingPasses(@TempDir Path dir) throws Exception {
-        List<BattleResult> results = RecordingValidator.validate(
+        List<BattleResult> results = validate(
                 writeRecording(dir, validRecording()),
-                BATTLE_ID, CONFIG, stdoutResults());
+                CONFIG, stdoutResults());
         assertEquals(2, results.size());
         assertEquals("test.A", results.get(0).getRobotName());
         assertEquals(72, results.get(0).getScore());
         assertEquals(0, results.get(1).getScore());
+    }
+
+    @Test
+    void energyCappedShotPowerZeroPasses(@TempDir Path dir) throws Exception {
+        // Engine caps shot power at remaining energy; a nearly-dead
+        // robot's final shot records power 0.0 and must not fail.
+        BattleConfig config = BattleConfig.builder()
+                .seed(1).rounds(1).maxTurnsPerRound(1)
+                .initialEnergy(0.00004).initialGunHeat(0)
+                .build();
+        String id = BATTLE_ID.toString();
+        List<String> lines = List.of(
+                "{\"type\":\"battle_started\",\"battleId\":\"" + id
+                        + "\",\"config\":{\"battlefieldWidth\":800,"
+                        + "\"battlefieldHeight\":600,\"rounds\":1,"
+                        + "\"maxTurnsPerRound\":1,\"gunCoolingRate\":0.1,"
+                        + "\"inactivityTime\":450,"
+                        + "\"maxConsecutiveDraws\":10,"
+                        + "\"initialEnergy\":0.00004,\"robotSize\":36,"
+                        + "\"initialGunHeat\":0},"
+                        + "\"participants\":[\"test.A\",\"test.B\"]}",
+                "{\"type\":\"round_started\",\"battleId\":\"" + id
+                        + "\",\"round\":1}",
+                "{\"type\":\"shot\",\"battleId\":\"" + id
+                        + "\",\"round\":1,\"turn\":0,\"robot\":\"test.A\","
+                        + "\"power\":0,\"x\":100,\"y\":100,\"heading\":0}",
+                "{\"type\":\"turn\",\"battleId\":\"" + id
+                        + "\",\"round\":1,\"turn\":0,\"robots\":["
+                        + "{\"name\":\"test.A\",\"alive\":true,\"x\":100,"
+                        + "\"y\":100,\"heading\":0,\"gunHeading\":0,"
+                        + "\"radarHeading\":0,\"velocity\":0,\"energy\":0,"
+                        + "\"gunHeat\":0.9,\"score\":0},"
+                        + "{\"name\":\"test.B\",\"alive\":true,\"x\":200,"
+                        + "\"y\":200,\"heading\":0,\"gunHeading\":0,"
+                        + "\"radarHeading\":0,\"velocity\":0,\"energy\":0,"
+                        + "\"gunHeat\":0,\"score\":0}],\"bullets\":["
+                        + "{\"owner\":\"test.A\",\"x\":100,\"y\":100,"
+                        + "\"heading\":0,\"power\":0}]}",
+                "{\"type\":\"round_ended\",\"battleId\":\"" + id
+                        + "\",\"round\":1,\"turns\":1,\"winner\":null}",
+                "{\"type\":\"battle_ended\",\"battleId\":\"" + id
+                        + "\",\"endReason\":\"completed\",\"results\":["
+                        + resultJson("test.A", 50, 50, 0, 0, 0, 0, 1, 0)
+                        + ","
+                        + resultJson("test.B", 50, 50, 0, 0, 0, 0, 1, 0)
+                        + "]}");
+        List<BattleResult> stdout = List.of(
+                new BattleResult(id, "test.A", 50, 50, 0, 0, 0, 0, 1, 0),
+                new BattleResult(id, "test.B", 50, 50, 0, 0, 0, 0, 1, 0));
+        assertEquals(2, validate(writeRecording(dir, lines),
+                config, stdout).size());
+    }
+
+    @Test
+    void legalInconclusivePasses(@TempDir Path dir) throws Exception {
+        BattleConfig config = BattleConfig.builder()
+                .seed(1).rounds(5).maxTurnsPerRound(1)
+                .maxConsecutiveDraws(2).build();
+        List<BattleResult> stdout = List.of(
+                new BattleResult(BATTLE_ID.toString(), "test.A",
+                        100, 100, 0, 0, 0, 0, 2, 0),
+                new BattleResult(BATTLE_ID.toString(), "test.B",
+                        100, 100, 0, 0, 0, 0, 2, 0));
+        assertEquals(2, validate(
+                writeRecording(dir, inconclusiveRecording(2)),
+                config, stdout).size());
     }
 
     @Test
@@ -139,8 +281,7 @@ class RecordingValidatorTest {
                         999, 50, 10, 10, 0, 0, 1, 0),
                 stdoutResults().get(1));
         IOException e = assertThrows(IOException.class, () ->
-                RecordingValidator.validate(writeRecording(dir, lines),
-                        BATTLE_ID, CONFIG, stdout));
+                validate(writeRecording(dir, lines), CONFIG, stdout));
         assertTrue(e.getMessage().contains("score"), e.getMessage());
     }
 
@@ -151,9 +292,8 @@ class RecordingValidatorTest {
                         73, 50, 10, 10, 0, 0, 1, 0),
                 stdoutResults().get(1));
         IOException e = assertThrows(IOException.class, () ->
-                RecordingValidator.validate(
-                        writeRecording(dir, validRecording()),
-                        BATTLE_ID, CONFIG, stdout));
+                validate(writeRecording(dir, validRecording()),
+                        CONFIG, stdout));
         assertTrue(e.getMessage().contains("stdout"), e.getMessage());
     }
 
@@ -161,20 +301,14 @@ class RecordingValidatorTest {
     void outOfBoundsPositionRejected(@TempDir Path dir) throws Exception {
         List<String> lines = validRecording();
         lines.replaceAll(line -> line.replace("\"x\":100", "\"x\":900"));
-        IOException e = assertThrows(IOException.class, () ->
-                RecordingValidator.validate(writeRecording(dir, lines),
-                        BATTLE_ID, CONFIG, stdoutResults()));
-        assertTrue(e.getMessage().contains("outside arena"), e.getMessage());
+        assertRejected(dir, lines, "outside arena");
     }
 
     @Test
     void missingBattleEndedRejected(@TempDir Path dir) throws Exception {
         List<String> lines = validRecording();
         lines.remove(lines.size() - 1);
-        IOException e = assertThrows(IOException.class, () ->
-                RecordingValidator.validate(writeRecording(dir, lines),
-                        BATTLE_ID, CONFIG, stdoutResults()));
-        assertTrue(e.getMessage().contains("battle_ended"), e.getMessage());
+        assertRejected(dir, lines, "battle_ended");
     }
 
     @Test
@@ -182,35 +316,154 @@ class RecordingValidatorTest {
         List<String> lines = validRecording();
         lines.replaceAll(line -> line.replace(BATTLE_ID.toString(),
                 "00000000-0000-0000-0000-0000000000bb"));
-        IOException e = assertThrows(IOException.class, () ->
-                RecordingValidator.validate(writeRecording(dir, lines),
-                        BATTLE_ID, CONFIG, stdoutResults()));
-        assertTrue(e.getMessage().contains("wrong battle"), e.getMessage());
+        assertRejected(dir, lines, "wrong battle");
     }
 
     @Test
     void nonMonotonicTurnsRejected(@TempDir Path dir) throws Exception {
         List<String> lines = validRecording();
-        // Duplicate the turn snapshot: turn 0 twice.
-        lines.add(5, lines.get(4));
-        IOException e = assertThrows(IOException.class, () ->
-                RecordingValidator.validate(writeRecording(dir, lines),
-                        BATTLE_ID, CONFIG, stdoutResults()));
-        assertTrue(e.getMessage().contains("strictly increase"),
-                e.getMessage());
+        // Duplicate a turn snapshot: turn 0 twice.
+        lines.add(3, lines.get(2));
+        assertRejected(dir, lines, "consecutive");
     }
 
     @Test
     void wrongConfigRejected(@TempDir Path dir) throws Exception {
         BattleConfig other = BattleConfig.builder()
                 .seed(42).rounds(10).battlefieldWidth(800)
-                .battlefieldHeight(600).build();
+                .battlefieldHeight(600).initialEnergy(10).build();
         IOException e = assertThrows(IOException.class, () ->
-                RecordingValidator.validate(
-                        writeRecording(dir, validRecording()),
-                        BATTLE_ID, other, stdoutResults()));
+                validate(writeRecording(dir, validRecording()),
+                        other, stdoutResults()));
         assertTrue(e.getMessage().contains("rounds"), e.getMessage());
     }
+
+    // --- Anti-cheat probes (adversarial review finding 3) ---
+
+    @Test
+    void unlimitedTurnZeroHitsRejected(@TempDir Path dir) throws Exception {
+        List<String> lines = validRecording();
+        String hit = "{\"type\":\"bullet_hit\",\"battleId\":\"" + BATTLE_ID
+                + "\",\"round\":1,\"turn\":0,\"shooter\":\"test.A\","
+                + "\"victim\":\"test.B\",\"power\":3,\"damage\":16,"
+                + "\"victimEnergy\":0}";
+        for (int i = 0; i < 5; i++) {
+            lines.add(2, hit);
+        }
+        assertRejected(dir, lines, "unmatched shot");
+    }
+
+    @Test
+    void teleportRejected(@TempDir Path dir) throws Exception {
+        List<String> lines = validRecording();
+        int lastTurn = lines.size() - 3;
+        lines.set(lastTurn, lines.get(lastTurn)
+                .replaceFirst("\"x\":100", "\"x\":500"));
+        assertRejected(dir, lines, "position delta");
+    }
+
+    @Test
+    void turnSkipRejected(@TempDir Path dir) throws Exception {
+        List<String> lines = validRecording();
+        lines.remove(7); // the turn-5 snapshot
+        assertRejected(dir, lines, "consecutive");
+    }
+
+    @Test
+    void deathWithoutDamageRejected(@TempDir Path dir) throws Exception {
+        List<String> lines = validRecording();
+        lines.add(2, "{\"type\":\"death\",\"battleId\":\"" + BATTLE_ID
+                + "\",\"round\":1,\"turn\":0,\"robot\":\"test.B\","
+                + "\"killer\":\"test.A\",\"cause\":\"bullet\"}");
+        assertRejected(dir, lines, "without its cause event");
+    }
+
+    @Test
+    void swappedParticipantsRejected(@TempDir Path dir) throws Exception {
+        List<String> lines = validRecording();
+        lines.set(0, lines.get(0).replace(
+                "\"participants\":[\"test.A\",\"test.B\"]",
+                "\"participants\":[\"test.B\",\"test.A\"]"));
+        assertRejected(dir, lines, "participant 0");
+    }
+
+    @Test
+    void swappedResultsRejected(@TempDir Path dir) throws Exception {
+        List<String> lines = validRecording();
+        lines.set(lines.size() - 1,
+                "{\"type\":\"battle_ended\",\"battleId\":\"" + BATTLE_ID
+                        + "\",\"endReason\":\"completed\",\"results\":["
+                        + resultJson("test.B", 0, 0, 0, 0, 0, 0, 0, 1)
+                        + ","
+                        + resultJson("test.A", 72, 50, 10, 10, 0, 0, 1, 0)
+                        + "]}");
+        assertRejected(dir, lines, "result 0");
+    }
+
+    @Test
+    void earlyInconclusiveRejected(@TempDir Path dir) throws Exception {
+        BattleConfig config = BattleConfig.builder()
+                .seed(1).rounds(5).maxTurnsPerRound(1)
+                .maxConsecutiveDraws(10).build();
+        List<BattleResult> stdout = List.of(
+                new BattleResult(BATTLE_ID.toString(), "test.A",
+                        100, 100, 0, 0, 0, 0, 2, 0),
+                new BattleResult(BATTLE_ID.toString(), "test.B",
+                        100, 100, 0, 0, 0, 0, 2, 0));
+        IOException e = assertThrows(IOException.class, () ->
+                validate(writeRecording(dir, inconclusiveRecording(10)),
+                        config, stdout));
+        assertTrue(e.getMessage().contains("consecutive drawn"),
+                e.getMessage());
+    }
+
+    @Test
+    void completedWithMatchKilledRejected(@TempDir Path dir)
+            throws Exception {
+        List<String> lines = validRecording();
+        lines.add(lines.size() - 1,
+                "{\"type\":\"match_killed\",\"battleId\":\"" + BATTLE_ID
+                        + "\",\"round\":1,\"turn\":30,"
+                        + "\"reason\":\"inconclusive\"}");
+        assertRejected(dir, lines, "match_killed");
+    }
+
+    @Test
+    void intOverflowRejected(@TempDir Path dir) throws Exception {
+        List<String> lines = validRecording();
+        lines.set(lines.size() - 1, lines.get(lines.size() - 1)
+                .replace("\"score\":72", "\"score\":9999999999"));
+        assertRejected(dir, lines, "int range");
+    }
+
+    @Test
+    void hotGunShotRejected(@TempDir Path dir) throws Exception {
+        List<String> lines = validRecording();
+        lines.add(2, "{\"type\":\"shot\",\"battleId\":\"" + BATTLE_ID
+                + "\",\"round\":1,\"turn\":0,\"robot\":\"test.A\","
+                + "\"power\":2,\"x\":100,\"y\":100,\"heading\":0}");
+        assertRejected(dir, lines, "hot gun");
+    }
+
+    @Test
+    void victimEnergyDiscontinuityRejected(@TempDir Path dir)
+            throws Exception {
+        List<String> lines = validRecording();
+        lines.replaceAll(line -> line.replace(
+                "\"victimEnergy\":0", "\"victimEnergy\":50"));
+        assertRejected(dir, lines, "victimEnergy");
+    }
+
+    @Test
+    void energyIncreaseRejected(@TempDir Path dir) throws Exception {
+        List<String> lines = validRecording();
+        int turn5 = 2 + 5;
+        lines.set(turn5, lines.get(turn5).replaceFirst(
+                "\"energy\":10.0000", "\"energy\":15.0000"));
+        assertRejected(dir, lines, "energy");
+    }
+
+    // --- Real engine recordings ---
 
     /** A robot that drives and fires on scan, like the smoke bots. */
     public static class DuelRobot extends Robot {
@@ -237,25 +490,128 @@ class RecordingValidatorTest {
         }
     }
 
-    @Test
-    void realEngineRecordingPasses(@TempDir Path dir) throws Exception {
-        BattleConfig config = BattleConfig.builder()
-                .seed(7).rounds(3).build();
+    /** Advanced robot that drives into walls (wall damage applies). */
+    public static class WallRobot extends AdvancedRobot {
+        @Override
+        public void run() {
+            while (true) {
+                ahead(10000);
+                turnRight(90);
+            }
+        }
+    }
+
+    /** Advanced robot that rams whatever it scans. */
+    public static class RamRobot extends AdvancedRobot {
+        @Override
+        public void run() {
+            while (true) {
+                turnGunRight(360);
+            }
+        }
+
+        @Override
+        public void onScannedRobot(ScannedRobotEvent event) {
+            turnRight(event.getBearing());
+            ahead(event.getDistance() + 60);
+        }
+    }
+
+    private List<BattleResult> runRealBattle(Path dir, BattleConfig config,
+                                             String nameA, Robot robotA,
+                                             String nameB, Robot robotB)
+            throws Exception {
         Path recordingFile = dir.resolve("real.jsonl");
         List<lucasslf.battle_engine.BattleResult> engineResults;
         try (JsonLinesRecordingWriter recording =
                      new JsonLinesRecordingWriter(recordingFile)) {
-            BattleEngine engine = new BattleEngine(BATTLE_ID, config, recording);
+            BattleEngine engine = new BattleEngine(BATTLE_ID, config,
+                    recording);
             engineResults = engine.runBattle(List.of(
-                    RobotSpec.fromInstance("test.Duel", new DuelRobot()),
-                    RobotSpec.fromInstance("test.Idle", new IdleRobot())));
+                    RobotSpec.fromInstance(nameA, robotA),
+                    RobotSpec.fromInstance(nameB, robotB)));
         }
         List<BattleResult> stdout = engineResults.stream()
                 .map(BattleManager::toBattleResult).toList();
         List<BattleResult> validated = RecordingValidator.validate(
-                recordingFile, BATTLE_ID, config, stdout);
-        assertEquals(2, validated.size());
+                recordingFile, BATTLE_ID, config,
+                List.of(nameA, nameB), stdout);
         assertEquals(stdout.get(0).getScore(), validated.get(0).getScore());
         assertEquals(stdout.get(1).getScore(), validated.get(1).getScore());
+        return validated;
+    }
+
+    @Test
+    void realEngineRecordingPasses(@TempDir Path dir) throws Exception {
+        BattleConfig config = BattleConfig.builder()
+                .seed(7).rounds(3).build();
+        List<BattleResult> validated = runRealBattle(dir, config,
+                "test.Duel", new DuelRobot(),
+                "test.Idle", new IdleRobot());
+        assertEquals(2, validated.size());
+    }
+
+    @Test
+    void realShooterVsShooterPasses(@TempDir Path dir) throws Exception {
+        BattleConfig config = BattleConfig.builder()
+                .seed(11).rounds(2).build();
+        runRealBattle(dir, config,
+                "test.DuelA", new DuelRobot(),
+                "test.DuelB", new DuelRobot());
+    }
+
+    @Test
+    void realCappedDrawPasses(@TempDir Path dir) throws Exception {
+        BattleConfig config = BattleConfig.builder()
+                .seed(4).rounds(2).maxTurnsPerRound(50).build();
+        List<BattleResult> validated = runRealBattle(dir, config,
+                "test.IdleA", new IdleRobot(),
+                "test.IdleB", new IdleRobot());
+        assertEquals(100, validated.get(0).getScore());
+        assertEquals(2, validated.get(0).getFirsts());
+    }
+
+    @Test
+    void realInactivityDrainInconclusivePasses(@TempDir Path dir)
+            throws Exception {
+        // Idle pair: drain starts after inactivityTime, both die
+        // the same turn, drawn rounds kill the match inconclusive.
+        BattleConfig config = BattleConfig.builder()
+                .seed(3).rounds(5).maxConsecutiveDraws(2)
+                .inactivityTime(10).initialEnergy(5).build();
+        List<BattleResult> validated = runRealBattle(dir, config,
+                "test.IdleA", new IdleRobot(),
+                "test.IdleB", new IdleRobot());
+        assertEquals(2, validated.get(0).getFirsts());
+        String recording = Files.readString(
+                dir.resolve("real.jsonl"), StandardCharsets.UTF_8);
+        assertTrue(recording.contains("\"match_killed\""), recording);
+        assertTrue(recording.contains("\"inactivity\""), recording);
+    }
+
+    @Test
+    void realWallCrashPasses(@TempDir Path dir) throws Exception {
+        BattleConfig config = BattleConfig.builder()
+                .seed(5).rounds(1).initialEnergy(20).build();
+        runRealBattle(dir, config,
+                "test.Wall", new WallRobot(),
+                "test.Idle", new IdleRobot());
+        String recording = Files.readString(
+                dir.resolve("real.jsonl"), StandardCharsets.UTF_8);
+        assertTrue(recording.contains("\"wall_hit\""),
+                "scenario must exercise wall hits");
+    }
+
+    @Test
+    void realRamPasses(@TempDir Path dir) throws Exception {
+        BattleConfig config = BattleConfig.builder()
+                .seed(9).rounds(1).build();
+        runRealBattle(dir, config,
+                "test.Ram", new RamRobot(),
+                "test.Idle", new IdleRobot());
+        String recording = Files.readString(
+                dir.resolve("real.jsonl"), StandardCharsets.UTF_8);
+        assertTrue(recording.contains("\"robot_hit\""),
+                "scenario must exercise robot collisions");
     }
 }

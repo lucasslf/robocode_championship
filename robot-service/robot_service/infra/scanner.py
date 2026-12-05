@@ -18,9 +18,10 @@ matters for what comes next):
 - Reflection with names assembled at runtime is invisible to a static
   scan: the denylist only sees literal references in the constant pool.
 - Obfuscated or encrypted payloads decrypted at runtime are invisible.
-- Pure-computation abuse (spin loops, thread creation, huge plain
-  allocations) is not detectable here; ``java/lang/Thread`` is
-  deliberately NOT denylisted in this slice.
+- Pure-computation abuse (spin loops, huge plain allocations) is
+  not detectable here. Thread creation is denylisted by reference
+  (``java/lang/Thread``, executors, timers, parallel streams), but
+  that only sees literal references, like everything else here.
 - Logic-level cheating that stays inside the public Robocode API is
   out of scope.
 Runtime sandboxing is a separate, later slice before the public ladder;
@@ -29,6 +30,7 @@ do not let this check's existence delay it.
 
 import io
 import logging
+import re
 import struct
 import zipfile
 
@@ -47,39 +49,156 @@ _ROBOT_BASE_CLASSES = frozenset({
     'robocode/BorderSentry',
 })
 
-# Exact class names whose mere reference is a rejection.
 # Legacy data-file classes waived only for admin legacy imports:
 # curated RoboRumble bots read/write their Robocode data directory
-# with these. Public uploads stay strict.
+# with these. Public uploads stay strict. Network, thread and
+# reflection references are never waived.
 _LEGACY_IMPORT_WAIVED_CLASSES = frozenset({
     'java/io/File',
     'java/io/FileInputStream',
     'java/io/FileOutputStream',
+    'java/io/FileReader',
+    'java/io/FileWriter',
+    'java/io/RandomAccessFile',
     'java/io/ObjectInputStream',
     'java/io/ObjectOutputStream',
+    # The interfaces those streams implement: a legacy bot that
+    # passes its data stream around as ObjectInput/ObjectOutput
+    # (XanderCat) is the same data-file use.
+    'java/io/ObjectInput',
+    'java/io/ObjectOutput',
+    'java/util/Formatter',
 })
 
+# Exact class names whose mere reference is a rejection (inner
+# classes of these count too: ProcessHandle$Info is ProcessHandle).
+# java/io is split deliberately: file/fd/console/deserialization
+# classes are denied, while in-memory and wrapping streams
+# (ByteArray*, StringReader/Writer, Buffered*, Data*Stream,
+# Filter*, Piped*, Pushback*, SequenceInputStream,
+# InputStreamReader/OutputStreamWriter, CharArray*) stay allowed,
+# as do PrintStream/PrintWriter themselves — only their file
+# constructors are denied, by descriptor rule below, so System.out
+# keeps working.
 _DENYLIST_CLASSES = frozenset({
+    # java/io: filesystem, file descriptors, console, serialization
     'java/io/File',
     'java/io/FileInputStream',
     'java/io/FileOutputStream',
+    'java/io/FileReader',
+    'java/io/FileWriter',
     'java/io/RandomAccessFile',
+    'java/io/Console',
+    'java/io/FileDescriptor',
+    'java/io/FilePermission',
+    'java/io/FileFilter',
+    'java/io/FilenameFilter',
     'java/io/ObjectInputStream',
+    'java/io/ObjectOutputStream',
+    'java/io/ObjectStreamClass',
+    'java/io/ObjectStreamField',
+    'java/io/ObjectInput',
+    'java/io/ObjectOutput',
+    'java/io/ObjectInputValidation',
+    'java/io/Externalizable',
+    # Other filesystem reach: Formatter(String) writes a file,
+    # ZipFile/JarFile(String) reads any jar on disk (opponent theft).
+    'java/util/Formatter',
+    'java/util/zip/ZipFile',
+    'java/util/jar/JarFile',
+    'java/util/jar/JarURLConnection',
+    # Threads and process/JVM control. Concurrent collections,
+    # locks and atomics stay allowed; anything that starts work on
+    # another thread is denied (see _is_denied_class for the
+    # Executor*/ForkJoin* family in java/util/concurrent).
+    'java/lang/Thread',
+    'java/lang/ThreadGroup',
+    'java/util/Timer',
+    'java/util/TimerTask',
+    'java/lang/Process',
     'java/lang/ProcessBuilder',
+    'java/lang/ProcessHandle',
     'java/lang/ClassLoader',
+    # Reflection-equivalents that need no java/lang/reflect.
+    'java/util/ServiceLoader',
+    'java/lang/invoke/VarHandle',
     'sun/misc/Unsafe',
     'jdk/internal/misc/Unsafe',
 })
 
-# Any referenced class under one of these packages is a rejection.
+# Any referenced class under one of these packages is a rejection:
+# network (incl. NIO channels and javax/net), filesystem, reflection
+# and its equivalents (beans Statement/XMLDecoder, scripting, JMX,
+# JDBC driver loading, JNDI, RMI, XML parsers with XXE), JDK
+# internals, and the engine's own internals (parent-first delegation
+# would resolve lucasslf/battle_engine/* and the robot peer
+# interfaces to the real engine classes).
 _DENYLIST_CLASS_PREFIXES = (
     'java/net/',
+    'javax/net/',
     'java/nio/file/',
+    'java/nio/channels/',
     'java/lang/reflect/',
+    'java/beans/',
+    'javax/script/',
+    'javax/management/',
+    'java/lang/management/',
+    'java/sql/',
+    'javax/naming/',
+    'java/rmi/',
+    'javax/xml/',
+    'jdk/',
+    'sun/',
+    'com/sun/',
+    'lucasslf/battle_engine/',
+    'robocode/robotinterfaces/',
 )
 
+# Benign classes inside denied prefixes. reflect/Array is a
+# dynamic-array utility (PulsarMax). The java/beans property-change event
+# classes are plain listener plumbing; the rest of java/beans
+# (Statement, Expression, XMLDecoder, Beans.instantiate) invokes
+# methods by name and stays denied.
+_ALLOWED_PREFIX_CLASSES = frozenset({
+    'java/lang/reflect/Array',
+    'java/beans/PropertyChangeListener',
+    'java/beans/PropertyChangeEvent',
+    'java/beans/IndexedPropertyChangeEvent',
+    'java/beans/PropertyChangeSupport',
+    'java/beans/VetoableChangeListener',
+    'java/beans/VetoableChangeSupport',
+    'java/beans/PropertyVetoException',
+})
+
+
+def _is_denied_class(cls):
+    """True if a referenced class name is a rejection."""
+    base = cls.split('$', 1)[0]
+    if base in _ALLOWED_PREFIX_CLASSES:
+        return False
+    if base in _DENYLIST_CLASSES:
+        return True
+    if any(cls.startswith(prefix) for prefix in _DENYLIST_CLASS_PREFIXES):
+        return True
+    if cls.startswith('java/util/concurrent/'):
+        simple = base.rsplit('/', 1)[-1]
+        # Executor, ExecutorService, Executors, ThreadPoolExecutor,
+        # ScheduledExecutorService, AbstractExecutorService, ... and
+        # the ForkJoin family start threads; CompletableFuture and
+        # FutureTask run work on them. Collections/locks/atomics in
+        # the same package stay allowed.
+        if ('Executor' in simple or simple.startswith('ForkJoin')
+                or simple in ('CompletableFuture', 'FutureTask',
+                               # ForkJoinTask subclasses: fork()
+                               # runs them on the pool.
+                               'RecursiveTask', 'RecursiveAction',
+                               'CountedCompleter')):
+            return True
+    return False
+
+
 # (class, member) pairs whose reference is a rejection. System.out /
-# System.err printing stays allowed — only exit/halt/load are blocked.
+# System.err printing stays allowed.
 # MethodHandles is a *member* rule, not a class rule: ordinary string
 # concatenation compiles to invokedynamic whose bootstrap machinery
 # references java/lang/invoke/MethodHandles (and its $Lookup) in the
@@ -91,23 +210,130 @@ _DENYLIST_MEMBERS = frozenset({
     ('java/lang/System', 'halt'),
     ('java/lang/System', 'load'),
     ('java/lang/System', 'loadLibrary'),
+    ('java/lang/System', 'getenv'),
+    ('java/lang/System', 'getProperty'),
+    ('java/lang/System', 'getProperties'),
+    ('java/lang/System', 'setProperty'),
+    ('java/lang/System', 'clearProperty'),
+    ('java/lang/System', 'setProperties'),
+    ('java/lang/System', 'setOut'),
+    ('java/lang/System', 'setErr'),
+    ('java/lang/System', 'setIn'),
+    ('java/lang/System', 'gc'),
+    ('java/lang/System', 'runFinalization'),
+    ('java/lang/System', 'console'),
+    ('java/lang/System', 'inheritedChannel'),
     ('java/lang/Class', 'forName'),
+    ('java/lang/Class', 'getClassLoader'),
+    ('java/lang/Class', 'newInstance'),
+    ('java/lang/Class', 'getProtectionDomain'),
     ('java/lang/ClassLoader', 'defineClass'),
+    ('java/lang/Thread', 'getContextClassLoader'),
+    ('java/lang/Thread', 'setContextClassLoader'),
     ('java/lang/invoke/MethodHandles', 'lookup'),
     ('java/lang/invoke/MethodHandles', 'publicLookup'),
     ('java/lang/invoke/MethodHandles', 'privateLookupIn'),
     # Runtime is member-level: legit bots query freeMemory() etc.
     # (SilverSurfer, X2); only process/native/shutdown hooks are out.
     ('java/lang/Runtime', 'exec'),
+    ('java/lang/Runtime', 'exit'),
     ('java/lang/Runtime', 'halt'),
+    ('java/lang/Runtime', 'gc'),
     ('java/lang/Runtime', 'load'),
     ('java/lang/Runtime', 'loadLibrary'),
     ('java/lang/Runtime', 'addShutdownHook'),
+    # Public static in the engine API: registering an arbitrary
+    # directory would let the "checked" data stream write there.
+    ('robocode/RobocodeFileOutputStream', 'registerDataDirectory'),
 })
 
-# reflect/Array is a benign dynamic-array utility (PulsarMax);
-# the rest of java/lang/reflect/ stays denied.
-_ALLOWED_REFLECT_CLASSES = frozenset({'java/lang/reflect/Array'})
+# (class, member-name-prefix) rules: Class.getDeclared*/getField*/
+# getMethod*/getConstructor* are reflection entry points, and
+# Arrays.parallel* runs on the ForkJoin common pool.
+_DENYLIST_MEMBER_PREFIXES = frozenset({
+    ('java/lang/Class', 'getDeclared'),
+    ('java/lang/Class', 'getField'),
+    ('java/lang/Class', 'getMethod'),
+    ('java/lang/Class', 'getConstructor'),
+    ('java/util/Arrays', 'parallel'),
+})
+
+# Owners whose every explicit member reference is a rejection, while
+# the class name itself is not: lambda/string-concat bootstrap
+# descriptors legitimately name MethodHandles$Lookup, MethodHandle
+# and MethodType, so only an actual call on them is suspicious.
+_DENYLIST_MEMBER_OWNERS = frozenset({
+    'java/lang/invoke/MethodHandles$Lookup',
+    'java/lang/invoke/MethodHandle',
+    'java/lang/invoke/MethodType',
+})
+
+# (class, member, descriptor) rules. PrintStream/PrintWriter are
+# allowed as classes (System.out must pass); only the constructors
+# that open a file by name/File are denied — the stream/writer
+# constructors stay allowed. The Robocode file streams'
+# FileDescriptor constructors write/close fd 1/2 directly.
+_PRINT_FILE_CTOR_DESCRIPTORS = (
+    '(Ljava/lang/String;)V',
+    '(Ljava/lang/String;Ljava/lang/String;)V',
+    '(Ljava/lang/String;Ljava/nio/charset/Charset;)V',
+    '(Ljava/io/File;)V',
+    '(Ljava/io/File;Ljava/lang/String;)V',
+    '(Ljava/io/File;Ljava/nio/charset/Charset;)V',
+)
+_DENYLIST_MEMBER_DESCRIPTORS = frozenset(
+    [(owner, '<init>', desc)
+     for owner in ('java/io/PrintStream', 'java/io/PrintWriter')
+     for desc in _PRINT_FILE_CTOR_DESCRIPTORS]
+    + [
+        ('robocode/RobocodeFileOutputStream', '<init>',
+         '(Ljava/io/FileDescriptor;)V'),
+        ('robocode/RobocodeFileWriter', '<init>',
+         '(Ljava/io/FileDescriptor;)V'),
+    ]
+)
+
+# Legacy-import member waivers (admin legacy_import only): data-file
+# PrintStream/PrintWriter constructors, plus the System.gc /
+# System.getProperty / Runtime.gc calls curated bots make. Nothing
+# else is waived — in particular not getenv/setOut, threads,
+# network or reflection.
+_LEGACY_IMPORT_WAIVED_MEMBERS = frozenset({
+    ('java/lang/System', 'gc'),
+    ('java/lang/System', 'getProperty'),
+    ('java/lang/Runtime', 'gc'),
+})
+_LEGACY_IMPORT_WAIVED_MEMBER_DESCRIPTORS = frozenset(
+    (owner, '<init>', desc)
+    for owner in ('java/io/PrintStream', 'java/io/PrintWriter')
+    for desc in _PRINT_FILE_CTOR_DESCRIPTORS
+)
+
+
+def _denied_member(owner, member, descriptor):
+    """True if a member reference is a rejection.
+
+    Returns 'descriptor' when the match is a descriptor rule (so the
+    finding can name the exact constructor), True for other rules,
+    False when allowed. Parallel streams run on the common pool:
+    Collection.parallelStream() (any owner) and
+    java/util/stream/*.parallel().
+    """
+    if (owner, member, descriptor) in _DENYLIST_MEMBER_DESCRIPTORS:
+        return 'descriptor'
+    if owner in _DENYLIST_MEMBER_OWNERS:
+        return True
+    if (owner, member) in _DENYLIST_MEMBERS:
+        return True
+    if any(owner == cls and member.startswith(prefix)
+           for cls, prefix in _DENYLIST_MEMBER_PREFIXES):
+        return True
+    if member == 'parallelStream':
+        return True
+    if member == 'parallel' and owner.startswith('java/util/stream/'):
+        return True
+    return False
+
 
 _NATIVE_FLAG = 0x0100
 _READ_CHUNK = 65536
@@ -131,18 +357,49 @@ class _ClassInfo:
 
 
 def _skip_members(data, pos):
-    """Skip a fields/methods table; return the position after it."""
+    """Skip a fields table.
+
+    Returns (position after it, descriptor constant-pool indices):
+    declared field descriptors name classes (a field of type
+    java/io/File is a reference even with no Class constant).
+    """
     (count,) = struct.unpack_from('>H', data, pos)
     pos += 2
+    descriptor_indices = []
     for _ in range(count):
-        pos += 6  # access_flags, name_index, descriptor_index
+        _access, _name_index, desc_index = struct.unpack_from(
+            '>HHH', data, pos)
+        descriptor_indices.append(desc_index)
+        pos += 6
         (attr_count,) = struct.unpack_from('>H', data, pos)
         pos += 2
         for _ in range(attr_count):
             pos += 2  # attribute_name_index
             (attr_len,) = struct.unpack_from('>I', data, pos)
             pos += 4 + attr_len
-    return pos
+    return pos, descriptor_indices
+
+
+_DESCRIPTOR_CLASS_RE = re.compile(r'L([^;]+);')
+
+
+def _descriptor_classes(descriptor):
+    """Class names named by a field/method descriptor."""
+    return _DESCRIPTOR_CLASS_RE.findall(descriptor)
+
+
+def _normalize_class_name(name):
+    """Class-constant name to plain class name.
+
+    Array class constants spell the element type as a descriptor
+    (``[Ljava/lang/Thread;``); unwrap to the element class so the
+    denylist sees it. Primitive arrays (``[I``) unwrap to a letter
+    that matches nothing.
+    """
+    stripped = name.lstrip('[')
+    if stripped.startswith('L') and stripped.endswith(';'):
+        return stripped[1:-1]
+    return stripped
 
 
 def _parse_class(data):
@@ -168,6 +425,7 @@ def _parse_class_unsafe(data):
     classes = {}  # constant-pool index -> name index
     refs = []  # (class index, name-and-type index)
     name_and_type = {}  # constant-pool index -> (name index, descriptor index)
+    method_type_descriptors = []  # descriptor indices of MethodType constants
     i = 1
     while i < cp_count:
         tag = data[pos]
@@ -199,7 +457,9 @@ def _parse_class_unsafe(data):
         elif tag == 15:  # MethodHandle
             pos += 3
         elif tag == 16:  # MethodType
+            (desc_index,) = struct.unpack_from('>H', data, pos)
             pos += 2
+            method_type_descriptors.append(desc_index)
         elif tag in (17, 18):  # Dynamic / InvokeDynamic
             pos += 4
         elif tag in (19, 20):  # Module / Package
@@ -223,7 +483,7 @@ def _parse_class_unsafe(data):
     (iface_count,) = struct.unpack_from('>H', data, pos)
     pos += 2 + 2 * iface_count
 
-    pos = _skip_members(data, pos)  # fields
+    pos, declared_descriptors = _skip_members(data, pos)  # fields
 
     (method_count,) = struct.unpack_from('>H', data, pos)
     pos += 2
@@ -231,6 +491,7 @@ def _parse_class_unsafe(data):
     for _ in range(method_count):
         (m_access, m_name_index, m_desc_index) = struct.unpack_from('>HHH', data, pos)
         pos += 6
+        declared_descriptors.append(m_desc_index)
         if m_access & _NATIVE_FLAG:
             native_methods.append(_utf(m_name_index) + _utf(m_desc_index))
         (attr_count,) = struct.unpack_from('>H', data, pos)
@@ -240,12 +501,29 @@ def _parse_class_unsafe(data):
             (attr_len,) = struct.unpack_from('>I', data, pos)
             pos += 4 + attr_len
 
-    referenced_classes = {_class_name(index) for index in classes}
+    # Referenced classes come from Class constants (array constants
+    # unwrapped) and from every descriptor that names classes:
+    # NameAndType descriptors (so a call whose return/parameter type
+    # is a denied class counts, e.g. getDataFile() returning File),
+    # MethodType constants, and declared field/method descriptors.
+    referenced_classes = {
+        _normalize_class_name(_class_name(index)) for index in classes
+    }
+    descriptors = [_utf(desc_index)
+                   for _name_index, desc_index in name_and_type.values()]
+    descriptors += [_utf(index) for index in method_type_descriptors]
+    descriptors += [_utf(index) for index in declared_descriptors]
+    for descriptor in descriptors:
+        referenced_classes.update(_descriptor_classes(descriptor))
     members = set()
     for class_index, nt_index in refs:
         nt = name_and_type.get(nt_index)
         if nt:
-            members.add((_class_name(class_index), _utf(nt[0])))
+            members.add((
+                _normalize_class_name(_class_name(class_index)),
+                _utf(nt[0]),
+                _utf(nt[1]),
+            ))
 
     return _ClassInfo(class_name, super_name, referenced_classes, members, native_methods)
 
@@ -275,50 +553,215 @@ def _read_entry_capped(zf, info, budget):
     return b''.join(chunks), total
 
 
-def _parse_properties(data):
-    props = {}
-    for line in data.decode('utf-8', errors='replace').splitlines():
-        line = line.strip()
-        if not line or line.startswith('#') or line.startswith('!'):
-            continue
-        for sep in ('=', ':'):
-            if sep in line:
-                key, _, value = line.partition(sep)
-                props[key.strip()] = value.strip()
+def _java_trim(value):
+    """java.lang.String.trim(): strip chars <= U+0020 from both ends.
+
+    Python's str.strip() strips more (unicode spaces), which would
+    make the scanner and the engine disagree on the classname.
+    """
+    start = 0
+    end = len(value)
+    while start < end and ord(value[start]) <= 0x20:
+        start += 1
+    while end > start and ord(value[end - 1]) <= 0x20:
+        end -= 1
+    return value[start:end]
+
+
+def _properties_logical_lines(text):
+    """Yield logical lines the way java.util.Properties' LineReader
+    does for load(InputStream): leading whitespace (space/tab/form
+    feed) skipped, '#'/'!' comment lines dropped, a line ending in
+    an odd number of backslashes continues onto the next line (whose
+    leading whitespace is skipped)."""
+    pos = 0
+    end = len(text)
+    while True:
+        line = []
+        skip_white_space = True
+        is_comment = False
+        is_new_line = True
+        appended_line_begin = False
+        preceding_backslash = False
+        skip_lf = False
+        while True:
+            if pos >= end:
+                if not line or is_comment:
+                    return
+                if preceding_backslash:
+                    line.pop()
+                yield ''.join(line)
+                return
+            char = text[pos]
+            pos += 1
+            if skip_lf:
+                skip_lf = False
+                if char == '\n':
+                    continue
+            if skip_white_space:
+                if char in ' \t\f':
+                    continue
+                if not appended_line_begin and char in '\r\n':
+                    continue
+                skip_white_space = False
+                appended_line_begin = False
+            if is_new_line:
+                is_new_line = False
+                if char in '#!':
+                    is_comment = True
+                    continue
+            if char not in '\r\n':
+                line.append(char)
+                preceding_backslash = (
+                    char == '\\' and not preceding_backslash)
+            elif is_comment or not line:
+                is_comment = False
+                is_new_line = True
+                skip_white_space = True
+                line = []
+            elif preceding_backslash:
+                line.pop()
+                skip_white_space = True
+                appended_line_begin = True
+                preceding_backslash = False
+                if char == '\r':
+                    skip_lf = True
+            else:
+                yield ''.join(line)
                 break
+
+
+def _properties_load_convert(text):
+    """java.util.Properties.loadConvert: resolve backslash escapes.
+
+    \\uXXXX is exactly four hex digits (a second 'u' is malformed,
+    unlike Java source); malformed escapes raise ValueError, as
+    Properties.load throws IllegalArgumentException. \\t/\\r/\\n/\\f
+    are control chars; any other escaped char is itself.
+    """
+    out = []
+    pos = 0
+    while pos < len(text):
+        char = text[pos]
+        pos += 1
+        if char != '\\':
+            out.append(char)
+            continue
+        if pos >= len(text):
+            raise ValueError('malformed properties escape at end of line')
+        char = text[pos]
+        pos += 1
+        if char == 'u':
+            digits = text[pos:pos + 4]
+            if len(digits) != 4 or any(
+                    digit not in '0123456789abcdefABCDEF'
+                    for digit in digits):
+                raise ValueError('malformed \\uXXXX encoding in .properties')
+            out.append(chr(int(digits, 16)))
+            pos += 4
+        elif char == 't':
+            out.append('\t')
+        elif char == 'r':
+            out.append('\r')
+        elif char == 'n':
+            out.append('\n')
+        elif char == 'f':
+            out.append('\f')
         else:
-            props[line] = ''
+            out.append(char)
+    return ''.join(out)
+
+
+def _parse_properties(data):
+    """Parse .properties bytes exactly as the engine will:
+    java.util.Properties.load(InputStream) semantics — ISO-8859-1
+    bytes, continuations, escapes, duplicate keys last-wins.
+    Raises ValueError on a malformed \\uXXXX escape."""
+    props = {}
+    for line in _properties_logical_lines(data.decode('iso-8859-1')):
+        limit = len(line)
+        key_len = 0
+        value_start = limit
+        has_separator = False
+        preceding_backslash = False
+        while key_len < limit:
+            char = line[key_len]
+            if char in '=:' and not preceding_backslash:
+                value_start = key_len + 1
+                has_separator = True
+                break
+            if char in ' \t\f' and not preceding_backslash:
+                value_start = key_len + 1
+                break
+            preceding_backslash = (
+                char == '\\' and not preceding_backslash)
+            key_len += 1
+        while value_start < limit:
+            char = line[value_start]
+            if char not in ' \t\f':
+                if not has_separator and char in '=:':
+                    has_separator = True
+                else:
+                    break
+            value_start += 1
+        key = _properties_load_convert(line[:key_len])
+        value = _properties_load_convert(line[value_start:])
+        props[key] = value
     return props
 
 
-def _robot_properties_names(names):
-    # Robot data files live under <Robot>.data/ and may include
-    # .properties files; only the robot's own properties file counts.
-    return [
-        name for name in names
-        if name.endswith('.properties')
-        and not any(part.endswith('.data') for part in name.split('/')[:-1])
-    ]
+def _manifest_has_class_path(data):
+    """True if a MANIFEST.MF declares Class-Path in any section.
+
+    URLClassLoader honours manifest Class-Path (including https:
+    URLs and paths to other jars), which would load unscanned code.
+    Continuation lines (a single leading space) are joined first,
+    so a split attribute name or value still counts; the attribute
+    name match is case-insensitive, as in java.util.jar.Manifest.
+    """
+    logical_lines = []
+    for line in data.decode('iso-8859-1').splitlines():
+        if line.startswith(' ') and logical_lines:
+            logical_lines[-1] += line[1:]
+        else:
+            logical_lines.append(line)
+    for line in logical_lines:
+        name, sep, _value = line.partition(':')
+        if sep and name.strip().lower() == 'class-path':
+            return True
+    return False
 
 
 def _find_robot_properties(zf, infos_by_name=None, budget=None):
     """(name, props, bytes_read) of the one .properties declaring
     robot.classname, else (None, count, bytes_read).
 
-    Jars legitimately carry other .properties files (Tomcat bundles
-    a Gradle cache.properties); only robot declarations count.
+    Every .properties entry counts, including ones under a
+    <Robot>.data/ directory: the engine considers them all, so the
+    scanner must too, or a second declaration could make the engine
+    instantiate a different class than the one validated. Jars
+    legitimately carry other .properties files (Tomcat bundles a
+    Gradle cache.properties); only files declaring a non-blank
+    robot.classname count. Raises ValueError on a malformed
+    .properties file, as the engine's Properties.load would throw.
     """
     found = []
     used_total = 0
-    for name in _robot_properties_names(zf.namelist()):
+    for name in zf.namelist():
+        if not name.endswith('.properties'):
+            continue
         if infos_by_name is not None:
             data, used = _read_entry_capped(
                 zf, infos_by_name[name], budget - used_total)
             used_total += used
         else:
             data = zf.read(name)
-        props = _parse_properties(data)
-        if props.get('robot.classname'):
+        try:
+            props = _parse_properties(data)
+        except ValueError as err:
+            raise ValueError(f'invalid .properties file {name}: {err}')
+        classname = props.get('robot.classname')
+        if classname is not None and _java_trim(classname):
             found.append((name, props))
     if len(found) != 1:
         return None, len(found), used_total
@@ -375,19 +818,44 @@ def scan_jar_bytes(data, legacy_import=False):
 
         budget = MAX_TOTAL_UNCOMPRESSED_BYTES
         infos_by_name = {info.filename: info for info in infos}
+
+        # Manifest Class-Path would make URLClassLoader load
+        # unscanned code (https: URLs, other jars on disk). The
+        # manifest entry name match is case-insensitive.
+        for name in names:
+            if name.lower() != 'meta-inf/manifest.mf':
+                continue
+            try:
+                manifest_data, used = _read_entry_capped(
+                    zf, infos_by_name[name], budget)
+            except _OverBudget:
+                return ['total uncompressed size exceeds the '
+                        f'{MAX_TOTAL_UNCOMPRESSED_BYTES} byte limit']
+            budget -= used
+            if _manifest_has_class_path(manifest_data):
+                findings.append(
+                    f'manifest {name} declares Class-Path, which '
+                    'would load unscanned code')
+        if findings:
+            return findings
+
         try:
             _, props, used = _find_robot_properties(
                 zf, infos_by_name, budget)
         except _OverBudget:
             return ['total uncompressed size exceeds the '
                     f'{MAX_TOTAL_UNCOMPRESSED_BYTES} byte limit']
+        except ValueError as err:
+            return [str(err)]
         budget -= used
         if props is None or isinstance(props, int):
             return [
                 'jar must contain exactly one .properties file with '
                 f'robot.classname, found {props}'
             ]
-        classname = props.get('robot.classname')
+        # The engine trims the classname (String.trim); do the same
+        # so both validate/instantiate the identical class.
+        classname = _java_trim(props.get('robot.classname'))
 
         class_names = {
             name for name in names
@@ -459,16 +927,22 @@ def scan_jar_bytes(data, legacy_import=False):
 
         for entry, info in sorted(parsed.items()):
             for cls in sorted(info.classes):
-                if legacy_import and cls in _LEGACY_IMPORT_WAIVED_CLASSES:
+                if legacy_import and cls.split('$', 1)[0] \
+                        in _LEGACY_IMPORT_WAIVED_CLASSES:
                     continue
-                if cls in _DENYLIST_CLASSES:
+                if _is_denied_class(cls):
                     findings.append(f'references {cls}')
-                elif cls in _ALLOWED_REFLECT_CLASSES:
+            for cls, member, descriptor in sorted(info.members):
+                if legacy_import and (
+                        (cls, member) in _LEGACY_IMPORT_WAIVED_MEMBERS
+                        or (cls, member, descriptor)
+                        in _LEGACY_IMPORT_WAIVED_MEMBER_DESCRIPTORS):
                     continue
-                elif any(cls.startswith(prefix) for prefix in _DENYLIST_CLASS_PREFIXES):
-                    findings.append(f'references {cls}')
-            for cls, member in sorted(info.members):
-                if (cls, member) in _DENYLIST_MEMBERS:
+                denied = _denied_member(cls, member, descriptor)
+                if denied == 'descriptor':
+                    findings.append(
+                        f'references {cls}.{member}{descriptor}')
+                elif denied:
                     findings.append(f'references {cls}.{member}')
             for native in info.native_methods:
                 findings.append(
@@ -525,12 +999,12 @@ def extract_robot_metadata(file):
             raise ValueError(
                 'jar must contain exactly one .properties file with '
                 'robot.classname')
-    classname = props.get('robot.classname')
+    classname = _java_trim(props.get('robot.classname') or '')
     if not classname:
         raise ValueError('the .properties file has no robot.classname')
     return {
         'classname': classname,
-        'version_label': props.get('robot.version') or None,
+        'version_label': _java_trim(props.get('robot.version') or '') or None,
         # Display name inferred from the class; owner can rename later.
         'name': classname.rsplit('.', 1)[-1],
     }

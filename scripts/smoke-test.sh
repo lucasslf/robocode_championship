@@ -114,6 +114,18 @@ for _ in $(seq 1 300); do
         exit 1
         ;;
     esac
+    # Sandbox firewall: iptables OUTPUT DROP for uid 10001 must be
+    # installed (required mode; runner would not have started).
+    FIREWALL_LINE=$(docker compose logs battle-runner 2>/dev/null | grep "SANDBOX FIREWALL:" | tail -1 || true)
+    echo "$FIREWALL_LINE"
+    case "$FIREWALL_LINE" in
+      *"OUTPUT DROP installed"*) ;;
+      *)
+        echo "sandbox firewall not in effect"
+        docker compose logs battle-runner 2>/dev/null | tail -n 100 || true
+        exit 1
+        ;;
+    esac
     # Slice 6: the validated recording lands as gzipped JSONL on
     # the volume shared between runner and API roles.
     echo "== recording object storage =="
