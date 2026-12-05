@@ -4,9 +4,11 @@ Registration is invite-only: an admin creates single-use invite codes,
 and registering consumes one. The first admin is seeded from the
 ADMIN_USERNAME / ADMIN_PASSWORD environment variables at startup.
 
-Login returns a stateless HS256 JWT (shared secret AUTH_SECRET_KEY).
-Programmatic access uses per-user API keys; only hashes are stored and
-the plaintext is shown once at creation.
+Login returns an Ed25519 JWT signed only here (issue #94); other
+services verify with the public key and cannot mint tokens. JWTs
+carry the user's token_version, bumped on password change/reset.
+Programmatic access uses scoped, expirable per-user API keys; only
+hashes are stored and the plaintext is shown once at creation.
 
 Auth enforcement on the existing robot endpoints is slice 2; this
 module only adds the account endpoints and the require_auth /
@@ -14,6 +16,7 @@ require_admin decorators for later use.
 """
 
 import hashlib
+import ipaddress
 import logging
 import os
 import re
@@ -24,12 +27,22 @@ from functools import wraps
 from flask import g, jsonify, request
 from werkzeug.security import check_password_hash, generate_password_hash
 
-from robot_service.auth_tokens import TokenError, issue_token, verify_token
+from sqlalchemy.exc import IntegrityError
+
+from robot_service.auth_tokens import (
+    TokenError,
+    derive_private_key,
+    issue_token,
+    private_key_from_seed,
+    public_key_b64,
+    verify_token,
+)
 from robot_service.domain.account import (
     ROLE_ADMIN,
     ROLE_PLAYER,
     ApiKey,
     InviteCode,
+    PasswordResetToken,
     User,
 )
 from robot_service.infra.db import db
@@ -42,6 +55,13 @@ logger = logging.getLogger(__name__)
 
 USERNAME_RE = re.compile(r'^[A-Za-z0-9_.-]{3,32}$')
 MIN_PASSWORD_LENGTH = 10
+MAX_PASSWORD_LENGTH = 256
+DEFAULT_INVITE_EXPIRY_DAYS = 7
+DEFAULT_API_KEY_EXPIRY_DAYS = 365
+MAX_API_KEYS_PER_USER = 20
+API_KEY_SCOPES = ('robots:read', 'robots:write')
+DEFAULT_API_KEY_SCOPES = list(API_KEY_SCOPES)
+PASSWORD_RESET_TTL_HOURS = 1
 DEFAULT_TOKEN_TTL_HOURS = 24
 MIN_SECRET_LENGTH = 32
 
@@ -66,15 +86,34 @@ def _hash_secret(value: str) -> str:
     return hashlib.sha256(value.encode('utf-8')).hexdigest()
 
 
-def _secret() -> str:
+def _signing_key():
+    """Ed25519 private key; only this service ever sees it (#94).
+
+    AUTH_SIGNING_PRIVATE_KEY (base64url 32-byte seed) wins; otherwise
+    derive domain-separated from the legacy AUTH_SECRET_KEY, which
+    likewise only this service receives now.
+    """
+    seed = os.environ.get('AUTH_SIGNING_PRIVATE_KEY', '').strip()
+    if seed:
+        try:
+            return private_key_from_seed(seed)
+        except TokenError as error:
+            raise AuthError(
+                'AUTH_SIGNING_PRIVATE_KEY is invalid',
+                status=500) from error
     secret = os.environ.get('AUTH_SECRET_KEY', '')
     if len(secret) < MIN_SECRET_LENGTH:
         raise AuthError(
-            'AUTH_SECRET_KEY is not configured (min %d chars)'
-            % MIN_SECRET_LENGTH,
+            'AUTH_SIGNING_PRIVATE_KEY or AUTH_SECRET_KEY (min %d '
+            'chars) is not configured' % MIN_SECRET_LENGTH,
             status=500,
         )
-    return secret
+    return derive_private_key(secret)
+
+
+def verify_public_key_b64() -> str:
+    """Public key other services set as AUTH_VERIFY_PUBLIC_KEY."""
+    return public_key_b64(_signing_key())
 
 
 def _token_ttl_seconds() -> int:
@@ -96,16 +135,21 @@ def _client_ip():
     """Client address for rate-limit buckets.
 
     The web tier calls this service server-side, so without help every
-    login would share the web container's IP. In production the web
-    tier forwards the browser's address (set by Caddy) and
-    TRUST_PROXY_HEADERS=true lets us use it; robot-service is not
-    publicly reachable there, so the header cannot be spoofed by
-    clients. Locally the header is ignored unless explicitly trusted.
+    login would share the web container's IP. In production Caddy
+    appends the real client address as the LAST X-Forwarded-For hop
+    and the web tier forwards only that hop; taking the last entry
+    (validated as an IP) means a spoofed client-supplied prefix can
+    never choose its own rate-limit bucket (#94). Locally the header
+    is ignored unless TRUST_PROXY_HEADERS=true.
     """
     if os.environ.get('TRUST_PROXY_HEADERS', '').lower() == 'true':
         forwarded = request.headers.get('X-Forwarded-For', '')
         if forwarded.strip():
-            return forwarded.split(',')[0].strip()
+            candidate = forwarded.split(',')[-1].strip()
+            try:
+                return str(ipaddress.ip_address(candidate))
+            except ValueError:
+                pass
     return request.remote_addr or 'unknown'
 
 
@@ -127,9 +171,12 @@ def normalize_username(username) -> str:
 
 
 def validate_password(password):
-    if not isinstance(password, str) or len(password) < MIN_PASSWORD_LENGTH:
+    if not isinstance(password, str) \
+            or len(password) < MIN_PASSWORD_LENGTH \
+            or len(password) > MAX_PASSWORD_LENGTH:
         raise AuthError(
-            'password must be at least %d characters' % MIN_PASSWORD_LENGTH)
+            'password must be %d-%d characters'
+            % (MIN_PASSWORD_LENGTH, MAX_PASSWORD_LENGTH))
 
 
 def get_user_by_username(username: str):
@@ -152,20 +199,41 @@ def register(username, password, invite_code) -> User:
     ).scalar_one_or_none()
     if invite is None or invite.used_at is not None:
         raise AuthError('invalid invite code', status=403)
-    if invite.expires_at is not None and invite.expires_at <= _utcnow():
+    now = _utcnow()
+    if invite.expires_at is not None and invite.expires_at <= now:
         raise AuthError('invite code expired', status=403)
     if get_user_by_username(username) is not None:
         raise AuthError('username already taken', status=409)
 
+    # Hash before claiming so the atomic claim below is the last step.
     user = User(
         username=username,
         password_hash=generate_password_hash(password),
         role=ROLE_PLAYER,
     )
     db.session.add(user)
-    db.session.flush()
-    invite.used_by = user.id
-    invite.used_at = _utcnow()
+    try:
+        db.session.flush()
+    except IntegrityError as error:
+        # Username race: unique constraint is the authority (#94).
+        db.session.rollback()
+        raise AuthError('username already taken', status=409) from error
+    # Atomic single-use claim (#94): exactly one concurrent
+    # registration can flip used_at from NULL; losers roll back
+    # their just-created user row with the transaction.
+    claimed = db.session.execute(
+        db.update(InviteCode)
+        .where(
+            InviteCode.id == invite.id,
+            InviteCode.used_at.is_(None),
+            db.or_(InviteCode.expires_at.is_(None),
+                   InviteCode.expires_at > now),
+        )
+        .values(used_by=user.id, used_at=now)
+    ).rowcount
+    if claimed != 1:
+        db.session.rollback()
+        raise AuthError('invalid invite code', status=403)
     db.session.commit()
     return user
 
@@ -174,56 +242,186 @@ def login(username, password):
     """Return (user, token). Raises AuthError(401) on bad credentials."""
     if not isinstance(username, str) or not isinstance(password, str):
         raise AuthError('invalid username or password', status=401)
+    if len(password) > MAX_PASSWORD_LENGTH:
+        raise AuthError('invalid username or password', status=401)
+    client_ip = _client_ip()
+    normalized = username.strip().lower()
+    # Three buckets (#94): per IP+account, per account across IPs
+    # (distributed stuffing against a known username), and per IP
+    # across accounts (spraying). 0 disables a bucket.
     _rate_limit(
-        'login', '%s:%s' % (_client_ip(), username.strip().lower()),
+        'login', '%s:%s' % (client_ip, normalized),
         _env_int('LOGIN_RATE_LIMIT_PER_MINUTE', 20), 60)
-    user = get_user_by_username(username.strip().lower())
+    _rate_limit(
+        'login-account', normalized,
+        _env_int('LOGIN_ACCOUNT_RATE_LIMIT_PER_MINUTE', 30), 60)
+    _rate_limit(
+        'login-ip', client_ip,
+        _env_int('LOGIN_IP_RATE_LIMIT_PER_MINUTE', 100), 60)
+    user = get_user_by_username(normalized)
     password_hash = user.password_hash if user else _DUMMY_HASH
     if not check_password_hash(password_hash, password) \
             or user is None or not user.is_active:
         raise AuthError('invalid username or password', status=401)
-    token = issue_token(
-        {'sub': str(user.id), 'username': user.username, 'role': user.role},
-        _secret(),
-        _token_ttl_seconds(),
-    )
-    return user, token
+    return user, token_for(user)
 
 
 def token_for(user: User) -> str:
     return issue_token(
-        {'sub': str(user.id), 'username': user.username, 'role': user.role},
-        _secret(),
+        {
+            'sub': str(user.id),
+            'username': user.username,
+            'role': user.role,
+            'tv': user.token_version or 0,
+        },
+        _signing_key(),
         _token_ttl_seconds(),
     )
 
 
+def change_password(user: User, current_password, new_password):
+    """Change password; revokes every existing JWT via token_version.
+
+    Returns a fresh token for the current session.
+    """
+    if not isinstance(current_password, str) \
+            or not check_password_hash(
+                user.password_hash, current_password):
+        raise AuthError('current password is incorrect', status=401)
+    validate_password(new_password)
+    if check_password_hash(user.password_hash, new_password):
+        raise AuthError('new password must differ from the current one')
+    user.password_hash = generate_password_hash(new_password)
+    user.token_version = (user.token_version or 0) + 1
+    db.session.commit()
+    return token_for(user)
+
+
+def create_password_reset(admin: User, user: User):
+    """Return (reset_token_row, plaintext). Shown only here (#94).
+
+    Issuing a new token invalidates any outstanding ones for the user.
+    """
+    now = _utcnow()
+    outstanding = db.session.execute(
+        db.select(PasswordResetToken).where(
+            PasswordResetToken.user_id == user.id,
+            PasswordResetToken.used_at.is_(None))
+    ).scalars().all()
+    for row in outstanding:
+        row.used_at = now
+    plaintext = 'rst_' + secrets.token_urlsafe(32)
+    row = PasswordResetToken(
+        user_id=user.id,
+        token_hash=_hash_secret(plaintext),
+        created_by=admin.id,
+        expires_at=now + timedelta(hours=PASSWORD_RESET_TTL_HOURS),
+    )
+    db.session.add(row)
+    db.session.commit()
+    return row, plaintext
+
+
+def reset_password(token_value, new_password):
+    """Consume an admin-issued reset token atomically (#94)."""
+    _rate_limit(
+        'password-reset', _client_ip(),
+        _env_int('PASSWORD_RESET_RATE_LIMIT_PER_HOUR', 20), 3600)
+    validate_password(new_password)
+    if not token_value or not isinstance(token_value, str):
+        raise AuthError('invalid reset token', status=403)
+    row = db.session.execute(
+        db.select(PasswordResetToken).where(
+            PasswordResetToken.token_hash
+            == _hash_secret(token_value.strip()))
+    ).scalar_one_or_none()
+    now = _utcnow()
+    if row is None or row.used_at is not None:
+        raise AuthError('invalid reset token', status=403)
+    if row.expires_at <= now:
+        raise AuthError('reset token expired', status=403)
+    user = db.session.get(User, row.user_id)
+    if user is None or not user.is_active:
+        raise AuthError('invalid reset token', status=403)
+    password_hash = generate_password_hash(new_password)
+    claimed = db.session.execute(
+        db.update(PasswordResetToken)
+        .where(
+            PasswordResetToken.id == row.id,
+            PasswordResetToken.used_at.is_(None),
+            PasswordResetToken.expires_at > now,
+        )
+        .values(used_at=now)
+    ).rowcount
+    if claimed != 1:
+        db.session.rollback()
+        raise AuthError('invalid reset token', status=403)
+    user.password_hash = password_hash
+    user.token_version = (user.token_version or 0) + 1
+    db.session.commit()
+    return user
+
+
 def create_invite(admin: User, expires_in_days=None):
-    """Return (invite, plaintext_code). The code is shown only here."""
+    """Return (invite, plaintext_code). The code is shown only here.
+
+    Invites expire by default (#94): 7 days unless the admin asks
+    for a different positive lifetime.
+    """
+    if expires_in_days is None:
+        expires_in_days = DEFAULT_INVITE_EXPIRY_DAYS
     code = 'inv_' + secrets.token_urlsafe(24)
     invite = InviteCode(
         code_hash=_hash_secret(code),
         created_by=admin.id,
-        expires_at=(
-            _utcnow() + timedelta(days=expires_in_days)
-            if expires_in_days else None
-        ),
+        expires_at=_utcnow() + timedelta(days=expires_in_days),
     )
     db.session.add(invite)
     db.session.commit()
     return invite, code
 
 
-def create_api_key(user: User, name):
-    """Return (api_key, plaintext_key). The key is shown only here."""
+def create_api_key(user: User, name, scopes=None, expires_in_days=None):
+    """Return (api_key, plaintext_key). The key is shown only here.
+
+    Scoped and expirable (#94): defaults to robots:read+write for
+    365 days; expires_in_days=0 is rejected rather than meaning
+    "never" so a key cannot silently become permanent.
+    """
     if not isinstance(name, str) or not name.strip() or len(name) > 64:
         raise AuthError('api key name is required (max 64 characters)')
+    if scopes is None:
+        scopes = list(DEFAULT_API_KEY_SCOPES)
+    if not isinstance(scopes, list) or not scopes \
+            or any(scope not in API_KEY_SCOPES for scope in scopes):
+        raise AuthError(
+            'scopes must be a non-empty subset of %s'
+            % (', '.join(API_KEY_SCOPES)))
+    scopes = sorted(set(scopes))
+    if expires_in_days is None:
+        expires_in_days = DEFAULT_API_KEY_EXPIRY_DAYS
+    if isinstance(expires_in_days, bool) \
+            or not isinstance(expires_in_days, int) \
+            or expires_in_days <= 0 or expires_in_days > 3650:
+        raise AuthError(
+            'expires_in_days must be a positive integer (max 3650)')
+    active = db.session.execute(
+        db.select(db.func.count()).select_from(ApiKey).where(
+            ApiKey.user_id == user.id,
+            ApiKey.revoked_at.is_(None))
+    ).scalar_one()
+    if active >= MAX_API_KEYS_PER_USER:
+        raise AuthError(
+            'too many active api keys (max %d); revoke one first'
+            % MAX_API_KEYS_PER_USER, status=403)
     plaintext = 'rck_' + secrets.token_urlsafe(32)
     api_key = ApiKey(
         user_id=user.id,
         name=name.strip(),
         key_prefix=plaintext[:12],
         key_hash=_hash_secret(plaintext),
+        scopes=','.join(scopes),
+        expires_at=_utcnow() + timedelta(days=expires_in_days),
     )
     db.session.add(api_key)
     db.session.commit()
@@ -255,13 +453,21 @@ def authenticate():
     Returns (None, None) when no valid credentials are present.
     Role/active status always come from the database, not the token.
     """
+    g.api_key_scopes = None
     api_key_value = request.headers.get('X-Api-Key')
     if api_key_value:
         api_key = db.session.execute(
             db.select(ApiKey).where(
                 ApiKey.key_hash == _hash_secret(api_key_value.strip()))
         ).scalar_one_or_none()
-        if api_key is None or api_key.revoked_at is not None:
+        now = _utcnow()
+        if api_key is None or api_key.revoked_at is not None \
+                or (api_key.expires_at is not None
+                    and api_key.expires_at <= now):
+            # Throttle invalid-key probing per client IP (#94).
+            _rate_limit(
+                'api-key-invalid', _client_ip(),
+                _env_int('API_KEY_INVALID_RATE_LIMIT_PER_MINUTE', 60), 60)
             return None, None
         user = db.session.get(User, api_key.user_id)
         if user is None or not user.is_active:
@@ -269,27 +475,39 @@ def authenticate():
         _rate_limit(
             'api-key', str(api_key.id),
             _env_int('API_KEY_RATE_LIMIT_PER_MINUTE', 600), 60)
-        api_key.last_used_at = _utcnow()
-        db.session.commit()
+        # Batch last_used_at writes (#94): at most one per 5 minutes.
+        if api_key.last_used_at is None \
+                or api_key.last_used_at < now - timedelta(minutes=5):
+            api_key.last_used_at = now
+            db.session.commit()
+        g.api_key_scopes = api_key.scope_list()
         return user, 'api_key'
 
     header = request.headers.get('Authorization', '')
     if header.startswith('Bearer '):
         try:
-            claims = verify_token(header[len('Bearer '):].strip(), _secret())
+            claims = verify_token(
+                header[len('Bearer '):].strip(),
+                _signing_key().public_key())
         except (TokenError, AuthError):
             return None, None
         user = db.session.get(User, claims.get('sub'))
         if user is None or not user.is_active:
             return None, None
+        # Password change/reset bumps token_version, killing every
+        # JWT issued before it (#94).
+        if claims.get('tv', 0) != (user.token_version or 0):
+            return None, None
         return user, 'jwt'
     return None, None
 
 
-def require_auth(jwt_only=False):
+def require_auth(jwt_only=False, scope=None):
     """Decorator: 401 unless authenticated. Sets g.current_user and
     g.auth_method. jwt_only=True for credential management, so a leaked
-    API key cannot mint or revoke keys/invites."""
+    API key cannot mint or revoke keys/invites. scope=... additionally
+    requires that scope when authenticating with an API key (#94);
+    JWT sessions are unscoped."""
     def decorator(view):
         @wraps(view)
         def wrapped(*args, **kwargs):
@@ -302,6 +520,10 @@ def require_auth(jwt_only=False):
                 return response, error.status
             if user is None or (jwt_only and method != 'jwt'):
                 return jsonify(error='authentication required'), 401
+            if scope is not None and method == 'api_key' \
+                    and scope not in (g.api_key_scopes or []):
+                return jsonify(
+                    error='api key lacks required scope: %s' % scope), 403
             g.current_user = user
             g.auth_method = method
             return view(*args, **kwargs)

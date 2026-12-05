@@ -1,16 +1,19 @@
-"""HS256 JWT verification, standard library only.
+"""Ed25519 JWT verification (issue #94).
 
-Copied verify logic from robot-service's auth_tokens.py (slice 1 design:
-the same shared AUTH_SECRET_KEY lets other Python services validate tokens
-without calling robot-service). Only HS256 is accepted. This service never
-issues tokens, so there is deliberately no issue_token here.
+Verify-only by design: this service holds just the public key
+(AUTH_VERIFY_PUBLIC_KEY, raw 32 bytes base64url) and has no signing
+code or key material, so compromising it cannot mint tokens for
+robot-service. Only EdDSA is accepted.
 """
 
 import base64
-import hashlib
-import hmac
 import json
 import time
+
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives.asymmetric.ed25519 import (
+    Ed25519PublicKey,
+)
 
 
 class TokenError(Exception):
@@ -22,36 +25,48 @@ def _b64url_decode(segment: str) -> bytes:
     return base64.urlsafe_b64decode(segment + padding)
 
 
-def _sign(signing_input: str, secret: str) -> str:
-    digest = hmac.new(
-        secret.encode('utf-8'),
-        signing_input.encode('ascii'),
-        hashlib.sha256,
-    ).digest()
-    return base64.urlsafe_b64encode(digest).rstrip(b'=').decode('ascii')
+def public_key_from_b64(value: str) -> Ed25519PublicKey:
+    try:
+        raw = _b64url_decode(value.strip())
+    except Exception as error:
+        raise TokenError('invalid verify key encoding') from error
+    if len(raw) != 32:
+        raise TokenError('verify key must be 32 bytes')
+    return Ed25519PublicKey.from_public_bytes(raw)
 
 
-def verify_token(token: str, secret: str) -> dict:
+def verify_token(token: str, public_key) -> dict:
     """Return the claims, or raise TokenError. Checks signature + expiry."""
     if not token or not isinstance(token, str):
         raise TokenError('missing token')
     parts = token.split('.')
     if len(parts) != 3:
         raise TokenError('malformed token')
-    header_segment, payload_segment, signature = parts
+    header_segment, payload_segment, signature_segment = parts
     try:
         header = json.loads(_b64url_decode(header_segment))
     except Exception:
         raise TokenError('malformed token header')
-    if header.get('alg') != 'HS256':
+    if not isinstance(header, dict) or header.get('alg') != 'EdDSA':
         raise TokenError('unsupported token algorithm')
-    expected = _sign(header_segment + '.' + payload_segment, secret)
-    if not hmac.compare_digest(expected, signature):
+    key = (public_key if isinstance(public_key, Ed25519PublicKey)
+           else public_key_from_b64(public_key))
+    try:
+        key.verify(
+            _b64url_decode(signature_segment),
+            (header_segment + '.' + payload_segment).encode('ascii'))
+    except (InvalidSignature, ValueError):
         raise TokenError('bad token signature')
     try:
         payload = json.loads(_b64url_decode(payload_segment))
     except Exception:
         raise TokenError('malformed token payload')
-    if int(payload.get('exp', 0)) <= int(time.time()):
+    if not isinstance(payload, dict):
+        raise TokenError('malformed token payload')
+    try:
+        expires = int(payload.get('exp', 0))
+    except (TypeError, ValueError):
+        raise TokenError('malformed token payload')
+    if expires <= int(time.time()):
         raise TokenError('token expired')
     return payload

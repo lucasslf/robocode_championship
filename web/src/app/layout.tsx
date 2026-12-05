@@ -25,7 +25,7 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
           <Link className="brand" href="/">
             Robocode Championship
           </Link>
-          <SiteNav
+<SiteNav
             user={
               user ? { username: user.username, role: user.role } : null
             }

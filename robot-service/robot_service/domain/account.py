@@ -20,6 +20,10 @@ class User(db.Model):
     password_hash = db.Column(db.VARCHAR(255), nullable=False)
     role = db.Column(db.VARCHAR(16), nullable=False, default=ROLE_PLAYER)
     is_active = db.Column(db.Boolean, nullable=False, default=True)
+    # Bumped on password change/reset; JWTs carry it as `tv` and are
+    # rejected once it moves, so old sessions die immediately (#94).
+    token_version = db.Column(
+        db.Integer, nullable=False, default=0, server_default='0')
     created_at = db.Column(db.DateTime, nullable=False, default=_utcnow)
 
     def serialize(self):
@@ -57,18 +61,49 @@ class ApiKey(db.Model):
     # Leading characters of the key, for identification in listings.
     key_prefix = db.Column(db.VARCHAR(16), nullable=False)
     key_hash = db.Column(db.VARCHAR(64), nullable=False, unique=True)
+    # Comma-separated scopes (#94); legacy rows are null and treated
+    # as the default robot read/write scope until they expire/revoke.
+    scopes = db.Column(db.VARCHAR(255), nullable=True)
+    expires_at = db.Column(db.DateTime, nullable=True)
     created_at = db.Column(db.DateTime, nullable=False, default=_utcnow)
     last_used_at = db.Column(db.DateTime, nullable=True)
     revoked_at = db.Column(db.DateTime, nullable=True)
+
+    def scope_list(self):
+        if not self.scopes:
+            return ['robots:read', 'robots:write']
+        return [scope for scope in self.scopes.split(',') if scope]
 
     def serialize(self):
         return {
             'id': str(self.id),
             'name': self.name,
             'key_prefix': self.key_prefix,
+            'scopes': self.scope_list(),
+            'expires_at': (
+                self.expires_at.isoformat() if self.expires_at else None),
             'created_at': self.created_at.isoformat() if self.created_at else None,
             'last_used_at': (
                 self.last_used_at.isoformat() if self.last_used_at else None
             ),
             'revoked': self.revoked_at is not None,
         }
+
+
+class PasswordResetToken(db.Model):
+    """Admin-issued, single-use password reset token (#94).
+
+    There is no email delivery, so an admin creates one and hands it
+    to the user out of band. Only the SHA-256 hash is stored; the
+    plaintext is shown once. Short-lived by default (1 hour).
+    """
+
+    __tablename__ = 'password_reset_token'
+
+    id = db.Column(UUID, primary_key=True, default=uuid4)
+    user_id = db.Column(UUID, db.ForeignKey('user.id'), nullable=False)
+    token_hash = db.Column(db.VARCHAR(64), nullable=False, unique=True)
+    created_by = db.Column(UUID, db.ForeignKey('user.id'), nullable=False)
+    created_at = db.Column(db.DateTime, nullable=False, default=_utcnow)
+    expires_at = db.Column(db.DateTime, nullable=False)
+    used_at = db.Column(db.DateTime, nullable=True)

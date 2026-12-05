@@ -27,8 +27,33 @@ _COLUMNS = {
 }
 
 
+# Auth hardening columns (#94): table -> column -> DDL (same both
+# dialects). Existing API keys keep null scopes (= default scope)
+# and null expiry; new keys always get both.
+_AUTH_COLUMNS = {
+    'user': {
+        'token_version': 'INTEGER NOT NULL DEFAULT 0',
+    },
+    'api_key': {
+        'scopes': 'VARCHAR(255) NULL',
+        'expires_at': 'DATETIME NULL',
+    },
+}
+
+
 def ensure_robot_columns(engine):
     inspector = inspect(engine)
+    tables = inspector.get_table_names()
+    for table, columns in _AUTH_COLUMNS.items():
+        if table not in tables:
+            continue
+        existing = {c['name'] for c in inspector.get_columns(table)}
+        with engine.begin() as conn:
+            for name, ddl in columns.items():
+                if name not in existing:
+                    conn.execute(text(
+                        f'ALTER TABLE `{table}` ADD COLUMN {name} {ddl}'))
+                    logger.info('Added %s.%s column', table, name)
     # Battle-runner slice 3: jar hash on robot_version (existing
     # rows stay null until the startup backfill re-hashes them).
     if 'robot_version' in inspector.get_table_names():
