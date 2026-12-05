@@ -665,4 +665,42 @@ class RecordingValidatorTest {
         assertTrue(recording.contains("\"robot_hit\""),
                 "scenario must exercise robot collisions");
     }
+
+    // #104 chunked line reader: chunk-spanning lines, blank lines,
+    // final line without newline, and the line-length cap.
+    @Test
+    void boundedLineReaderSpansChunksAndCapsLines() throws Exception {
+        String longLine = "x".repeat(200_000);
+        String content = "first\n\n  \t\n" + longLine + "\nlast-no-newline";
+        RecordingValidator.BoundedLineReader reader =
+                new RecordingValidator.BoundedLineReader(
+                        new java.io.ByteArrayInputStream(
+                                content.getBytes(StandardCharsets.UTF_8)));
+        int length = reader.readLine();
+        assertEquals("first", new String(reader.lineBytes(), 0, length,
+                StandardCharsets.UTF_8));
+        length = reader.readLine();
+        assertEquals(0, length);
+        assertTrue(reader.isBlank(length));
+        length = reader.readLine();
+        assertTrue(reader.isBlank(length));
+        length = reader.readLine();
+        assertEquals(longLine, new String(reader.lineBytes(), 0, length,
+                StandardCharsets.UTF_8));
+        length = reader.readLine();
+        assertEquals("last-no-newline", new String(reader.lineBytes(), 0,
+                length, StandardCharsets.UTF_8));
+        assertEquals(-1, reader.readLine());
+
+        RecordingValidator.BoundedLineReader oversized =
+                new RecordingValidator.BoundedLineReader(
+                        new java.io.ByteArrayInputStream(
+                                ("y".repeat(
+                                        RecordingValidator.MAX_LINE_BYTES + 1)
+                                        + "\n").getBytes(
+                                        StandardCharsets.UTF_8)));
+        IOException e = assertThrows(IOException.class,
+                oversized::readLine);
+        assertTrue(e.getMessage().contains("exceeds"), e.getMessage());
+    }
 }

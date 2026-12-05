@@ -24,14 +24,6 @@ public enum BattleRole {
     API,
     ALL;
 
-    public boolean runsBattles() {
-        return this == RUNNER || this == ALL;
-    }
-
-    public boolean servesApi() {
-        return this == API || this == ALL;
-    }
-
     /** Parse BATTLE_ROLE; unset/blank means ALL. Unknown fails fast. */
     public static BattleRole from(String value) {
         if (value == null || value.isBlank()) {
