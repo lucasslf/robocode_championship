@@ -104,6 +104,13 @@ main:focus {
   outline: none;
 }
 
+.site-footer {
+  width: min(64rem, calc(100% - 2rem));
+  margin: 0 auto 2rem;
+  color: var(--muted, inherit);
+  font-size: 0.9rem;
+}
+
 h1,
 h2,
 h3 {

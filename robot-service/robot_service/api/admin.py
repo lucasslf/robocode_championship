@@ -58,6 +58,22 @@ def delete_robot(robot_id):
     return jsonify(robot=admin_service.delete_robot(robot_id))
 
 
+@bp.route('/robots/<robot_id>/purge', methods=['POST'])
+@auth_service.require_admin
+def purge_robot(robot_id):
+    # Hard purge for takedown (docs/unclaimed-legacy.md): admin
+    # session only (require_admin is JWT-only, so no API key), the
+    # robot must already be soft-deleted, and the body must re-type
+    # the exact robot name with a reason. Irreversible in
+    # robot-service; standings/recordings elsewhere are untouched.
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        raise AuthError('JSON body required', status=400)
+    return jsonify(purge=admin_service.purge_robot(
+        g.current_user, robot_id,
+        data.get('confirm_robot_name'), data.get('reason')))
+
+
 @bp.route('/invites', methods=['GET'])
 @auth_service.require_admin
 def list_invites():
