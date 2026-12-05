@@ -284,7 +284,10 @@ export type Standing = {
   owner_id?: string | null;
   robot_name: string | null;
   aps: number | null;
+  rank_score: number | null;
+  coverage: number;
   pairings: number;
+  pairings_possible: number;
   battles: number;
   total_score: number;
 };
@@ -346,7 +349,10 @@ export type PublicLadderStanding = {
   version_label: string | null;
   division: string;
   aps: number | null;
+  rank_score: number | null;
+  coverage: number;
   pairings: number;
+  pairings_possible: number;
   battles: number;
   total_score: number;
   provisional: boolean;

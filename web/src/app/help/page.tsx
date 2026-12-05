@@ -55,15 +55,19 @@ export default function HelpPage() {
         <ul>
           <li>
             <strong>APS</strong> is the average percentage score across a
-            robot&apos;s pairings. Higher is better.
+            robot&apos;s opponents. Higher is better. Rank uses
+            coverage-adjusted APS, shrunk toward 50 until a robot has
+            faced most of its division, so one lucky battle cannot
+            outrank a proven robot.
           </li>
           <li>
             <strong>Pairings</strong> counts distinct opponents faced;
             <strong> battles</strong> counts individual battles.
           </li>
           <li>
-            <strong>Provisional</strong> means the robot has not faced enough
-            opponents yet for a settled ranking.
+            <strong>Provisional</strong> means the robot has faced under
+            half its division; its rank is still mostly the coverage
+            adjustment.
           </li>
           <li>
             <strong>Access division</strong> is the qualifying pool.

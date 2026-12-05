@@ -25,8 +25,8 @@ function DivisionTable({
               <th>Rank</th>
               <th>Robot</th>
               <th>Owner</th>
-              <th>APS<HelpTip label="APS" text="Average percentage score across pairings. Higher is better." /></th>
-              <th>Pairings<HelpTip label="Pairings" text="Distinct opponents faced." /></th>
+              <th>APS<HelpTip label="APS" text="Average percentage score across opponents. Rank uses coverage-adjusted APS: shrunk toward 50 until a robot has faced most of its division, so one lucky battle cannot outrank a proven robot." /></th>
+              <th>Pairings<HelpTip label="Pairings" text="Distinct opponents faced out of the division size." /></th>
               <th>Battles<HelpTip label="Battles" text="Individual battles fought." /></th>
             </tr>
           </thead>
@@ -44,13 +44,13 @@ function DivisionTable({
                   {row.provisional ? (
                     <>
                       {" "}
-                      <span className="badge" title="Not enough opponents faced yet for a settled ranking">provisional</span>
+                      <span className="badge" title={`Provisional: faced ${row.pairings} of ${row.pairings_possible} opponents. Rank uses coverage-adjusted APS until coverage grows.`}>provisional</span>
                     </>
                   ) : null}
                 </td>
                 <td>{row.owner_username ?? "—"}</td>
                 <td>{row.aps === null ? "—" : row.aps.toFixed(2)}</td>
-                <td>{row.pairings}</td>
+                <td>{row.pairings}/{row.pairings_possible}</td>
                 <td>{row.battles}</td>
               </tr>
             ))}

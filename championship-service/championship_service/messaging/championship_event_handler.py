@@ -4,6 +4,14 @@ import time
 from datetime import datetime, timezone
 
 from championship_service.data.events import ChampionshipEvent, BattleEvent, decode_message
+from championship_service.infra.event_signing import verify_event
+from championship_service.utils.serializer import loads
+
+# Consumer-side config bounds (issue #83): enforced regardless of
+# producer, so even a signed-but-buggy/compromised producer cannot
+# inject unbounded rounds or scores into the standings.
+MAX_ROUNDS = 100
+MAX_SCORE = 100_000
 
 logger = logging.getLogger(__name__)
 
@@ -54,7 +62,9 @@ class ChampionshipKafkaListener(threading.Thread):
         # message or a dead consumer iterator must never kill this
         # thread silently — standings froze that way. Per-message
         # failures retry bounded times then skip; loop-level
-        # failures restart with exponential backoff.
+        # failures restart with exponential backoff. The whole
+        # record (not just .value) travels through, so handle_message
+        # can verify the signature headers (issue #83).
         self._health['started_at'] = _now_iso()
         backoff = self.INITIAL_BACKOFF_SECONDS
         while not self._stop_event.is_set():
@@ -62,7 +72,7 @@ class ChampionshipKafkaListener(threading.Thread):
                 for message in self._consumer:
                     if self._stop_event.is_set():
                         break
-                    self._process_with_retries(message.value)
+                    self._process_with_retries(message)
                     backoff = self.INITIAL_BACKOFF_SECONDS
                 if self._consumer_factory is None:
                     # Finite iterable (tests) or no way to recreate:
@@ -91,11 +101,7 @@ class ChampionshipKafkaListener(threading.Thread):
         self._health['last_message_at'] = _now_iso()
         for attempt in range(1, self.MAX_MESSAGE_ATTEMPTS + 1):
             try:
-                logger.info(f'Championship event received {message}')
-                event = decode_message(message)
-                if event:
-                    with self._app.app_context():
-                        self._handle_event(event)
+                self.handle_message(message)
                 self._health['messages_processed'] += 1
                 return
             except Exception as ex:
@@ -112,7 +118,34 @@ class ChampionshipKafkaListener(threading.Thread):
                     logger.exception(
                         'Skipping poison championship message after '
                         '%d attempts: %r',
-                        self.MAX_MESSAGE_ATTEMPTS, message)
+                        self.MAX_MESSAGE_ATTEMPTS, message.value)
+
+    def handle_message(self, message):
+        # Verify the HMAC signature over the raw payload before
+        # trusting anything in it (issue #83): forged/unsigned
+        # BattleFinished must never reach the standings.
+        try:
+            payload = loads(message.value.decode('utf-8'))
+        except Exception:
+            logger.warning('REJECTED championship event: '
+                           'undecodable payload')
+            return
+        if not isinstance(payload, dict):
+            logger.warning('REJECTED championship event: '
+                           'payload is not an object')
+            return
+        if not verify_event(payload.get('event'), message.value,
+                            message.headers):
+            return
+        if not _within_bounds(payload):
+            logger.warning('REJECTED %s: config/result out of '
+                           'bounds', payload.get('event'))
+            return
+        logger.info(f'Championship event received {payload}')
+        event = decode_message(payload)
+        if event:
+            with self._app.app_context():
+                self._handle_event(event)
     
     def _handle_event(self, event: ChampionshipEvent):
         logger.info(f'Handling {event}')
@@ -170,6 +203,31 @@ def _get_pairings(robots):
 def _entry_uuid(entry):
     from uuid import UUID
     return UUID(str(entry['entry_id']))
+
+
+def _within_bounds(payload):
+    rounds = payload.get('rounds')
+    if rounds is not None and not (
+            isinstance(rounds, int) and 1 <= rounds <= MAX_ROUNDS):
+        return False
+    if payload.get('event') == 'BattleFinished':
+        for key in ('battle_result_robot_1', 'battle_result_robot_2'):
+            result = payload.get(key)
+            if not isinstance(result, dict):
+                return False
+            for field in ('score', 'survival', 'survival_bonus',
+                          'bullet_damage', 'ram_damage', 'ram_bonus',
+                          'firsts', 'seconds'):
+                value = result.get(field)
+                if value is None:
+                    continue
+                try:
+                    number = float(value)
+                except (TypeError, ValueError):
+                    return False
+                if not 0 <= number <= MAX_SCORE:
+                    return False
+    return True
 
 
 def _now_iso():
