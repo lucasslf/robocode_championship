@@ -480,14 +480,32 @@ def cmd_budget(client, args):
 
 # --- argument parsing --------------------------------------------------
 
-def build_parser():
-    json_parent = argparse.ArgumentParser(add_help=False)
+class _Parser(argparse.ArgumentParser):
+    """ArgumentParser whose usage errors honour the CLI contract:
+    with --json (or stderr piped, the agent case) errors are
+    {"error": {"code": "usage_error", ...}} on stderr, exit 2,
+    instead of argparse prose an agent cannot parse. --help stays
+    human-readable prose on stdout."""
+
+    json_errors = False
+
+    def error(self, message):
+        if self.json_errors or not sys.stderr.isatty():
+            _emit_error(CliError('usage_error', message))
+            raise SystemExit(2)
+        super().error(message)
+
+
+def build_parser(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    _Parser.json_errors = '--json' in argv
+    json_parent = _Parser(add_help=False)
     json_parent.add_argument(
         '--json', action='store_true',
         help='JSON output (the default when piped; accepted '
              'everywhere for agents)')
 
-    parser = argparse.ArgumentParser(
+    parser = _Parser(
         prog='robocode',
         description='Agent CLI for the Robocode Championship ladder. '
                     'JSON on stdout, errors as JSON on stderr.')
@@ -499,10 +517,11 @@ def build_parser():
     parser.add_argument('--battle-url', help='battle-service base URL')
     parser.add_argument('--json', action='store_true',
                         help='JSON output (default when piped)')
-    sub = parser.add_subparsers(dest='command', required=True)
+    sub = parser.add_subparsers(dest='command', required=True,
+                                parser_class=_Parser)
 
     auth = sub.add_parser('auth', parents=[json_parent])
-    auth_sub = auth.add_subparsers(dest='auth_command', required=True)
+    auth_sub = auth.add_subparsers(parser_class=_Parser, dest='auth_command', required=True)
     login = auth_sub.add_parser('login', parents=[json_parent])
     login.add_argument('--api-key', required=True)
     login.set_defaults(func=cmd_auth_login)
@@ -510,7 +529,7 @@ def build_parser():
     whoami.set_defaults(func=cmd_auth_whoami)
 
     robot = sub.add_parser('robot', parents=[json_parent])
-    robot_sub = robot.add_subparsers(dest='robot_command', required=True)
+    robot_sub = robot.add_subparsers(parser_class=_Parser, dest='robot_command', required=True)
     listing = robot_sub.add_parser('list', parents=[json_parent])
     listing.add_argument('--mine', action='store_true',
                          help='only robots owned by the API key user')
@@ -545,7 +564,7 @@ def build_parser():
     upload.set_defaults(func=cmd_robot_upload)
 
     battle = sub.add_parser('battle', parents=[json_parent])
-    battle_sub = battle.add_subparsers(
+    battle_sub = battle.add_subparsers(parser_class=_Parser,
         dest='battle_command', required=True)
     run = battle_sub.add_parser('run', parents=[json_parent])
     run.add_argument('--robot', required=True,
@@ -580,7 +599,7 @@ def build_parser():
     recording.set_defaults(func=cmd_battle_recording)
 
     ladder = sub.add_parser('ladder', parents=[json_parent])
-    ladder_sub = ladder.add_subparsers(
+    ladder_sub = ladder.add_subparsers(parser_class=_Parser,
         dest='ladder_command', required=True)
     standings = ladder_sub.add_parser(
         'standings', parents=[json_parent])
@@ -600,7 +619,7 @@ def build_parser():
 
 
 def main(argv=None):
-    parser = build_parser()
+    parser = build_parser(argv)
     args = parser.parse_args(argv)
     # New-robot upload must declare ai_built explicitly (the API
     # rejects undeclared uploads; fail locally with a clear code).
