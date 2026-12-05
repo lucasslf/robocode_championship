@@ -22,6 +22,7 @@ import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
 import java.util.concurrent.Semaphore;
@@ -35,8 +36,8 @@ import java.util.stream.Stream;
  * uncompressed, so this endpoint streams the recording line by
  * line and returns one round at a time, downsampled by
  * {@code stride} turns. Only battle_started / round_started /
- * requested-round turn lines are JSON-parsed; the rest are
- * skipped by their fixed-order type prefix. The web server calls
+ * requested-round turn/timeline/capture lines are JSON-parsed; scan and
+ * other rounds are skipped by their fixed-order type prefix. The web server calls
  * it only after championship-service has authorized the battle
  * result for the viewer (private ladders stay private);
  * battle-service itself is not published outside the compose
@@ -107,7 +108,8 @@ public class RecordingController {
                 }
                 if (replay == null) {
                     throw new ResponseStatusException(
-                            HttpStatus.NOT_FOUND, "recording not found");
+                            HttpStatus.NOT_FOUND,
+                            "recording or round not found");
                 }
                 // Return the Jackson 2 tree as raw JSON: Boot 4's
                 // web layer serializes with Jackson 3, which does
@@ -143,6 +145,26 @@ public class RecordingController {
      * round's last). Returns null when there is no battle_started
      * event. Consumes the stream; the caller closes it.
      */
+    // Timeline events the replay UI surfaces as markers. Scan
+    // events are excluded: they are ~26% of recording bytes and
+    // the scan arc is drawn from prevRadarHeading instead.
+    private static final Set<String> TIMELINE_TYPES = Set.of(
+            "shot", "bullet_hit", "bullet_hit_bullet",
+            "bullet_missed", "robot_hit", "wall_hit", "death",
+            "skipped_turn", "robot_error", "round_ended",
+            "match_killed");
+    // Bound the timeline payload even for a pathological round.
+    private static final int MAX_TIMELINE_EVENTS = 10_000;
+
+    /**
+     * Build the visualizer payload from a stream of recording event
+     * JSON lines: battle metadata, the requested round's turn
+     * frames (every {@code stride}-th turn, always the last), the
+     * round's non-scan timeline events, and its capture events.
+     * Returns null when
+     * there is no battle_started event or the requested round was
+     * never started. Consumes the stream; the caller closes it.
+     */
     static JsonNode buildReplay(
             String battleId, Stream<String> events, int round, int stride) {
         ObjectNode[] started = {null};
@@ -151,23 +173,26 @@ public class RecordingController {
         // (duplicate BattleCreated delivery) once stored two
         // recordings under the same battleId with overlapping seq
         // numbers; interleaving them made the replay flicker between
-        // two timelines. First frame per turn wins.
+        // two timelines. First frame per turn wins; timeline events
+        // dedupe on their full content for the same reason.
         TreeMap<Integer, JsonNode> byTurn = new TreeMap<>();
-        com.fasterxml.jackson.databind.node.ArrayNode captureEvents =
-                MAPPER.createArrayNode();
+        Map<String, JsonNode> timeline = new LinkedHashMap<>();
+        ArrayNode captureEvents = MAPPER.createArrayNode();
         events.forEach(event -> {
             // Prefix filter before JSON parsing: most lines are
-            // shots/hits/other rounds' turns the visualizer drops.
+            // scans/other rounds the visualizer drops.
             String type = MongoRecordingStore.eventType(event);
+            Integer eventRound = MongoRecordingStore.eventRound(event);
             boolean capture = "console".equals(type)
                     || "paint".equals(type)
                     || "robot_error".equals(type)
                     || "debug_properties".equals(type);
             boolean wanted = "battle_started".equals(type)
                     || "round_started".equals(type)
-                    || ((("turn".equals(type) || capture))
-                            && MongoRecordingStore.eventRound(event) != null
-                            && MongoRecordingStore.eventRound(event) == round);
+                    || (eventRound != null && eventRound == round
+                            && ("turn".equals(type)
+                                    || TIMELINE_TYPES.contains(type)
+                                    || capture));
             if (!wanted) {
                 return;
             }
@@ -178,19 +203,35 @@ public class RecordingController {
                 return; // corrupt line: skip, never fail the replay
             }
             switch (type) {
-                case "battle_started" -> started[0] = (ObjectNode) node;
+                case "battle_started" -> {
+                    if (started[0] == null) {
+                        started[0] = (ObjectNode) node;
+                    }
+                }
                 case "round_started" -> rounds[0] = Math.max(
                         rounds[0], node.path("round").asInt(0));
-                case "turn" -> byTurn.putIfAbsent(
-                        node.path("turn").asInt(0), node);
-                case "console", "paint", "robot_error",
-                        "debug_properties" -> captureEvents.add(node);
+                case "turn" -> {
+                    rounds[0] = Math.max(rounds[0], round);
+                    byTurn.putIfAbsent(node.path("turn").asInt(0), node);
+                }
+                case "console", "paint", "debug_properties" ->
+                        captureEvents.add(node);
+                case "robot_error" -> {
+                    // Both a capture event (console panel) and a
+                    // timeline event (marker/list).
+                    captureEvents.add(node);
+                    if (timeline.size() < MAX_TIMELINE_EVENTS) {
+                        timeline.putIfAbsent(node.toString(), node);
+                    }
+                }
                 default -> {
-                    // filtered above
+                    if (timeline.size() < MAX_TIMELINE_EVENTS) {
+                        timeline.putIfAbsent(node.toString(), node);
+                    }
                 }
             }
         });
-        if (started[0] == null) {
+        if (started[0] == null || round > rounds[0]) {
             return null;
         }
         ArrayNode frames = MAPPER.createArrayNode();
@@ -208,18 +249,44 @@ public class RecordingController {
                 frames.add(lastFrame);
             }
         }
+        ArrayNode timelineEvents = MAPPER.createArrayNode();
+        timeline.values().forEach(timelineEvents::add);
         ObjectNode replay = MAPPER.createObjectNode();
         replay.put("battle_id", battleId);
         replay.set("config", started[0].path("config"));
         replay.set("participants", started[0].path("participants"));
+        replay.set("participantDetails",
+                participantDetails(started[0]));
         replay.put("round", round);
-        replay.put("rounds", Math.max(rounds[0], round));
+        replay.put("rounds", rounds[0]);
         replay.put("stride", stride);
         replay.set("frames", frames);
+        replay.set("timelineEvents", timelineEvents);
         replay.put("schemaVersion",
                 started[0].path("schemaVersion").asInt(1));
         replay.set("events", captureEvents);
         return replay;
+    }
+
+    /**
+     * Participant name/version/displayName objects. Recordings
+     * from before versions were captured only have the name list;
+     * synthesize details with a null version for those.
+     */
+    private static ArrayNode participantDetails(ObjectNode started) {
+        JsonNode recorded = started.path("participantDetails");
+        if (recorded.isArray() && !recorded.isEmpty()) {
+            return (ArrayNode) recorded;
+        }
+        ArrayNode details = MAPPER.createArrayNode();
+        for (JsonNode name : started.path("participants")) {
+            ObjectNode detail = MAPPER.createObjectNode();
+            detail.put("name", name.asText());
+            detail.putNull("version");
+            detail.put("displayName", name.asText());
+            details.add(detail);
+        }
+        return details;
     }
 
     private static int envInt(String name, int fallback) {

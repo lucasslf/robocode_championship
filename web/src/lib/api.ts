@@ -565,6 +565,8 @@ export type ReplayRobot = {
   heading: number;
   gunHeading: number;
   radarHeading: number;
+  /** Radar heading before this turn's sweep; absent in old recordings. */
+  prevRadarHeading?: number;
   velocity: number;
   energy: number;
   gunHeat: number;
@@ -601,8 +603,15 @@ export type ReplayBullet = {
   owner: string;
   x: number;
   y: number;
+  /** Previous position (trail segment); absent in old recordings. */
+  prevX?: number;
+  prevY?: number;
   heading: number;
   power: number;
+};
+
+export type ReplayExplosion = ReplayBullet & {
+  explosionTurnsLeft: number;
 };
 
 export type ReplayFrame = {
@@ -610,6 +619,31 @@ export type ReplayFrame = {
   turn: number;
   robots: ReplayRobot[];
   bullets: ReplayBullet[];
+  explosions?: ReplayExplosion[];
+};
+
+/** Non-scan recording event for the requested round. */
+export type ReplayTimelineEvent = {
+  type: string;
+  round: number;
+  turn?: number;
+  robot?: string;
+  shooter?: string;
+  victim?: string;
+  killer?: string | null;
+  cause?: string;
+  winner?: string | null;
+  damage?: number;
+  power?: number;
+  error?: string;
+  reason?: string;
+  [key: string]: unknown;
+};
+
+export type ReplayParticipant = {
+  name: string;
+  version: string | null;
+  displayName: string;
 };
 
 export type BattleReplay = {
@@ -619,12 +653,16 @@ export type BattleReplay = {
     battlefieldHeight: number;
     rounds: number;
     robotSize?: number;
+    hideEnemyNames?: boolean;
+    bulletExplosionTurns?: number;
   };
   participants: string[];
+  participantDetails?: ReplayParticipant[];
   round: number;
   rounds: number;
   stride: number;
   frames: ReplayFrame[];
+  timelineEvents?: ReplayTimelineEvent[];
   schemaVersion?: number;
   events?: ReplayCaptureEvent[];
 };

@@ -148,6 +148,8 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
      * (test) robots have no version; theirs is the plain name.
      */
     final String displayName;
+    /** Jar version, or null for class/instance robots. */
+    final String version;
     final RobotState state = new RobotState();
     final ScoreKeeper score = new ScoreKeeper();
 
@@ -350,6 +352,7 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
         this.identity = identity;
         this.threadGroup = new ThreadGroup("robot-" + identity);
         this.displayName = version == null ? name : name + " " + version;
+        this.version = version;
         this.robotClass = robotClass;
     }
 
