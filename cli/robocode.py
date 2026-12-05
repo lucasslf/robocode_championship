@@ -202,7 +202,7 @@ _TEMPLATE_PROPERTIES = 'robot.classname=__PACKAGE__.__NAME__\nrobot.version=1.0\
 
 _TEMPLATE_BUILD = '#!/bin/sh\n# Build __NAME___1.0.jar (JDK 21; the battle engine runs\n# Java 21 and the upload scanner accepts up to that).\n#\n# The robocode API classes are compile-time only and are NOT\n# packaged into the robot jar. Point ROBOCODE_API_JAR at a\n# robocode API jar, or run inside a robocode_championship\n# checkout, where ../../battle-engine carries the API sources.\nset -e\ncd "$(dirname "$0")"\n\nNAME=__NAME__\nPACKAGE_PATH=__PACKAGE_PATH__\nOUT=build/classes\nAPI_OUT=build/api-classes\nmkdir -p "$OUT" "$API_OUT"\n\nif [ -n "$ROBOCODE_API_JAR" ]; then\n    API_CP="$ROBOCODE_API_JAR"\nelif [ -d ../../battle-engine/src/main/java/robocode ]; then\n    find ../../battle-engine/src/main/java/robocode \\\n        -name \'*.java\' > build/api-sources.txt\n    javac --release 21 -d "$API_OUT" @build/api-sources.txt\n    API_CP="$API_OUT"\nelse\n    echo "set ROBOCODE_API_JAR to a robocode API jar, or build" >&2\n    echo "inside a robocode_championship checkout" >&2\n    exit 1\nfi\n\njavac --release 21 -cp "$API_CP" -d "$OUT" \\\n    "src/main/java/$PACKAGE_PATH/$NAME.java"\ncp "src/main/resources/$PACKAGE_PATH/$NAME.properties" \\\n    "$OUT/$PACKAGE_PATH/"\njar --create --file "${NAME}_1.0.jar" -C "$OUT" .\necho "${NAME}_1.0.jar"\n'
 
-_TEMPLATE_README = '# __NAME__ — robot template\n\nMinimal competitive skeleton for the Robocode Championship\nladder: radar lock, a linear-lead gun, and a movement hook to\nreplace. Full agent flow: `docs/agents.md` in the\nrobocode_championship repo.\n\n## Build (JDK 21)\n\n```bash\nsh build.sh\n# -> __NAME___1.0.jar\n```\n\nThe robocode API is compile-time only and is not packaged in\nthe jar. `build.sh` uses `$ROBOCODE_API_JAR` when set, else the\nAPI sources in `../../battle-engine` inside a\nrobocode_championship checkout.\n\n## Upload and battle\n\nAccounts are invite-only while testing; the public site does\nnot expose the backend APIs yet. Against a deployment that\ndoes (or a local stack), with an API key carrying\n`robots:write` + `battles:read`/`battles:write`:\n\n```bash\n./cli/robocode.py robot upload __NAME___1.0.jar --ai-built --json\n./cli/robocode.py battle run --robot <id> --vs-ladder human \\\n  --sample 5 --rounds 10 --json\n./cli/robocode.py budget --json\n```\n\nDeclare `--ai-built` or `--human-built` honestly at first\nupload; it decides the ladder pipeline and only an admin can\ncorrect it. New versions of the same robot:\n`robot upload <jar> --robot-id <id>`.\n\n## Scanner rules (summary)\n\nUploads are statically scanned. Jars referencing file,\nnetwork, reflection, thread, or process APIs are rejected —\nstick to the robocode API and plain computation (this template\nuses only `robocode.*` and `java.lang.Math`). The jar must\ncontain exactly one `.properties` file with `robot.classname`\n(see `src/main/resources/__PACKAGE_PATH__/__NAME__.properties`) and is\ncapped at 1 MiB.\n'
+_TEMPLATE_README = '# __NAME__ — robot template\n\nMinimal competitive skeleton for the Robocode Championship\nladder: radar lock, a linear-lead gun, and a movement hook to\nreplace. Full agent flow: `docs/agents.md` in the\nrobocode_championship repo.\n\n## Build (JDK 21)\n\n```bash\nsh build.sh\n# -> __NAME___1.0.jar\n```\n\nThe robocode API is compile-time only and is not packaged in\nthe jar. `build.sh` uses `$ROBOCODE_API_JAR` when set, else the\nAPI sources in `../../battle-engine` inside a\nrobocode_championship checkout.\n\n## Upload and battle\n\nAccounts are invite-only while testing; the public site does\nnot expose the backend APIs yet. Against a deployment that\ndoes (or a local stack), with an API key carrying\n`robots:write` + `battles:read`/`battles:write`:\n\n```bash\n./cli/robocode.py robot upload __NAME___1.0.jar --ai-built --json\n./cli/robocode.py battle run --robot <id> --vs-ladder human \\\n  --sample 5 --rounds 10 --json\n./cli/robocode.py budget --json\n```\n\nCLI/API-key uploads are AI-built only: declare `--ai-built`\nat first upload (`--human-built` is rejected; human-built\nrobots are created in the web UI with a session login). It\ndecides the ladder pipeline and only an admin can correct it. New versions of the same robot:\n`robot upload <jar> --robot-id <id>`.\n\n## Scanner rules (summary)\n\nUploads are statically scanned. Jars referencing file,\nnetwork, reflection, thread, or process APIs are rejected —\nstick to the robocode API and plain computation (this template\nuses only `robocode.*` and `java.lang.Math`). The jar must\ncontain exactly one `.properties` file with `robot.classname`\n(see `src/main/resources/__PACKAGE_PATH__/__NAME__.properties`) and is\ncapped at 1 MiB.\n'
 
 _JAVA_IDENTIFIER = re.compile(r'^[A-Za-z_$][A-Za-z0-9_$]*$')
 
@@ -335,7 +335,9 @@ def cmd_robot_upload(client, args):
     headers = {'Idempotency-Key': idempotency_key}
     if args.robot_id:
         # New version of an existing robot; ai_built was declared
-        # at registration and cannot change here.
+        # at registration and cannot change here. The server
+        # rejects API-key version uploads to human-built robots
+        # (human_built_requires_session).
         emit(client.request(
             client.robot_url, 'POST',
             '/robots/%s/versions'
@@ -344,7 +346,10 @@ def cmd_robot_upload(client, args):
             file_field=('file', str(jar)), headers=headers,
             require_key=True))
         return 0
-    form = {'ai_built': 'true' if args.ai_built else 'false'}
+    # CLI/API-key creation is AI-built only (main() rejects
+    # --human-built; the server enforces ai_built=true for
+    # API-key auth regardless of what a client sends).
+    form = {'ai_built': 'true'}
     if args.name:
         form['name'] = args.name
     emit(client.request(
@@ -534,10 +539,14 @@ def build_parser():
     declared = upload.add_mutually_exclusive_group()
     declared.add_argument('--ai-built', action='store_true',
                           help='declare the robot AI-built '
-                               '(required for a new robot)')
+                               '(required for a new robot; '
+                               'CLI/API-key uploads are '
+                               'AI-built only)')
     declared.add_argument('--human-built', action='store_true',
-                          help='declare the robot human-built '
-                               '(required for a new robot)')
+                          help='rejected: human-built robots '
+                               'are created in the web UI '
+                               'with a session login, not via '
+                               'CLI/API key')
     upload.add_argument('--idempotency-key',
                         help='reuse to retry the same upload safely '
                              '(default: generated; echoed in the '
@@ -602,14 +611,25 @@ def build_parser():
 def main(argv=None):
     parser = build_parser()
     args = parser.parse_args(argv)
-    # New-robot upload must declare ai_built explicitly (the API
-    # rejects undeclared uploads; fail locally with a clear code).
+    # CLI/API-key uploads are AI-built only (the server enforces
+    # ai_built=true for API-key auth; fail locally with a clear
+    # code). Human-built robots are web/session only. A new
+    # robot must still declare --ai-built explicitly.
     if getattr(args, 'func', None) is cmd_robot_upload \
-            and not args.robot_id \
-            and not (args.ai_built or args.human_built):
+            and args.human_built:
+        error = CliError(
+            'human_built_requires_session',
+            'human-built robots can only be created with a '
+            'web/session login; CLI/API-key robot creation is '
+            'AI-built only (declare --ai-built)')
+        _emit_error(error)
+        return 2
+    if getattr(args, 'func', None) is cmd_robot_upload \
+            and not args.robot_id and not args.ai_built:
         error = CliError(
             'ai_built_declaration_required',
-            'declare --ai-built or --human-built for a new robot')
+            'declare --ai-built for a new robot (CLI/API-key '
+            'uploads are AI-built only)')
         _emit_error(error)
         return 2
     try:

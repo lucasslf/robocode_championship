@@ -214,6 +214,18 @@ def test_robot_upload_requires_declaration(services, capsys, tmp_path,
     assert json.loads(err)['error']['code'] == \
         'ai_built_declaration_required'
 
+    # CLI/API-key creation is AI-built only: --human-built is
+    # rejected locally (human robots are web/session only) and
+    # no request is sent, for a new robot or a version upload.
+    for extra in ([], ['--robot-id', ROBOT_ID]):
+        code, _, err = run(
+            capsys, 'robot', 'upload', str(jar), '--human-built',
+            *extra, '--json')
+        assert code == 2
+        assert json.loads(err)['error']['code'] == \
+            'human_built_requires_session'
+    assert services.requests == []
+
     code, out, err = run(
         capsys, 'robot', 'upload', str(jar), '--ai-built', '--json')
     assert code == 0, err

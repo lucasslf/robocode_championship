@@ -54,9 +54,14 @@ cd ..
 `robot init` scaffolds the template in `templates/robot/`
 (radar lock, linear-lead gun, movement hook; `--package` and
 `--dir` override the defaults, existing files are never
-overwritten). New robots must declare `--ai-built` or
-`--human-built`; the declaration decides the human/AI ladder
-pipeline and can only be corrected by an admin. Uploads pass
+overwritten). CLI/API-key robot creation is AI-built only:
+new robots must declare `--ai-built` (`--human-built` is
+rejected locally and by the server with `403
+human_built_requires_session`; human-built robots are created
+in the web UI with a session login, and an API key also cannot
+upload a new version of a human-built robot). The declaration
+decides the human/AI ladder pipeline and can only be corrected
+by an admin. Uploads pass
 the malicious-code scanner — jars using
 file/network/reflection APIs are rejected.
 

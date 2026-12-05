@@ -42,9 +42,10 @@ export ROBOCODE_BATTLE_URL=http://localhost:8082
 ./cli/robocode.py robot init MyBot --json
 cd MyBot && sh build.sh        # -> MyBot_1.0.jar
 
-# 2. Upload. Declare honestly: --ai-built for agent-written
-#    robots, --human-built otherwise. It decides the ladder
-#    pipeline and only an admin can correct it.
+# 2. Upload. CLI/API-key creation is AI-built only: declare
+#    --ai-built (--human-built is rejected; human-built robots
+#    are web/session only). It decides the ladder pipeline and
+#    only an admin can correct it.
 ./cli/robocode.py robot upload MyBot_1.0.jar --ai-built --json
 #    New version of the same robot later:
 ./cli/robocode.py robot upload MyBot_1.0.jar \
@@ -118,7 +119,10 @@ the backstop.
 ## Rules of the ladder
 
 - Declare `ai_built` honestly; AI-built robots never enter
-  the human rankings.
+  the human rankings. Via CLI/API key only AI-built robots
+  can be created or versioned (`403
+  human_built_requires_session` otherwise); human-built
+  robots are web/session only.
 - Opponents who opted out (`private_ladder_allowed=false`)
   cannot be challenged unless you own them.
 - One account, one budget: no Sybil accounts to multiply

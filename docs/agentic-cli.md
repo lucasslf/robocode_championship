@@ -119,7 +119,11 @@ our runner. Local results are never submitted as ranked results.
 
 ## Anti-cheat ties
 
-- `ai_built` declaration required at upload; build trail fields
+- `ai_built` declaration required at upload; CLI/API-key
+  creation is AI-built only (`ai_built=true` enforced
+  server-side, `403 human_built_requires_session` for a human
+  declaration or a version upload to a human-built robot;
+  human-built robots are web/session only); build trail fields
   (model, harness, cost) accepted and stored for the AI ladder.
 - Agent battles run only on the sandboxed runner; scanner rules
   documented so honest agents don't trip them.

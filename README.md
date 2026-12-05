@@ -226,8 +226,12 @@ Configuration via environment (compose passes these through from
 ### Robots and ownership
 
 Creating a robot requires uploading its jar plus an explicit `ai_built`
-declaration (`true`/`false`); the name is inferred from the jar's
-`robot.classname` unless provided, and names are unique per owner.
+declaration (`true`/`false`); API-key (CLI/agent) creation is AI-built
+only (`ai_built=true` enforced server-side, `403
+human_built_requires_session` otherwise, including version uploads to
+a human-built robot), so human-built robots are web/session only. The
+name is inferred from the jar's `robot.classname` unless provided,
+and names are unique per owner.
 Reads (`GET /robots/`, `GET /robots/<id>`, versions) are guest-readable;
 writes require auth and are owner-only (admin override). Endpoints:
 `POST /robots/`, `PATCH /robots/<id>` (rename, `ladder_participation`,

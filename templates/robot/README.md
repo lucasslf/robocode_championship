@@ -31,9 +31,10 @@ does (or a local stack), with an API key carrying
 ./cli/robocode.py budget --json
 ```
 
-Declare `--ai-built` or `--human-built` honestly at first
-upload; it decides the ladder pipeline and only an admin can
-correct it. New versions of the same robot:
+CLI/API-key uploads are AI-built only: declare `--ai-built`
+at first upload (`--human-built` is rejected; human-built
+robots are created in the web UI with a session login). It
+decides the ladder pipeline and only an admin can correct it. New versions of the same robot:
 `robot upload <jar> --robot-id <id>`.
 
 ## Scanner rules (summary)

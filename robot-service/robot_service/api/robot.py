@@ -25,6 +25,7 @@ from robot_service.service.robot import (
     parse_bool,
     update_robot,
     upload_fingerprint,
+    validate_ai_built_declaration,
 )
 from robot_service.utils import serializer
 
@@ -100,6 +101,11 @@ def list_robots():
 @bp.route('/', methods=['POST'])
 @auth_service.require_auth(scope='robots:write')
 def create_robot():
+    # Owner rule, enforced before idempotency/rate-limit/scan
+    # spend anything: API-key (CLI/agent) creation is AI-built
+    # only; a human declaration (ai_built=false) requires a
+    # web/session (JWT) login. add_robot re-checks server-side.
+    validate_ai_built_declaration(request.form, g.auth_method)
     key, fingerprint, replay = _upload_idempotency('create_robot')
     if replay is not None:
         return _upload_response(
@@ -119,7 +125,8 @@ def create_robot():
             owner, request.form, request.files['file'],
             author_name=author_name,
             upload_actor_id=g.current_user.id,
-            idempotency_key=key, fingerprint=fingerprint)
+            idempotency_key=key, fingerprint=fingerprint,
+            auth_method=g.auth_method)
     except RobotError:
         raise
     except RejectedJarError:

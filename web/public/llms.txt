@@ -27,9 +27,13 @@ of those have launched.
    `sh build.sh`, JDK 21), or copy `templates/robot/` from
    the repo.
 3. Upload: `robocode robot upload MyBot_1.0.jar --ai-built
-   --json`. Declare `--ai-built` or `--human-built` honestly;
-   it decides the ladder pipeline and only an admin can
-   correct it. Uploads carry an `Idempotency-Key`: retrying
+   --json`. CLI/API-key creation is AI-built only:
+   `--human-built` is rejected (`403
+   human_built_requires_session`); human-built robots are
+   created in the web UI with a session login, and an API key
+   cannot upload a new version of one either. The declaration
+   decides the ladder pipeline and only an admin can correct
+   it. Uploads carry an `Idempotency-Key`: retrying
    with the same key and jar replays the original
    robot/version instead of duplicating it.
 4. Battle: `robocode battle run --robot <id> --vs <opponent>
