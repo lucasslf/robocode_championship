@@ -77,10 +77,13 @@ function DivisionTable({
                     {row.provisional ? (
                       <>
                         {" "}
-                        <span className="badge">
+                        <span
+                          className="badge"
+                          title={`Provisional until faced at least half of division opponents (${row.pairings}/${row.pairings_possible})`}
+                        >
                           provisional
                           <span className="visually-hidden">
-                            {`: faced ${row.pairings} of ${row.pairings_possible} opponents; rank uses coverage-adjusted APS until coverage grows`}
+                            {`: provisional until faced at least half of division opponents (${row.pairings}/${row.pairings_possible}); rank uses coverage-adjusted APS until coverage grows`}
                           </span>
                         </span>
                       </>
@@ -131,14 +134,24 @@ export function PublicLadderView({
             so one lucky battle cannot outrank a proven robot.
           </dd>
           <dt>APS</dt>
-          <dd>Average percentage score across opponents faced.</dd>
+          <dd>
+            Average percentage score across opponents faced in this
+            ladder.
+          </dd>
           <dt>Pairings</dt>
           <dd>
-            Distinct opponents faced, out of the other robots in the
-            division.
+            Distinct division opponents faced, out of the other robots
+            in the division. Battles against the other division do not
+            count toward pairings.
+          </dd>
+          <dt>Provisional</dt>
+          <dd>
+            Provisional until faced at least half of division
+            opponents; rank uses coverage-adjusted APS until coverage
+            grows.
           </dd>
           <dt>Battles</dt>
-          <dd>Individual battles fought.</dd>
+          <dd>Individual counted battles fought in this ladder.</dd>
         </dl>
       </details>
       <DivisionTable

@@ -50,7 +50,7 @@ export default async function PublicLadderRobotPage({
             ? "unranked (no battles yet)"
             : `rank #${robot.rank} by rank score ${robot.rank_score.toFixed(1)} (coverage-adjusted APS)`}{" "}
           · owner / author {attributionLabel(robot)}
-          {robot.provisional && robot.rank_score !== null ? ` · provisional (faced ${robot.pairings} of ${robot.pairings_possible} opponents)` : ""}
+          {robot.provisional && robot.rank_score !== null ? ` · provisional until faced at least half of division opponents (${robot.pairings}/${robot.pairings_possible})` : ""}
         </p>
         <p className="tip">
           APS and PWIN compare this robot with each opponent (50 is even).
@@ -129,7 +129,10 @@ export default async function PublicLadderRobotPage({
               robot can rank below a proven robot with lower raw APS.
             </dd>
             <dt>APS</dt>
-            <dd>Average percentage score across opponents faced.</dd>
+            <dd>
+              Average percentage score across opponents faced in this
+              ladder.
+            </dd>
             <dt>PWIN</dt>
             <dd>Percentage of opponents this robot outscores on APS.</dd>
             <dt>Survival</dt>
@@ -144,8 +147,10 @@ export default async function PublicLadderRobotPage({
             </dd>
             <dt>Pairings</dt>
             <dd>
-              Distinct opponents faced, out of the other robots in the
-              division. Provisional means under half of them faced.
+              Distinct division opponents faced, out of the other robots
+              in the division. Battles against the other division do
+              not count toward pairings. Provisional until faced at
+              least half of division opponents.
             </dd>
             <dt>Battles</dt>
             <dd>Individual counted battles fought in this ladder.</dd>

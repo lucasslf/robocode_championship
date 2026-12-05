@@ -1,5 +1,7 @@
 """Robot ownership and versions (app slice 2)."""
 
+import hashlib
+import json
 import logging
 import os
 from datetime import datetime, timezone
@@ -85,6 +87,62 @@ def _check_storage_quota(owner_id, incoming_bytes):
 
 def _utcnow():
     return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def upload_fingerprint(kind, target_robot_id, form, file):
+    """SHA-256 pinning one upload request for idempotency.
+
+    Covers the endpoint kind, the target robot (version uploads),
+    every form field, and the exact jar bytes, so reusing a key
+    with any of those changed is a conflict, not a replay. The
+    file stream is rewound for the scanner/save that follow.
+    """
+    jar = hashlib.sha256()
+    stream = getattr(file, 'stream', file)
+    try:
+        position = stream.tell()
+    except (OSError, ValueError, AttributeError):
+        position = 0
+    try:
+        stream.seek(0)
+        for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+            jar.update(chunk)
+    finally:
+        try:
+            stream.seek(position)
+        except (OSError, ValueError, AttributeError):
+            pass
+    payload = {
+        'kind': kind,
+        'target_robot_id': str(target_robot_id)
+        if target_robot_id else None,
+        'form': {key: form.get(key) for key in sorted(form)},
+        'jar_sha256': jar.hexdigest(),
+        'filename': getattr(file, 'filename', None),
+    }
+    return hashlib.sha256(json.dumps(
+        payload, sort_keys=True, separators=(',', ':')
+    ).encode('utf-8')).hexdigest()
+
+
+def find_upload_replay(actor_id, idempotency_key, fingerprint):
+    """The RobotVersion an earlier upload with this key created,
+    or None. Same key with a different payload is a 409
+    idempotency_conflict (mirrors POST /battles)."""
+    if not idempotency_key:
+        return None
+    version = db.session.execute(
+        db.select(RobotVersion).where(
+            RobotVersion.upload_actor_id == actor_id,
+            RobotVersion.upload_idempotency_key == idempotency_key,
+        )).scalar_one_or_none()
+    if version is None:
+        return None
+    if version.upload_fingerprint != fingerprint:
+        raise RobotError(
+            'Idempotency-Key was already used for a different '
+            'upload', status=409, code='idempotency_conflict')
+    return version
 
 
 def parse_bool(value, field):
@@ -178,7 +236,9 @@ def sweep_orphan_robot_files():
     return sweep_orphan_files(known)
 
 
-def add_robot(owner, data, file, author_name=None):
+def add_robot(owner, data, file, author_name=None,
+              upload_actor_id=None, idempotency_key=None,
+              fingerprint=None):
     """Create a robot from an uploaded jar. The jar is required and
     has already passed the malicious-code scan in the API layer.
     Name is inferred from the jar unless explicitly provided;
@@ -230,11 +290,21 @@ def add_robot(owner, data, file, author_name=None):
             file_name=file_name,
             jar_sha256=robot_file_sha256(file_name),
             is_active=True,
+            upload_actor_id=upload_actor_id,
+            upload_idempotency_key=idempotency_key,
+            upload_fingerprint=fingerprint,
         )
         db.session.add(version)
         Repository.save(robot)
     except Exception:
         _discard_if_orphan(file_name)
+        # Lost a race with a concurrent retry of the same request:
+        # the unique (actor, key) row now exists, so replay it
+        # instead of failing the retry.
+        replay = find_upload_replay(
+            upload_actor_id, idempotency_key, fingerprint)
+        if replay is not None:
+            return replay.robot
         raise
     return robot
 
@@ -398,7 +468,8 @@ def _validated_owner_id(value):
     return owner.id
 
 
-def add_version(user, robot_id, file, activate=True, auth_method=None):
+def add_version(user, robot_id, file, activate=True, auth_method=None,
+                idempotency_key=None, fingerprint=None):
     robot = get_robot(robot_id)
     _require_owner_or_admin(user, robot, auth_method)
     _check_version_quota(robot)
@@ -414,6 +485,9 @@ def add_version(user, robot_id, file, activate=True, auth_method=None):
             file_name=file_name,
             jar_sha256=robot_file_sha256(file_name),
             is_active=False,
+            upload_actor_id=user.id,
+            upload_idempotency_key=idempotency_key,
+            upload_fingerprint=fingerprint,
         )
         db.session.add(version)
         if activate:
@@ -423,6 +497,10 @@ def add_version(user, robot_id, file, activate=True, auth_method=None):
             Repository.commit()
     except Exception:
         _discard_if_orphan(file_name)
+        replay = find_upload_replay(
+            user.id, idempotency_key, fingerprint)
+        if replay is not None:
+            return replay
         raise
     return version
 

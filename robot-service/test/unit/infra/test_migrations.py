@@ -46,7 +46,9 @@ def _upgrade_old_schema(engine):
             'deleted_at', 'author_name'} <= columns
     version_columns = {c['name'] for c in
                        inspect(engine).get_columns('robot_version')}
-    assert 'jar_sha256' in version_columns
+    assert {'jar_sha256', 'upload_actor_id',
+            'upload_idempotency_key',
+            'upload_fingerprint'} <= version_columns
     # Auth hardening columns (#94).
     user_columns = {c['name'] for c in inspect(engine).get_columns('user')}
     assert 'token_version' in user_columns
@@ -56,7 +58,7 @@ def _upgrade_old_schema(engine):
         assert conn.execute(text(
             "SELECT name FROM robot WHERE name='OldBot'")).scalar() == 'OldBot'
         assert conn.execute(text(
-            'SELECT version_num FROM alembic_version')).scalar() == '0002'
+            'SELECT version_num FROM alembic_version')).scalar() == '0003'
 
 def test_upgrade_old_schema_sqlite(tmp_path):
     _upgrade_old_schema(create_engine('sqlite:///' + str(tmp_path / 'old.db')))

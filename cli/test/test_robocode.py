@@ -257,3 +257,87 @@ def test_api_error_shape_normalized(services, capsys, monkeypatch):
     error = json.loads(err)['error']
     assert error['code'] == 'unauthorized'
     assert error['message'] == 'authentication required'
+
+
+def test_robot_upload_sends_idempotency_key(services, capsys,
+                                            tmp_path, monkeypatch):
+    monkeypatch.setenv('ROBOCODE_API_KEY', 'good-key')
+    jar = tmp_path / 'Mine.jar'
+    jar.write_bytes(b'PK\x03\x04 fake jar')
+    code, _, err = run(
+        capsys, 'robot', 'upload', str(jar), '--ai-built',
+        '--idempotency-key', 'upload-key-01', '--json')
+    assert code == 0, err
+    post = [r for r in services.requests
+            if r['path'] == '/robots/' and r['method'] == 'POST'][0]
+    assert post['headers'].get('Idempotency-Key') == 'upload-key-01'
+
+    # Generated when not supplied, also for version uploads, so a
+    # retry can reuse the key the server echoes back.
+    code, _, err = run(
+        capsys, 'robot', 'upload', str(jar),
+        '--robot-id', ROBOT_ID, '--json')
+    assert code == 0, err
+    post = [r for r in services.requests
+            if r['path'] == f'/robots/{ROBOT_ID}/versions'][0]
+    assert post['headers'].get('Idempotency-Key')
+
+
+def test_robot_init_scaffolds_template(capsys, tmp_path):
+    target = tmp_path / 'MyBot'
+    code, out, err = run(
+        capsys, 'robot', 'init', 'MyBot', '--dir', str(target),
+        '--json')
+    assert code == 0, err
+    body = json.loads(out)
+    assert body['classname'] == 'agent.MyBot'
+    java = (target / 'src/main/java/agent/MyBot.java').read_text()
+    assert 'package agent;' in java
+    assert 'public class MyBot extends AdvancedRobot' in java
+    props = (target / 'src/main/resources/agent/MyBot.properties') \
+        .read_text()
+    assert 'robot.classname=agent.MyBot' in props
+    assert (target / 'build.sh').exists()
+    assert (target / 'README.md').exists()
+
+    # Refuses to overwrite an existing scaffold.
+    code, _, err = run(
+        capsys, 'robot', 'init', 'MyBot', '--dir', str(target))
+    assert code == 1
+    assert json.loads(err)['error']['code'] == 'template_exists'
+
+
+def test_robot_init_matches_repo_template(capsys, tmp_path):
+    # The CLI embeds the template (single-file CLI); templates/robot
+    # is the browsable copy. They must not drift.
+    repo = Path(__file__).resolve().parents[2]
+    template = repo / 'templates' / 'robot'
+    target = tmp_path / 'TemplateBot'
+    code, _, err = run(
+        capsys, 'robot', 'init', 'TemplateBot', '--dir', str(target),
+        '--json')
+    assert code == 0, err
+    pairs = [
+        ('src/main/java/agent/TemplateBot.java',
+         'src/main/java/agent/TemplateBot.java'),
+        ('src/main/resources/agent/TemplateBot.properties',
+         'src/main/resources/agent/TemplateBot.properties'),
+        ('build.sh', 'build.sh'),
+        ('README.md', 'README.md'),
+    ]
+    for generated, source in pairs:
+        assert (target / generated).read_text() == \
+            (template / source).read_text(), generated
+
+
+def test_robot_init_rejects_invalid_names(capsys, tmp_path):
+    code, _, err = run(
+        capsys, 'robot', 'init', 'not a class',
+        '--dir', str(tmp_path / 'x'))
+    assert code == 1
+    assert json.loads(err)['error']['code'] == 'invalid_robot_name'
+    code, _, err = run(
+        capsys, 'robot', 'init', 'MyBot', '--package', 'bad-pkg',
+        '--dir', str(tmp_path / 'y'))
+    assert code == 1
+    assert json.loads(err)['error']['code'] == 'invalid_package_name'

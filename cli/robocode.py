@@ -21,6 +21,7 @@ import argparse
 import json
 import mimetypes
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -192,6 +193,76 @@ def emit(payload):
         print(json.dumps(payload, separators=(',', ':')))
 
 
+
+# --- robot template (templates/robot/ in the repo; keep in sync,
+# cli/test asserts the generated files match that copy) -----------
+_TEMPLATE_JAVA = "package __PACKAGE__;\n\nimport robocode.AdvancedRobot;\nimport robocode.HitByBulletEvent;\nimport robocode.HitWallEvent;\nimport robocode.ScannedRobotEvent;\n\n/**\n * Minimal competitive skeleton for the Robocode Championship\n * ladder (docs/agents.md). Copy it, rename it, and iterate:\n * upload, battle, read the result, repeat.\n *\n * What it does:\n * - radar: independent of gun/body, re-aimed at the last scan so\n *   it keeps lock instead of sweeping the whole field;\n * - gun: independent of the body, linear lead on the target's\n *   current heading/velocity, fire power scaled by distance;\n * - movement: drives ahead/back and reverses when hit or when\n *   it reaches a wall. Replace this hook first — movement is\n *   where most of the score is.\n *\n * Scanner-safe by construction: only the robocode API and\n * java.lang.Math. Jars referencing file/network/reflection APIs\n * are rejected at upload (see docs/agents.md).\n */\npublic class __NAME__ extends AdvancedRobot {\n\n    private int moveDirection = 1;\n\n    @Override\n    public void run() {\n        setAdjustGunForRobotTurn(true);\n        setAdjustRadarForGunTurn(true);\n        while (true) {\n            // Sweep until the first scan locks the radar on.\n            setTurnRadarRight(360);\n            setAhead(100 * moveDirection);\n            execute();\n        }\n    }\n\n    @Override\n    public void onScannedRobot(ScannedRobotEvent event) {\n        double absoluteBearing = getHeading() + event.getBearing();\n\n        // Radar lock: turn back onto the target.\n        setTurnRadarRight(normalizeAngle(\n            absoluteBearing - getRadarHeading()));\n\n        // Gun: linear lead. Bullet speed is 20 - 3 * power.\n        double power = firePower(event.getDistance());\n        double bulletSpeed = 20 - 3 * power;\n        double time = event.getDistance() / bulletSpeed;\n        double enemyHeading = Math.toRadians(event.getHeading());\n        double predictedX = getX()\n            + event.getDistance() * Math.sin(Math.toRadians(absoluteBearing))\n            + event.getVelocity() * time * Math.sin(enemyHeading);\n        double predictedY = getY()\n            + event.getDistance() * Math.cos(Math.toRadians(absoluteBearing))\n            + event.getVelocity() * time * Math.cos(enemyHeading);\n        double aimBearing = Math.toDegrees(Math.atan2(\n            predictedX - getX(), predictedY - getY()));\n        setTurnGunRight(normalizeAngle(aimBearing - getGunHeading()));\n\n        // Only spend energy when the gun is (nearly) on target.\n        if (Math.abs(getGunTurnRemaining()) < 2\n                && getEnergy() > power) {\n            setFire(power);\n        }\n    }\n\n    @Override\n    public void onHitByBullet(HitByBulletEvent event) {\n        moveDirection = -moveDirection;\n    }\n\n    @Override\n    public void onHitWall(HitWallEvent event) {\n        moveDirection = -moveDirection;\n    }\n\n    private double firePower(double distance) {\n        if (distance < 150) {\n            return 3.0;\n        }\n        if (distance < 400) {\n            return 2.0;\n        }\n        return 1.0;\n    }\n\n    /** Normalize to (-180, 180]. */\n    static double normalizeAngle(double angle) {\n        while (angle <= -180) {\n            angle += 360;\n        }\n        while (angle > 180) {\n            angle -= 360;\n        }\n        return angle;\n    }\n}\n"
+
+_TEMPLATE_PROPERTIES = 'robot.classname=__PACKAGE__.__NAME__\nrobot.version=1.0\nrobot.description=Template robot for the Robocode Championship ladder; rename and iterate.\nrobot.includeSource=false\n'
+
+_TEMPLATE_BUILD = '#!/bin/sh\n# Build __NAME___1.0.jar (JDK 21; the battle engine runs\n# Java 21 and the upload scanner accepts up to that).\n#\n# The robocode API classes are compile-time only and are NOT\n# packaged into the robot jar. Point ROBOCODE_API_JAR at a\n# robocode API jar, or run inside a robocode_championship\n# checkout, where ../../battle-engine carries the API sources.\nset -e\ncd "$(dirname "$0")"\n\nNAME=__NAME__\nPACKAGE_PATH=__PACKAGE_PATH__\nOUT=build/classes\nAPI_OUT=build/api-classes\nmkdir -p "$OUT" "$API_OUT"\n\nif [ -n "$ROBOCODE_API_JAR" ]; then\n    API_CP="$ROBOCODE_API_JAR"\nelif [ -d ../../battle-engine/src/main/java/robocode ]; then\n    find ../../battle-engine/src/main/java/robocode \\\n        -name \'*.java\' > build/api-sources.txt\n    javac --release 21 -d "$API_OUT" @build/api-sources.txt\n    API_CP="$API_OUT"\nelse\n    echo "set ROBOCODE_API_JAR to a robocode API jar, or build" >&2\n    echo "inside a robocode_championship checkout" >&2\n    exit 1\nfi\n\njavac --release 21 -cp "$API_CP" -d "$OUT" \\\n    "src/main/java/$PACKAGE_PATH/$NAME.java"\ncp "src/main/resources/$PACKAGE_PATH/$NAME.properties" \\\n    "$OUT/$PACKAGE_PATH/"\njar --create --file "${NAME}_1.0.jar" -C "$OUT" .\necho "${NAME}_1.0.jar"\n'
+
+_TEMPLATE_README = '# __NAME__ — robot template\n\nMinimal competitive skeleton for the Robocode Championship\nladder: radar lock, a linear-lead gun, and a movement hook to\nreplace. Full agent flow: `docs/agents.md` in the\nrobocode_championship repo.\n\n## Build (JDK 21)\n\n```bash\nsh build.sh\n# -> __NAME___1.0.jar\n```\n\nThe robocode API is compile-time only and is not packaged in\nthe jar. `build.sh` uses `$ROBOCODE_API_JAR` when set, else the\nAPI sources in `../../battle-engine` inside a\nrobocode_championship checkout.\n\n## Upload and battle\n\nAccounts are invite-only while testing; the public site does\nnot expose the backend APIs yet. Against a deployment that\ndoes (or a local stack), with an API key carrying\n`robots:write` + `battles:read`/`battles:write`:\n\n```bash\n./cli/robocode.py robot upload __NAME___1.0.jar --ai-built --json\n./cli/robocode.py battle run --robot <id> --vs-ladder human \\\n  --sample 5 --rounds 10 --json\n./cli/robocode.py budget --json\n```\n\nDeclare `--ai-built` or `--human-built` honestly at first\nupload; it decides the ladder pipeline and only an admin can\ncorrect it. New versions of the same robot:\n`robot upload <jar> --robot-id <id>`.\n\n## Scanner rules (summary)\n\nUploads are statically scanned. Jars referencing file,\nnetwork, reflection, thread, or process APIs are rejected —\nstick to the robocode API and plain computation (this template\nuses only `robocode.*` and `java.lang.Math`). The jar must\ncontain exactly one `.properties` file with `robot.classname`\n(see `src/main/resources/__PACKAGE_PATH__/__NAME__.properties`) and is\ncapped at 1 MiB.\n'
+
+_JAVA_IDENTIFIER = re.compile(r'^[A-Za-z_$][A-Za-z0-9_$]*$')
+
+
+def _render_template(text, name, package):
+    return (text.replace('__PACKAGE_PATH__', package.replace('.', '/'))
+            .replace('__PACKAGE__', package)
+            .replace('__NAME__', name))
+
+
+def cmd_robot_init(client, args):
+    """Scaffold a robot project from the template; no network."""
+    name = args.name
+    package = args.package
+    if not _JAVA_IDENTIFIER.match(name):
+        raise CliError(
+            'invalid_robot_name',
+            f'{name!r} is not a valid Java class name')
+    if not all(_JAVA_IDENTIFIER.match(part)
+               for part in package.split('.')):
+        raise CliError(
+            'invalid_package_name',
+            f'{package!r} is not a valid Java package name')
+    root = Path(args.dir) if args.dir else Path(name)
+    package_path = package.replace('.', '/')
+    files = {
+        f'src/main/java/{package_path}/{name}.java': _TEMPLATE_JAVA,
+        f'src/main/resources/{package_path}/{name}.properties':
+            _TEMPLATE_PROPERTIES,
+        'build.sh': _TEMPLATE_BUILD,
+        'README.md': _TEMPLATE_README,
+    }
+    existing = [rel for rel in files if (root / rel).exists()]
+    if existing:
+        raise CliError(
+            'template_exists',
+            f'refusing to overwrite existing files in {root}: '
+            + ', '.join(sorted(existing)))
+    for rel, text in files.items():
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(_render_template(text, name, package))
+    try:
+        os.chmod(root / 'build.sh', 0o755)
+    except OSError:
+        pass
+    emit({
+        'name': name,
+        'package': package,
+        'classname': f'{package}.{name}',
+        'path': str(root),
+        'files': sorted(files),
+        'next_steps': [
+            f'cd {root} && sh build.sh',
+            f'robocode robot upload {name}_1.0.jar --ai-built --json',
+        ],
+    })
+    return 0
+
+
 # --- commands ----------------------------------------------------------
 
 def cmd_auth_login(client, args):
@@ -256,6 +327,12 @@ def cmd_robot_upload(client, args):
     jar = Path(args.jar)
     if not jar.is_file():
         raise CliError('jar_not_found', f'no such file: {jar}')
+    # Uploads carry an Idempotency-Key like battle requests: the
+    # server echoes it in the response, and retrying with the
+    # same key + jar replays the original robot/version instead
+    # of creating a duplicate (409 if the payload changed).
+    idempotency_key = args.idempotency_key or uuid.uuid4().hex
+    headers = {'Idempotency-Key': idempotency_key}
     if args.robot_id:
         # New version of an existing robot; ai_built was declared
         # at registration and cannot change here.
@@ -264,7 +341,7 @@ def cmd_robot_upload(client, args):
             '/robots/%s/versions'
             % urllib.parse.quote(args.robot_id, safe=''),
             form={'activate': 'true'},
-            file_field=('file', str(jar)),
+            file_field=('file', str(jar)), headers=headers,
             require_key=True))
         return 0
     form = {'ai_built': 'true' if args.ai_built else 'false'}
@@ -272,7 +349,8 @@ def cmd_robot_upload(client, args):
         form['name'] = args.name
     emit(client.request(
         client.robot_url, 'POST', '/robots/', form=form,
-        file_field=('file', str(jar)), require_key=True))
+        file_field=('file', str(jar)), headers=headers,
+        require_key=True))
     return 0
 
 
@@ -440,6 +518,13 @@ def build_parser():
     show = robot_sub.add_parser('show', parents=[json_parent])
     show.add_argument('robot_id')
     show.set_defaults(func=cmd_robot_show)
+    init = robot_sub.add_parser('init', parents=[json_parent])
+    init.add_argument('name', help='robot class name, e.g. MyBot')
+    init.add_argument('--package', default='agent',
+                      help='Java package (default agent)')
+    init.add_argument('--dir',
+                      help='target directory (default ./<name>)')
+    init.set_defaults(func=cmd_robot_init)
     upload = robot_sub.add_parser('upload', parents=[json_parent])
     upload.add_argument('jar')
     upload.add_argument('--robot-id',
@@ -453,6 +538,10 @@ def build_parser():
     declared.add_argument('--human-built', action='store_true',
                           help='declare the robot human-built '
                                '(required for a new robot)')
+    upload.add_argument('--idempotency-key',
+                        help='reuse to retry the same upload safely '
+                             '(default: generated; echoed in the '
+                             'response)')
     upload.set_defaults(func=cmd_robot_upload)
 
     battle = sub.add_parser('battle', parents=[json_parent])
