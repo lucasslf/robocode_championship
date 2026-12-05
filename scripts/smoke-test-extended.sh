@@ -79,17 +79,17 @@ echo "== waiting for 3 battle results (up to 10 minutes) =="
 # Count "Sending Battle Finished event" lines; the happy-path smoke test
 # already ran one battle against this stack, so count from a baseline
 # taken before this championship started.
-BASELINE=$(docker compose logs battle-service 2>/dev/null | grep -c "Sending Battle Finished event" || true)
+BASELINE=$(docker compose logs battle-runner 2>/dev/null | grep -c "Sending Battle Finished event" || true)
 echo "baseline finished battles: $BASELINE"
 for _ in $(seq 1 300); do
-  COUNT=$(docker compose logs battle-service 2>/dev/null | grep -c "Sending Battle Finished event" || true)
+  COUNT=$(docker compose logs battle-runner 2>/dev/null | grep -c "Sending Battle Finished event" || true)
   echo "finished battles: $COUNT (need $((BASELINE + 3)))"
   if [ "$COUNT" -ge $((BASELINE + 3)) ]; then
     break
   fi
-  if docker compose logs battle-service 2>/dev/null | grep -q "FAILED!"; then
+  if docker compose logs battle-runner 2>/dev/null | grep -q "FAILED!"; then
     echo "a battle failed"
-    docker compose logs battle-service 2>/dev/null | tail -n 100 || true
+    docker compose logs battle-runner 2>/dev/null | tail -n 100 || true
     exit 1
   fi
   sleep 2
@@ -97,7 +97,7 @@ done
 
 if [ "$COUNT" -lt $((BASELINE + 3)) ]; then
   echo "only $((COUNT - BASELINE)) of 3 battles finished within timeout"
-  docker compose logs battle-service 2>/dev/null | tail -n 100 || true
+  docker compose logs battle-runner 2>/dev/null | tail -n 100 || true
   exit 1
 fi
 echo "multi-robot passed: all 3 battles finished"

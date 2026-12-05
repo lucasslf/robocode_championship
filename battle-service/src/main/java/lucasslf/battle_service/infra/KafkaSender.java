@@ -6,6 +6,7 @@ import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.stereotype.Component;
 
 @Component
+@lucasslf.battle_service.RunnerRole
 public class KafkaSender {
 
     @Autowired

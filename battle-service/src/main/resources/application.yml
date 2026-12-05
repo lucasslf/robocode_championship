@@ -34,6 +34,8 @@ spring:
       # readable.
       uuid: java-legacy
 battle:
+  # Slice 4 role split: runner | api | all (default). See BattleRole.
+  role: ${BATTLE_ROLE:all}
   recording:
     retention:
       # Recordings are ~42 MB per 35-round battle; keep recent

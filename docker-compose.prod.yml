@@ -78,22 +78,33 @@ services:
         volumes: !override
             - championship-data:/data
 
+    # Slice 4: battle-service is the API role only (recording API +
+    # retention); the CPU/heap budget moved to battle-runner below.
     battle-service:
+        restart: unless-stopped
+        logging: *default-logging
+        cpus: 0.5
+        environment:
+            - JAVA_TOOL_OPTIONS=-Xms256m -Xmx1g
+            - RECORDING_RETENTION_KEEP_DAYS=${RECORDING_RETENTION_KEEP_DAYS:-30}
+            - RECORDING_RETENTION_MAX_RECORDINGS=${RECORDING_RETENTION_MAX_RECORDINGS:-500}
+        ports: !override []
+
+    battle-runner:
         restart: unless-stopped
         logging: *default-logging
         # Battles are CPU/GC hungry: cap CPU so the web tier stays
         # responsive, and give the JVM enough heap that GC does not
         # saturate the host (observed GC threads at ~190% CPU,
-        # starving the recording endpoint).
+        # starving the recording endpoint). Per replica: scaling
+        # replicas on one host divides the same CPU.
         cpus: 1.5
         environment:
             - JAVA_TOOL_OPTIONS=-Xms512m -Xmx4g
-            - RECORDING_RETENTION_KEEP_DAYS=${RECORDING_RETENTION_KEEP_DAYS:-30}
-            - RECORDING_RETENTION_MAX_RECORDINGS=${RECORDING_RETENTION_MAX_RECORDINGS:-500}
         ports: !override []
-        volumes: !override
-            # Downloaded robot jar cache.
-            - battle-robots:/robots
+
+    kafka-init:
+        logging: *default-logging
 
     database:
         restart: unless-stopped
@@ -127,7 +138,6 @@ volumes:
     caddy-data:
     caddy-config:
     robot-files:
-    battle-robots:
     mysql-data:
     mongo-data:
     kafka-data:

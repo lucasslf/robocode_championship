@@ -214,6 +214,13 @@ jobs:
               for volume in svc.get('volumes', []):
                   assert volume['type'] == 'volume' or \
                       volume['read_only'], (name, volume)
+          def env_of(svc):
+              e = svc.get('environment', {})
+              return e if isinstance(e, dict) else dict(
+                  x.split('=', 1) for x in e)
+          env = {n: env_of(svc) for n, svc in services.items()}
+          assert env['battle-service']['BATTLE_ROLE'] == 'api', env['battle-service']
+          assert env['battle-runner']['BATTLE_ROLE'] == 'runner', env['battle-runner']
           print('prod compose ok:', published)
           PYEOF
 
@@ -241,11 +248,14 @@ jobs:
           # which hides a crashing service's traceback in the tail.
           docker compose logs --no-color championship-service > championship-service-logs.txt || true
           docker compose logs --no-color robot-service > robot-service-logs.txt || true
+          docker compose logs --no-color battle-runner > battle-runner-logs.txt || true
           docker compose logs --no-color battle-service > battle-service-logs.txt || true
           echo "--- championship-service (last 100 lines) ---"
           tail -n 100 championship-service-logs.txt || true
           echo "--- robot-service (last 100 lines) ---"
           tail -n 100 robot-service-logs.txt || true
+          echo "--- battle-runner (last 100 lines) ---"
+          tail -n 100 battle-runner-logs.txt || true
           echo "--- battle-service (last 100 lines) ---"
           tail -n 100 battle-service-logs.txt || true
 
@@ -259,6 +269,7 @@ jobs:
             championship-service-logs.txt
             robot-service-logs.txt
             battle-service-logs.txt
+            battle-runner-logs.txt
 
       - name: Stop the stack
         if: always()

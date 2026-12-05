@@ -29,6 +29,22 @@ services:
             CLUSTER_ID: 5f3e8a1b-2c4d-4e6f-9a0b-1c2d3e4f5a6b
 
 
+    # Creates the partitioned battles topic before any producer can
+    # auto-create it with the broker default of 1 partition (slice
+    # 4). --if-not-exists makes restarts/deploys idempotent; it does
+    # NOT raise partitions on an existing topic (see
+    # docs/battle-runner-service.md for the alter command).
+    kafka-init:
+        image: apache/kafka:4.0.0
+        depends_on:
+            - kafka
+        entrypoint: ["/bin/sh", "-c"]
+        command:
+            - |
+              until /opt/kafka/bin/kafka-topics.sh --bootstrap-server robot-championship-kafka:9092 --list >/dev/null 2>&1; do sleep 2; done
+              /opt/kafka/bin/kafka-topics.sh --bootstrap-server robot-championship-kafka:9092 --create --if-not-exists --topic robot-championship.battles --partitions ${BATTLE_TOPIC_PARTITIONS:-8} --replication-factor 1
+
+
     database:
         image: mysql:8.4
         container_name: robot-service-db
@@ -103,8 +119,12 @@ services:
         ports:
             - "8081:8081"
         depends_on:
-            - kafka
-            - robot-service
+            kafka:
+                condition: service_started
+            robot-service:
+                condition: service_started
+            kafka-init:
+                condition: service_completed_successfully
 
 
     web:
@@ -127,21 +147,44 @@ services:
             - battle-service
 
 
+    # Slice 4 role split: same image, two roles. battle-service is
+    # the API role (recording HTTP API + retention, never consumes
+    # battles); battle-runner is the runner role (consumes battles,
+    # runs sandboxes, no web server, no ports). Scale runners with
+    # `docker compose up -d --scale battle-runner=N`; replicas share
+    # one Kafka consumer group and split the battles topic's
+    # partitions (8 by default, so N>8 adds no parallelism). The
+    # jar cache (robots/) is container-local per replica: jars
+    # re-download on demand and are hash-verified before use.
     battle-service:
         image: lucasslf/battle-service:latest
-
-
-        volumes:
-            - ./battle-service/robots/:/robots
         build:
             # Repo-root context: the Dockerfile installs battle-engine
             # from battle-engine/ first (battle-service depends on it).
             context: .
             dockerfile: battle-service/Dockerfile
         container_name: battle-service
+        environment:
+            - BATTLE_ROLE=api
         depends_on:
             - kafka
             - battle-service-mongo
+
+
+    battle-runner:
+        image: lucasslf/battle-service:latest
+        build:
+            context: .
+            dockerfile: battle-service/Dockerfile
+        environment:
+            - BATTLE_ROLE=runner
+        depends_on:
+            kafka:
+                condition: service_started
+            battle-service-mongo:
+                condition: service_started
+            kafka-init:
+                condition: service_completed_successfully
 
 volumes:
     championship-data:

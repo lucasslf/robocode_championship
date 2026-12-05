@@ -30,6 +30,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 
 @Component
+@lucasslf.battle_service.RunnerRole
 public class BattleManager {
 
     @Autowired

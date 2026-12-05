@@ -83,9 +83,9 @@ echo "== waiting for a battle result (up to 10 minutes) =="
 # engine run; "FAILED!" is the fast-fail it prints when the battle
 # cannot run (missing robot, unloadable jar, engine error).
 for _ in $(seq 1 300); do
-  if docker compose logs battle-service 2>/dev/null | grep -q "Sending Battle Finished event"; then
+  if docker compose logs battle-runner 2>/dev/null | grep -q "Sending Battle Finished event"; then
     echo "battle finished:"
-    docker compose logs battle-service 2>/dev/null | grep "Sending Battle Finished event" | tail -2
+    docker compose logs battle-runner 2>/dev/null | grep "Sending Battle Finished event" | tail -2
     # Results slice: BattleFinished must be persisted and queryable,
     # with standings computed (issues #2/#10).
     echo "== checking persisted results =="
@@ -100,14 +100,14 @@ for _ in $(seq 1 300); do
     echo "SMOKE TEST PASSED"
     exit 0
   fi
-  if docker compose logs battle-service 2>/dev/null | grep -q "FAILED!"; then
+  if docker compose logs battle-runner 2>/dev/null | grep -q "FAILED!"; then
     echo "battle failed"
-    docker compose logs battle-service 2>/dev/null | tail -n 100 || true
+    docker compose logs battle-runner 2>/dev/null | tail -n 100 || true
     exit 1
   fi
   sleep 2
 done
 
 echo "no battle result within timeout"
-docker compose logs battle-service 2>/dev/null | tail -n 100 || true
+docker compose logs battle-runner 2>/dev/null | tail -n 100 || true
 exit 1

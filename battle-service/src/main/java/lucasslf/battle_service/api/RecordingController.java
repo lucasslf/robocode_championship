@@ -35,6 +35,7 @@ import java.util.UUID;
  * itself is not published outside the compose network.
  */
 @RestController
+@lucasslf.battle_service.ApiRole
 public class RecordingController {
 
     static final String COLLECTION = "battle_recordings";
