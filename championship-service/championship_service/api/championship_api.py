@@ -6,7 +6,7 @@ from flask import Blueprint, g, jsonify, request, Response, current_app
 from werkzeug.exceptions import HTTPException
 
 from championship_service.data.events import ChampionshipEvent
-from championship_service.domain import results
+from championship_service.domain import public_ladders, results
 from championship_service.domain.championship import Championship, ChampionshipEventRepository
 from championship_service.infra import robot_client
 from championship_service.infra.auth import (
@@ -410,6 +410,73 @@ def championship_standings(championship_id):
     return jsonify(payload['standings'])
 
 
+def _capture_access(record, championship, claims):
+    """Which robots' capture data (console/paint/debug/stack
+    traces) the viewer may see (issue #153): each robot's owner,
+    and admins for both. Everyone else — guests, the opponent,
+    the private-ladder creator who does not own the robot — gets
+    none. Owner snapshots win (private-ladder entries, then
+    public-ladder membership); live robot-service ownership is
+    only a fallback for legacy battles with no snapshot. Any
+    lookup failure fails closed."""
+    access = {'robot_1': False, 'robot_2': False}
+    if not claims:
+        return access
+    if claims.get('role') == 'admin':
+        return {'robot_1': True, 'robot_2': True}
+    user_id = str(claims.get('sub'))
+    owners = {}
+    # Robot id to ask robot-service about if no snapshot owner:
+    # the entry's robot for private ladders (battle robot_1/2 are
+    # version/entry ids there), else the battle's robot id.
+    fallback_ids = {}
+    entries = (championship or {}).get('entries') or []
+    for side in ('robot_1', 'robot_2'):
+        battle_robot_id = str(record[side])
+        fallback_ids[side] = battle_robot_id
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            if battle_robot_id in (str(entry.get('entry_id')),
+                                   str(entry.get('robot_id'))):
+                if entry.get('owner_id'):
+                    owners[side] = str(entry['owner_id'])
+                if entry.get('robot_id'):
+                    fallback_ids[side] = str(entry['robot_id'])
+                break
+    unresolved = [side for side in access if side not in owners]
+    if unresolved:
+        wanted = {fallback_ids[side] for side in unresolved}
+        for entry in public_ladders.PublicLadderEntry.query.filter(
+                public_ladders.PublicLadderEntry.robot_id.in_(
+                    wanted)).all():
+            if not entry.owner_id:
+                continue
+            for side in unresolved:
+                if fallback_ids[side] == entry.robot_id:
+                    owners[side] = str(entry.owner_id)
+    unresolved = [side for side in access if side not in owners]
+    if unresolved:
+        try:
+            robots = robot_client.get_robots(
+                sorted({fallback_ids[side] for side in unresolved}))
+        except robot_client.RobotServiceError:
+            robots = []
+        live_owners = {
+            str(robot['id']): str(robot['owner_id'])
+            for robot in robots or []
+            if isinstance(robot, dict) and robot.get('id')
+            and robot.get('owner_id')
+        }
+        for side in unresolved:
+            owner = live_owners.get(fallback_ids[side])
+            if owner:
+                owners[side] = owner
+    for side in access:
+        access[side] = owners.get(side) == user_id
+    return access
+
+
 @bp.route('/battles/<battle_id>', methods=['GET'])
 @battle_bp.route('/<battle_id>', methods=['GET'])
 def battle_result(battle_id):
@@ -418,12 +485,16 @@ def battle_result(battle_id):
     if record is None:
         return jsonify(error='battle not found'), 404
     championship = results.get_championship(record['championship_id'])
+    claims = optional_claims()
     # Private-ladder battles are participant-only. Public-ladder
     # battles have no projection; legacy public battles stay readable.
     if championship is not None and \
             championship.get('visibility') == results.VISIBILITY_PRIVATE \
-            and not _visible(championship, optional_claims()):
+            and not _visible(championship, claims):
         return jsonify(error='battle not found'), 404
+    record = dict(record)
+    record['capture_access'] = _capture_access(
+        record, championship, claims)
     return jsonify(record)
 
 
