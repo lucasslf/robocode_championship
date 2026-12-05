@@ -227,6 +227,16 @@ def budget_snapshot(owner_id, now=None):
     }
 
 
+def expire_stale_pending(now=None):
+    """Expire long-pending agent battles (see _expire_stale_pending).
+
+    Called on reads as well as budget checks: a client polling one
+    lost battle must see it flip to failed after the expiry window
+    instead of pending forever until some unrelated budget call.
+    """
+    _expire_stale_pending(now or _utcnow())
+
+
 def find_idempotent(owner_id, idempotency_key):
     return AgentBattleRequest.query.filter_by(
         owner_id=str(owner_id),
@@ -290,10 +300,12 @@ def create_agent_battles(owner_id, robot, opponents, rounds,
     """Enqueue one battle per opponent, charged to the budget.
 
     robot/opponents are robot-service dicts (active_version carries
-    url + jar_sha256). Returns (requests, replayed): replayed=True
-    when the idempotency key already covered this exact request.
-    Battles whose BattleCreated emit fails are rolled back (ledger
-    row and pending record deleted, budget uncharged); if every
+    url + jar_sha256). Returns (requests, replayed, failed):
+    replayed=True when the idempotency key already covered this
+    exact request; failed counts battles whose BattleCreated emit
+    failed and were rolled back (ledger row and pending record
+    deleted, budget uncharged) so the caller can signal a partial
+    enqueue instead of silently returning fewer battles. If every
     emit fails, raises battle_queue_unavailable.
     """
     now = now or _utcnow()
@@ -307,7 +319,7 @@ def create_agent_battles(owner_id, robot, opponents, rounds,
                     'Idempotency-Key was already used for a '
                     'different request',
                     status=409)
-            return existing, True
+            return existing, True, 0
 
         _check_budget(owner_id, len(opponents), rounds, now)
         robot_version = _active_version(robot, 'robot_not_ready')
@@ -361,6 +373,7 @@ def create_agent_battles(owner_id, robot, opponents, rounds,
         db.session.commit()
 
         scheduled = []
+        failed = 0
         for event, request_row, record in planned:
             try:
                 producer.send(event)
@@ -370,6 +383,7 @@ def create_agent_battles(owner_id, robot, opponents, rounds,
                 db.session.delete(request_row)
                 db.session.delete(record)
                 db.session.commit()
+                failed += 1
                 continue
             scheduled.append(request_row)
         if not scheduled:
@@ -377,7 +391,7 @@ def create_agent_battles(owner_id, robot, opponents, rounds,
                 'battle_queue_unavailable',
                 'battle queue is unavailable; no budget was charged',
                 status=503, retry_after=60)
-        return scheduled, False
+        return scheduled, False, failed
 
 
 def get_agent_battle(battle_id):

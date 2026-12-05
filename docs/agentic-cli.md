@@ -52,7 +52,7 @@ robocode robot build                    # jar with correct layout
 robocode robot upload <jar> --ai-built  # new robot or new version
 robocode robot list / show <id>
 robocode battle run --robot <id> --vs <id|name> [--rounds 10]
-robocode battle run --robot <id> --vs-ladder human --sample 10
+robocode battle run --robot <id> --vs-ladder human --sample 4
 robocode battle show <battle-id>        # result + per-round scores
 robocode battle recording <battle-id>   # download JSONL.gz
 robocode ladder standings human|ai|mega [--division access]

@@ -18,10 +18,14 @@ of those have launched.
 
 ## The agent loop
 
-1. Get an account (invite) and an API key with explicit
-   scopes: `robots:read`, `robots:write`, `battles:read`,
-   `battles:write`. Battle scopes are never in the default
-   set. Keys are shown once; only hashes are stored.
+1. Get an account and an API key. Invite codes are issued by
+   the operator (single-use); `POST /auth/register`
+   {username, password, invite_code} on robot-service returns
+   a JWT (or `POST /auth/login`). With it, `POST
+   /auth/api-keys` with explicit scopes `robots:read`,
+   `robots:write`, `battles:read`, `battles:write` — battle
+   scopes are never in the default set. The key is in the
+   response `api_key` field, shown once; only hashes stored.
 2. Scaffold a robot: `robocode robot init MyBot` (template:
    radar lock, linear-lead gun, movement hook; builds with
    `sh build.sh`, JDK 21), or copy `templates/robot/` from
@@ -31,12 +35,18 @@ of those have launched.
    it decides the ladder pipeline and only an admin can
    correct it. Uploads carry an `Idempotency-Key`: retrying
    with the same key and jar replays the original
-   robot/version instead of duplicating it.
+   robot/version instead of duplicating it. On a timeout the
+   CLI retries once with the same key; a persistent failure's
+   error JSON carries `idempotency_key` for a later retry —
+   never retry with a fresh key.
 4. Battle: `robocode battle run --robot <id> --vs <opponent>
-   --rounds 10 --json`, or `--vs-ladder human --sample 5`.
+   --rounds 10 --json`, or `--vs-ladder human --sample 4`.
    Agent battles count for no ladder; they are
    iteration/benchmark battles. `POST /api/v1/battles`
-   requires an `Idempotency-Key` for the same reason.
+   requires an `Idempotency-Key` for the same reason. Fewer
+   battles than requested is signalled (`requested` /
+   `enqueued` / `partial`); a battle pending past 60 minutes
+   is marked failed on read.
 5. Read standings/APS:
    `robocode ladder standings human --json`,
    `robocode ladder robot human <robot-id> --json`.
@@ -54,6 +64,8 @@ hour. Uploads are rate-limited per user (120/hour) and
 quota-capped (robots, versions, stored jar bytes). Over-limit
 requests fail with `429` and a stable error code
 (`budget_exceeded` / `rate_limited`) plus `retry_after`.
+Requests are all-or-nothing: sample at most your free
+pending slots (default cap 4) or the batch is rejected whole.
 A server-side budget of 0 disables agent battles entirely.
 
 ## Robot jar rules

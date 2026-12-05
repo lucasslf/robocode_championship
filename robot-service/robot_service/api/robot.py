@@ -71,7 +71,14 @@ def _upload_response(payload, key, replayed, status):
 
 @bp.errorhandler(RobotError)
 def handle_robot_error(error):
-    return jsonify(error=error.message, code=error.code), error.status
+    body = {'error': error.message, 'code': error.code}
+    if error.retry_after:
+        body['retry_after'] = error.retry_after
+    response = jsonify(body)
+    response.status_code = error.status
+    if error.retry_after:
+        response.headers['Retry-After'] = str(error.retry_after)
+    return response
 
 
 @bp.route('/', methods=['GET'])
@@ -347,4 +354,6 @@ def _check_upload_rate_limit():
             'robot-upload', str(g.current_user.id), limit, 3600)
     except RateLimitExceeded as error:
         raise RobotError(
-            'too many uploads, try again later', status=429) from error
+            'too many uploads, try again later', status=429,
+            code='rate_limited',
+            retry_after=error.retry_after_seconds) from error
