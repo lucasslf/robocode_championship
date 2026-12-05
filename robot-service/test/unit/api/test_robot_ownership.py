@@ -276,3 +276,149 @@ class TestJarHashBackfill:
             assert version.jar_sha256 == hashlib.sha256(
                 _jar()).hexdigest()
             assert backfill_missing_jar_hashes() == 0
+
+
+def _api_key_headers(client, token):
+    resp = client.post(
+        '/auth/api-keys',
+        json={'name': 'ci', 'scopes': ['robots:write']},
+        headers=_headers(token))
+    assert resp.status_code == 201, resp.data
+    return {'X-Api-Key': resp.get_json()['api_key']}
+
+
+def _upload(client, headers, jar_name='BenignUtilRobot.jar', **fields):
+    data = {'ai_built': 'false',
+            'file': (io.BytesIO(_jar(jar_name)), jar_name)}
+    data.update(fields)
+    return client.post('/robots/', data=data,
+                       content_type='multipart/form-data',
+                       headers=headers)
+
+
+class TestAdminApiKeySessionGate:
+    """#147: a leaked admin robots:write key keeps only ordinary
+    owner powers; admin robot operations need a session (JWT)."""
+
+    def test_admin_key_cannot_legacy_import_or_assign_owner(
+            self, client):
+        test_client, sender = client
+        player = _player_token(test_client)
+        player_id = test_client.get(
+            '/auth/me', headers=_headers(player)).get_json()['user']['id']
+        admin = _admin_token(test_client)
+        key = _api_key_headers(test_client, admin)
+
+        # Legacy waiver for the admin's own robot: denied.
+        resp = _upload(test_client, key, 'FileAccessRobot.jar',
+                       legacy_import='true')
+        assert resp.status_code == 403, resp.data
+        # Legacy import assigning another owner: denied.
+        resp = _upload(test_client, key, 'FileAccessRobot.jar',
+                       legacy_import='true', owner_id=player_id)
+        assert resp.status_code == 403, resp.data
+        # Owner assignment without the waiver flag: still denied.
+        resp = _upload(test_client, key, owner_id=player_id)
+        assert resp.status_code == 403, resp.data
+        # Scanner rejection details are admin-session-only too.
+        resp = _upload(test_client, key, 'NetworkRobot.jar')
+        assert resp.status_code == 400, resp.data
+        assert b'java/net/Socket' not in resp.data
+        assert test_client.get('/robots/').get_json() == []
+        sender.send.assert_not_called()
+
+        # Non-admin key behavior is unchanged (generic 400).
+        player_key = _api_key_headers(test_client, player)
+        resp = _upload(test_client, player_key, 'FileAccessRobot.jar',
+                       legacy_import='true')
+        assert resp.status_code == 400, resp.data
+
+        # The admin session can still legacy-import for an owner
+        # (author_name is required: attribution always clear).
+        resp = _upload(test_client, _headers(admin),
+                       'FileAccessRobot.jar',
+                       legacy_import='true', owner_id=player_id,
+                       author_name='Original Author')
+        assert resp.status_code == 201, resp.data
+        assert resp.get_json()['owner_id'] == player_id
+        assert resp.get_json()['author_name'] == 'Original Author'
+
+    def test_admin_key_cannot_mutate_another_users_robot(self, client):
+        test_client, _ = client
+        robot = _create(test_client, _player_token(test_client)).get_json()
+        admin = _admin_token(test_client)
+        key = _api_key_headers(test_client, admin)
+        path = '/robots/' + robot['id']
+
+        assert test_client.patch(
+            path, json={'name': 'Hijack'}, headers=key).status_code == 403
+        assert test_client.patch(
+            path, json={'ai_built': True}, headers=key).status_code == 403
+        assert test_client.post(
+            path + '/versions',
+            data={'file': (io.BytesIO(_jar()), 'benign.jar')},
+            content_type='multipart/form-data',
+            headers=key).status_code == 403
+        # The legacy waiver does not sneak in via a version upload.
+        assert test_client.post(
+            path + '/versions',
+            data={'legacy_import': 'true',
+                  'file': (io.BytesIO(_jar('FileAccessRobot.jar')),
+                           'legacy.jar')},
+            content_type='multipart/form-data',
+            headers=key).status_code == 403
+        assert test_client.post(
+            path + '/versions/' + robot['active_version_id']
+            + '/activate', headers=key).status_code == 403
+        assert test_client.delete(path, headers=key).status_code == 403
+
+        body = test_client.get(path).get_json()
+        assert body['name'] == robot['name']
+        assert body['ai_built'] is False
+        assert len(test_client.get(path + '/versions').get_json()) == 1
+
+        # The admin session retains these powers.
+        resp = test_client.patch(
+            path, json={'name': 'AdminRename', 'ai_built': True},
+            headers=_headers(admin))
+        assert resp.status_code == 200, resp.data
+        assert resp.get_json()['ai_built'] is True
+
+    def test_admin_key_keeps_own_robot_powers_but_not_ai_correction(
+            self, client):
+        test_client, _ = client
+        admin = _admin_token(test_client)
+        key = _api_key_headers(test_client, admin)
+        resp = _upload(test_client, key)
+        assert resp.status_code == 201, resp.data
+        path = '/robots/' + resp.get_json()['id']
+
+        resp = test_client.patch(
+            path, json={'name': 'Renamed'}, headers=key)
+        assert resp.status_code == 200, resp.data
+        # ai_built correction is an admin power even on the admin's
+        # own robot: session only.
+        resp = test_client.patch(
+            path, json={'ai_built': True}, headers=key)
+        assert resp.status_code == 403, resp.data
+        assert test_client.get(path).get_json()['ai_built'] is False
+        resp = test_client.patch(
+            path, json={'ai_built': True}, headers=_headers(admin))
+        assert resp.status_code == 200, resp.data
+        assert resp.get_json()['ai_built'] is True
+        assert test_client.delete(path, headers=key).status_code == 204
+
+    def test_non_admin_key_own_robot_behavior_unchanged(self, client):
+        test_client, _ = client
+        player = _player_token(test_client)
+        key = _api_key_headers(test_client, player)
+        resp = _upload(test_client, key)
+        assert resp.status_code == 201, resp.data
+        path = '/robots/' + resp.get_json()['id']
+        resp = test_client.patch(
+            path, json={'name': 'Renamed'}, headers=key)
+        assert resp.status_code == 200, resp.data
+        resp = test_client.patch(
+            path, json={'ai_built': True}, headers=key)
+        assert resp.status_code == 403, resp.data
+        assert test_client.delete(path, headers=key).status_code == 204

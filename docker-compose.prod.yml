@@ -93,6 +93,13 @@ services:
             - LOGIN_RATE_LIMIT_PER_MINUTE=${LOGIN_RATE_LIMIT_PER_MINUTE:-20}
             - REGISTER_RATE_LIMIT_PER_HOUR=${REGISTER_RATE_LIMIT_PER_HOUR:-20}
             - API_KEY_RATE_LIMIT_PER_MINUTE=${API_KEY_RATE_LIMIT_PER_MINUTE:-600}
+            # Upload rate limit + per-user quotas (defaults match
+            # the code; 0 disables a cap). See
+            # docs/public-launch-checklist.md section 4.
+            - ROBOT_UPLOAD_RATE_LIMIT_PER_HOUR=${ROBOT_UPLOAD_RATE_LIMIT_PER_HOUR:-120}
+            - MAX_ROBOTS_PER_USER=${MAX_ROBOTS_PER_USER:-20}
+            - MAX_VERSIONS_PER_ROBOT=${MAX_VERSIONS_PER_ROBOT:-100}
+            - MAX_ROBOT_STORAGE_BYTES_PER_USER=${MAX_ROBOT_STORAGE_BYTES_PER_USER:-104857600}
         ports: !override []
         volumes: !override
             # Uploaded robot jars must survive container recreation.
@@ -114,6 +121,14 @@ services:
             # Verify-only public key (#94); never the signing secret.
             - AUTH_VERIFY_PUBLIC_KEY=${AUTH_VERIFY_PUBLIC_KEY:?set AUTH_VERIFY_PUBLIC_KEY in .env, see scripts/auth-keys.py}
             - EVENT_SIGNING_KEYS=${EVENT_SIGNING_KEYS:?set EVENT_SIGNING_KEYS in .env}
+            # Private-ladder quotas (defaults match the code; 0
+            # disables the battle/active-ladder caps). See
+            # docs/public-launch-checklist.md section 4.
+            - PRIVATE_LADDER_CREATE_RATE_LIMIT_PER_HOUR=${PRIVATE_LADDER_CREATE_RATE_LIMIT_PER_HOUR:-20}
+            - MAX_ACTIVE_PRIVATE_LADDERS_PER_USER=${MAX_ACTIVE_PRIVATE_LADDERS_PER_USER:-10}
+            - PRIVATE_LADDER_MAX_ENTRIES=${PRIVATE_LADDER_MAX_ENTRIES:-32}
+            - PRIVATE_LADDER_MAX_BATTLES_PER_PAIRING=${PRIVATE_LADDER_MAX_BATTLES_PER_PAIRING:-10}
+            - PRIVATE_LADDER_MAX_BATTLES=${PRIVATE_LADDER_MAX_BATTLES:-500}
         ports: !override []
         volumes: !override
             - championship-data:/data
@@ -151,8 +166,15 @@ services:
         networks: !override [events, mongo, jars, egress]
         # Issue #103 container hardening (see docs/security-hardening.md).
         cap_drop: [ALL]
-        cap_add: [NET_ADMIN, SETUID, SETGID, KILL]
-        security_opt: ["no-new-privileges:true"]
+        # SETPCAP/CHOWN/DAC_OVERRIDE required under cap_drop ALL
+        # (found during prod recovery).
+        cap_add: [NET_ADMIN, SETUID, SETGID, KILL, SETPCAP, CHOWN, DAC_OVERRIDE]
+        # security_opt merges with the base compose list, so the
+        # custom seccomp profile + no-new-privileges from
+        # docker-compose.yml carry into prod; do not repeat them
+        # here (compose rejects duplicate items). If the profile
+        # ever stops applying, the runner probe fails startup
+        # closed (isolation=required below).
         mem_limit: 6g
         pids_limit: 1024
         restart: unless-stopped
@@ -173,7 +195,7 @@ services:
             # (docs/battle-runner-service.md); the firewall below
             # is the network control. Isolation required fails
             # startup closed if the UID pool, process group,
-            # prlimit, tmpfs cap, or seccomp filter is missing.
+            # prlimit, tmpfs cap, or custom seccomp profile is missing.
             - BATTLE_SANDBOX_UID=10001
             - BATTLE_SANDBOX_UID_COUNT=64
             - BATTLE_SANDBOX_NETNS=auto
@@ -218,7 +240,8 @@ services:
         networks: !override [mongo]
         # Issue #103 container hardening (see docs/security-hardening.md).
         security_opt: ["no-new-privileges:true"]
-        mem_limit: 512m
+        # Raised from 512m during prod recovery.
+        mem_limit: 2g
         pids_limit: 512
         restart: unless-stopped
         logging: *default-logging

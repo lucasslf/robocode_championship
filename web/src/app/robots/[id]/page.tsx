@@ -12,6 +12,7 @@ import {
   getRobot,
   listVersions,
 } from "@/lib/api";
+import { attributionLabel } from "@/lib/attribution";
 import { getCurrentUser } from "@/lib/session";
 
 import { activateVersionAction, deleteRobotAction } from "../../actions";
@@ -70,6 +71,12 @@ export default async function RobotPage({
           </span>
         </p>
         <p className="muted">
+          Owner / author: {attributionLabel(robot)}
+          {robot.unclaimed
+            ? " — legacy robot, not yet claimed by its author"
+            : ""}
+        </p>
+        <p className="muted">
           Active version: {robot.active_version?.version_label ?? "none"}
           {robot.active_version?.classname
             ? ` (${robot.active_version.classname})`
@@ -106,8 +113,9 @@ export default async function RobotPage({
         <RobotLadderStatus ladders={ladders} robot={robot} />
         {robot.ladder_participation ? (
           <p className="muted">
-            Ranking stays provisional until the robot has faced every
-            other robot in its division.
+            Ranking stays provisional while the robot has faced under half
+            of its division; rank uses coverage-adjusted APS (rank score)
+            until coverage grows.
           </p>
         ) : null}
       </section>

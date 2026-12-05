@@ -52,12 +52,17 @@ def create_robot():
     _check_upload_rate_limit()
     try:
         _validate_new_robot_data(request.form, request.files)
+        # Resolve the owner first: owner assignment is an admin
+        # operation and is refused for API-key auth before the jar
+        # is even scanned (#147).
+        owner, author_name = _robot_owner_and_author()
         # Security gate: scan the jar before anything is saved or
         # announced. A rejection raises here, so no row is created
         # and no RobotCreated event is emitted.
         _scan_robot_jar(request.files['file'])
         robot = add_robot(
-            _robot_owner(), request.form, request.files['file'])
+            owner, request.form, request.files['file'],
+            author_name=author_name)
     except RobotError:
         raise
     except ValueError:
@@ -81,14 +86,15 @@ def robot_by_id(robot_id):
 @auth_service.require_auth(scope='robots:write')
 def patch_robot(robot_id):
     robot = update_robot(
-        g.current_user, robot_id, request.get_json(silent=True))
+        g.current_user, robot_id, request.get_json(silent=True),
+        auth_method=g.auth_method)
     return json_response(robot)
 
 
 @bp.route('/<robot_id>', methods=['DELETE'])
 @auth_service.require_auth(scope='robots:write')
 def remove_robot(robot_id):
-    delete_robot(g.current_user, robot_id)
+    delete_robot(g.current_user, robot_id, auth_method=g.auth_method)
     return '', 204
 
 
@@ -109,7 +115,7 @@ def create_version(robot_id):
             request.form.get('activate', 'true'), 'activate')
         version = add_version(
             g.current_user, robot_id, request.files['file'],
-            activate=activate)
+            activate=activate, auth_method=g.auth_method)
     except RobotError:
         raise
     except ValueError:
@@ -125,7 +131,9 @@ def create_version(robot_id):
 @bp.route('/<robot_id>/versions/<version_id>/activate', methods=['POST'])
 @auth_service.require_auth(scope='robots:write')
 def activate(robot_id, version_id):
-    version = activate_version(g.current_user, robot_id, version_id)
+    version = activate_version(
+        g.current_user, robot_id, version_id,
+        auth_method=g.auth_method)
     return json_response(version)
 
 
@@ -144,16 +152,65 @@ def json_response(data):
     )
 
 
-def _robot_owner():
-    owner_id = request.form.get('owner_id')
-    if not owner_id:
-        return g.current_user
+def _is_admin_session():
+    return getattr(g.current_user, 'role', None) == 'admin' \
+        and getattr(g, 'auth_method', None) == 'jwt'
+
+
+def _require_admin_session():
+    # Admin robot powers (legacy-import waiver, owner assignment)
+    # require a session login; a leaked admin API key keeps only
+    # ordinary owner powers over the admin's own robots (#147).
+    if not _is_admin_session():
+        raise RobotError(
+            'admin robot operations require a session login',
+            status=403)
+
+
+def _robot_owner_and_author():
+    """Resolve (owner, author_name) for a robot creation.
+
+    Ordinary upload: the uploader owns the robot and is its author;
+    author_name is not accepted, so attribution cannot be spoofed.
+
+    Admin legacy import (docs/unclaimed-legacy.md): author_name (the
+    original author) is required. With owner_id the robot is
+    assigned to that real account; without it the robot is unclaimed
+    (owner None) — never assigned to the importing admin or to a
+    placeholder user. Legacy import is an admin power, so it
+    requires a session login, not an API key (#147).
+    """
     legacy_import = parse_bool(
         request.form.get('legacy_import', 'false'), 'legacy_import')
-    if not legacy_import or getattr(g.current_user, 'role', None) != 'admin':
+    if not legacy_import:
+        if request.form.get('owner_id') and \
+                getattr(g.current_user, 'role', None) == 'admin':
+            # Owner assignment is an admin power: an admin API key
+            # gets the session-required 403, not the generic 400
+            # below (#147).
+            _require_admin_session()
+        if request.form.get('owner_id') or \
+                request.form.get('author_name'):
+            raise RobotError(
+                "We couldn't accept this robot jar. "
+                'Please contact support for help.', status=400)
+        return g.current_user, None
+    if getattr(g.current_user, 'role', None) != 'admin':
         raise RobotError(
             "We couldn't accept this robot jar. "
             'Please contact support for help.', status=400)
+    _require_admin_session()
+    author_name = request.form.get('author_name')
+    if not author_name or not author_name.strip():
+        raise RobotError(
+            'author_name is required for a legacy import: the '
+            'original author must always be clear', status=400)
+    owner_id = request.form.get('owner_id')
+    if not owner_id:
+        logger.warning(
+            'admin legacy import of unclaimed robot by author %s',
+            author_name.strip())
+        return None, author_name
     try:
         owner = db.session.get(User, UUID(str(owner_id)))
     except (ValueError, AttributeError):
@@ -161,9 +218,9 @@ def _robot_owner():
     if owner is None or not owner.is_active:
         raise RobotError('owner_id does not name an active user', status=400)
     logger.warning(
-        'admin legacy import assigning robot to user %s (%s)',
-        owner.id, owner.username)
-    return owner
+        'admin legacy import assigning robot to user %s (%s), '
+        'author %s', owner.id, owner.username, author_name.strip())
+    return owner, author_name
 
 
 def _scan_robot_jar(file):
@@ -179,6 +236,8 @@ def _scan_robot_jar(file):
             "We couldn't accept this robot jar. "
             'Please contact support for help.', status=400)
     if legacy_import:
+        # The scanner waiver is an admin power: session only (#147).
+        _require_admin_session()
         logger.warning(
             'admin legacy import by user %s (%s)',
             getattr(g.current_user, 'id', None), file.filename)
@@ -188,7 +247,7 @@ def _scan_robot_jar(file):
         logger.warning(
             'rejected robot jar upload by user %s (%s): %s',
             getattr(g.current_user, 'id', None), file.filename, e)
-        if getattr(g.current_user, 'role', None) == 'admin':
+        if _is_admin_session():
             raise RobotError(str(e), status=400)
         raise RobotError(
             "We couldn't accept this robot jar. "

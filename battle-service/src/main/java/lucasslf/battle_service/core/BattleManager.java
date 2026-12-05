@@ -2,6 +2,7 @@ package lucasslf.battle_service.core;
 
 import lucasslf.battle_engine.BattleConfig;
 import lucasslf.battle_engine.BattleEngine;
+import lucasslf.battle_engine.RobotFaultException;
 import lucasslf.battle_engine.RobotSpec;
 import lucasslf.battle_engine.recording.RecordingWriter;
 import lucasslf.battle_service.domain.Battle;
@@ -432,26 +433,24 @@ public class BattleManager {
             BattleConfig config = configForBattle(battle);
             BattleEngine engine = new BattleEngine(battle.getId(), config, recording);
             results = engine.runBattle(specs);
-        } catch (IOException e) {
+        } catch (RobotFaultException e) {
             // Dev/test fallback only, but same forfeit semantics:
-            // instantiate failures name the robot; anything else is
-            // a double forfeit. Never void.
-            int fault = -1;
-            String message = String.valueOf(e.getMessage());
-            if (message.contains("cannot instantiate robot "
-                    + displayName(robot1))) {
-                fault = 0;
-            } else if (message.contains("cannot instantiate robot "
-                    + displayName(robot2))) {
-                fault = 1;
-            }
+            // a load/re-instantiation failure forfeits the culprit
+            // alone (named by index, mirror pairings included).
             handleBattleFailure(battle, robot1, robot2,
                     battleConfig.rounds(),
-                    fault >= 0
-                            ? BattleFailureException.robotFault(
-                                    fault, "sandbox_crash", message)
-                            : BattleFailureException.unattributable(
-                                    "sandbox_crash", message));
+                    BattleFailureException.robotFault(
+                            e.robotIndex(), e.reason(),
+                            String.valueOf(e.getMessage())));
+            return;
+        } catch (IOException | RuntimeException e) {
+            // Anything else after start is a double forfeit.
+            // Never void.
+            handleBattleFailure(battle, robot1, robot2,
+                    battleConfig.rounds(),
+                    BattleFailureException.unattributable(
+                            "sandbox_crash",
+                            String.valueOf(e.getMessage())));
             return;
         } finally {
             try {

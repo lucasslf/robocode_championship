@@ -13,6 +13,7 @@ import {
   listAdminRobots,
   listAdminUsers,
 } from "@/lib/api";
+import { attributionLabel } from "@/lib/attribution";
 import { getCurrentUser, sessionToken } from "@/lib/session";
 
 import {
@@ -165,7 +166,7 @@ export default async function AdminPage({
             <thead>
               <tr>
                 <th scope="col">Name</th>
-                <th scope="col">Owner</th>
+                <th scope="col">Owner / author</th>
                 <th scope="col">Built</th>
                 <th scope="col">Status</th>
                 <th scope="col">Action</th>
@@ -181,7 +182,7 @@ export default async function AdminPage({
                       <Link href={`/robots/${robot.id}`}>{robot.name}</Link>
                     )}
                   </td>
-                  <td>{robot.owner_username ?? "—"}</td>
+                  <td>{attributionLabel(robot)}</td>
                   <td>{robot.ai_built ? "AI" : "Human"}</td>
                   <td>{robot.deleted_at ? "Deleted" : "Live"}</td>
                   <td>

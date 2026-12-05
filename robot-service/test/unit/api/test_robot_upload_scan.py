@@ -131,12 +131,54 @@ class TestUploadScanAtTheRoute:
         jar = (FIXTURES / 'FileAccessRobot.jar').read_bytes()
         data = _upload_data('Legacy', jar, 'legacy.jar')
         data['legacy_import'] = 'true'
+        data['author_name'] = 'Original Author'
         resp = test_client.post(
             '/robots/', data=data,
             content_type='multipart/form-data',
             headers={'Authorization': 'Bearer ' + token})
         assert resp.status_code == 201, resp.data
+        # No owner_id: unclaimed, never owned by the importing admin.
+        body = resp.get_json()
+        assert body['owner_id'] is None
+        assert body['owner_username'] is None
+        assert body['author_name'] == 'Original Author'
+        assert body['unclaimed'] is True
         mocked_repo.save.assert_called_once()
+
+    @patch('robot_service.service.robot.Repository', autospec=Repository)
+    def test_admin_legacy_import_requires_author_name(
+            self, mocked_repo, client):
+        test_client, _tmp_path, _headers = client
+        app = test_client.application
+        with app.app_context():
+            admin = User(username='admin-noauthor', role='admin',
+                         password_hash=generate_password_hash('password-123'))
+            db.session.add(admin)
+            db.session.commit()
+            token = issue_token({'sub': str(admin.id)}, derive_private_key(SECRET), 3600)
+        jar = (FIXTURES / 'FileAccessRobot.jar').read_bytes()
+        data = _upload_data('Legacy', jar, 'legacy.jar')
+        data['legacy_import'] = 'true'
+        resp = test_client.post(
+            '/robots/', data=data,
+            content_type='multipart/form-data',
+            headers={'Authorization': 'Bearer ' + token})
+        assert resp.status_code == 400
+        assert b'author_name' in resp.data
+        mocked_repo.save.assert_not_called()
+
+    @patch('robot_service.service.robot.Repository', autospec=Repository)
+    def test_player_cannot_set_author_name(self, mocked_repo, client):
+        # Attribution cannot be spoofed on an ordinary upload.
+        test_client, _tmp_path, headers = client
+        jar = (FIXTURES / 'BenignUtilRobot.jar').read_bytes()
+        data = _upload_data('Benign', jar, 'benign.jar')
+        data['author_name'] = 'Someone Else'
+        resp = test_client.post(
+            '/robots/', data=data,
+            content_type='multipart/form-data', headers=headers)
+        assert resp.status_code == 400
+        mocked_repo.save.assert_not_called()
 
 
     @patch('robot_service.service.robot.Repository', autospec=Repository)
@@ -157,12 +199,15 @@ class TestUploadScanAtTheRoute:
         data = _upload_data('Legacy', jar, 'legacy.jar')
         data['legacy_import'] = 'true'
         data['owner_id'] = owner_id
+        data['author_name'] = 'Original Author'
         resp = test_client.post(
             '/robots/', data=data,
             content_type='multipart/form-data',
             headers={'Authorization': 'Bearer ' + token})
         assert resp.status_code == 201, resp.data
         assert resp.get_json()['owner_id'] == owner_id
+        assert resp.get_json()['author_name'] == 'Original Author'
+        assert resp.get_json()['unclaimed'] is False
         mocked_repo.save.assert_called_once()
 
     @patch('robot_service.service.robot.Repository', autospec=Repository)
