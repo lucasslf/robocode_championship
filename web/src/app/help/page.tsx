@@ -1,9 +1,12 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 
+import { registrationInviteRequired } from "@/lib/api";
+
 export const metadata: Metadata = { title: "Help" };
 
-export default function HelpPage() {
+export default async function HelpPage() {
+  const inviteRequired = await registrationInviteRequired();
   return (
     <div className="stack">
       <section className="card">
@@ -14,7 +17,11 @@ export default function HelpPage() {
         </p>
         <h2>Getting started</h2>
         <ol>
-          <li>Register with an invite code, then log in.</li>
+          <li>
+            {inviteRequired
+              ? "Register with an invite code, then log in."
+              : "Register an account, then log in."}
+          </li>
           <li>
             Go to <Link href="/robots">My robots</Link> and upload a robot
             jar.

@@ -1,8 +1,12 @@
 """Accounts and authentication (app slice 1).
 
-Registration is invite-only: an admin creates single-use invite codes,
-and registering consumes one. The first admin is seeded from the
-ADMIN_USERNAME / ADMIN_PASSWORD environment variables at startup.
+Registration is invite-gated while testing: an admin creates
+single-use invite codes, and registering consumes one. The owner
+decision is open registration at public launch, so the gate is the
+REGISTRATION_INVITE_REQUIRED environment flag (default true); set it
+to false at publish time and registering needs no invite code. The
+first admin is seeded from the ADMIN_USERNAME / ADMIN_PASSWORD
+environment variables at startup.
 
 Login returns an Ed25519 JWT signed only here (issue #94); other
 services verify with the public key and cannot mint tokens. JWTs
@@ -133,6 +137,34 @@ def _env_int(name, default):
         return default
 
 
+# Only these values open registration; anything else (unset, empty,
+# or a typo) keeps the invite gate on, so a misconfigured deploy
+# fails closed instead of silently opening signup.
+_INVITE_NOT_REQUIRED_VALUES = frozenset({'false', '0', 'no', 'off'})
+_INVITE_REQUIRED_VALUES = frozenset({'true', '1', 'yes', 'on'})
+
+
+def registration_invite_required() -> bool:
+    """Whether registering needs an invite code.
+
+    REGISTRATION_INVITE_REQUIRED defaults to true (invite-only while
+    testing); flip it to false in the host .env at public launch to
+    open registration (docs/public-launch-checklist.md section 3).
+    Read per call so the flag is the single source of truth for both
+    the register endpoint and the web UI (via
+    GET /auth/registration-config).
+    """
+    raw = os.environ.get('REGISTRATION_INVITE_REQUIRED', '')
+    value = raw.strip().lower()
+    if value in _INVITE_NOT_REQUIRED_VALUES:
+        return False
+    if value and value not in _INVITE_REQUIRED_VALUES:
+        logger.warning(
+            'Ignoring invalid REGISTRATION_INVITE_REQUIRED=%r; '
+            'invite code stays required', raw)
+    return True
+
+
 def _client_ip():
     """Client address for rate-limit buckets.
 
@@ -193,17 +225,22 @@ def register(username, password, invite_code) -> User:
         _env_int('REGISTER_RATE_LIMIT_PER_HOUR', 20), 3600)
     username = normalize_username(username)
     validate_password(password)
-    if not invite_code or not isinstance(invite_code, str):
-        raise AuthError('an invite code is required', status=403)
-    invite = db.session.execute(
-        db.select(InviteCode).where(
-            InviteCode.code_hash == _hash_secret(invite_code.strip()))
-    ).scalar_one_or_none()
-    if invite is None or invite.used_at is not None:
-        raise AuthError('invalid invite code', status=403)
+    invite = None
     now = _utcnow()
-    if invite.expires_at is not None and invite.expires_at <= now:
-        raise AuthError('invite code expired', status=403)
+    if registration_invite_required():
+        if not invite_code or not isinstance(invite_code, str):
+            raise AuthError('an invite code is required', status=403)
+        invite = db.session.execute(
+            db.select(InviteCode).where(
+                InviteCode.code_hash == _hash_secret(invite_code.strip()))
+        ).scalar_one_or_none()
+        if invite is None or invite.used_at is not None:
+            raise AuthError('invalid invite code', status=403)
+        if invite.expires_at is not None and invite.expires_at <= now:
+            raise AuthError('invite code expired', status=403)
+    # Open registration (flag off): a supplied invite_code is ignored
+    # and not consumed, so outstanding codes stay usable if the gate
+    # is ever turned back on.
     if get_user_by_username(username) is not None:
         raise AuthError('username already taken', status=409)
 
@@ -220,22 +257,23 @@ def register(username, password, invite_code) -> User:
         # Username race: unique constraint is the authority (#94).
         db.session.rollback()
         raise AuthError('username already taken', status=409) from error
-    # Atomic single-use claim (#94): exactly one concurrent
-    # registration can flip used_at from NULL; losers roll back
-    # their just-created user row with the transaction.
-    claimed = db.session.execute(
-        db.update(InviteCode)
-        .where(
-            InviteCode.id == invite.id,
-            InviteCode.used_at.is_(None),
-            db.or_(InviteCode.expires_at.is_(None),
-                   InviteCode.expires_at > now),
-        )
-        .values(used_by=user.id, used_at=now)
-    ).rowcount
-    if claimed != 1:
-        db.session.rollback()
-        raise AuthError('invalid invite code', status=403)
+    if invite is not None:
+        # Atomic single-use claim (#94): exactly one concurrent
+        # registration can flip used_at from NULL; losers roll back
+        # their just-created user row with the transaction.
+        claimed = db.session.execute(
+            db.update(InviteCode)
+            .where(
+                InviteCode.id == invite.id,
+                InviteCode.used_at.is_(None),
+                db.or_(InviteCode.expires_at.is_(None),
+                       InviteCode.expires_at > now),
+            )
+            .values(used_by=user.id, used_at=now)
+        ).rowcount
+        if claimed != 1:
+            db.session.rollback()
+            raise AuthError('invalid invite code', status=403)
     db.session.commit()
     return user
 

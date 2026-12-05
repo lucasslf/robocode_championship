@@ -2,6 +2,7 @@
 // Server Actions. The browser never calls backend services directly.
 import { headers } from "next/headers";
 import { ApiError } from "./errors";
+import { inviteRequiredFromConfig } from "./registration";
 export { ApiError } from "./errors";
 export type User = {
   id: string;
@@ -157,10 +158,33 @@ export function login(username: string, password: string) {
   });
 }
 
-export function register(username: string, password: string, inviteCode: string) {
+/**
+ * Whether registration currently needs an invite code, per the
+ * robot-service REGISTRATION_INVITE_REQUIRED flag. Fails closed
+ * (invite field shown) if robot-service is unreachable or returns
+ * anything unexpected; the backend enforces the gate either way.
+ */
+export async function registrationInviteRequired(): Promise<boolean> {
+  try {
+    const data = await request<unknown>("/auth/registration-config");
+    return inviteRequiredFromConfig(data);
+  } catch {
+    return true;
+  }
+}
+
+export function register(
+  username: string,
+  password: string,
+  inviteCode?: string,
+) {
   return request<AuthResponse>("/auth/register", {
     method: "POST",
-    json: { username, password, invite_code: inviteCode },
+    json: {
+      username,
+      password,
+      ...(inviteCode ? { invite_code: inviteCode } : {}),
+    },
   });
 }
 
