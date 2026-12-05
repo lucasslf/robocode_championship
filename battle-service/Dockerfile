@@ -22,31 +22,38 @@ RUN mvn -q package -DskipTests
 # Runtime stage: JRE 21 only, no build tools.
 FROM eclipse-temurin:21-jre
 VOLUME /tmp
-# Battle-runner slice 5: distinct unprivileged sandbox user
-# (uid/gid 10001, nologin, no home) the per-battle sandbox JVM
-# drops to via setpriv, plus util-linux (setpriv/unshare/prlimit)
-# for the UID drop, network namespace, and resource limits.
+# Battle-runner slice 5 + #85: unprivileged sandbox UID pool
+# (base uid/gid 10001, nologin, no home; battles lease distinct
+# UIDs 10001-10064, which need no passwd entries) the per-battle
+# sandbox JVM drops to via setpriv, plus util-linux
+# (setpriv/unshare/prlimit/setsid) for the UID drop, network
+# namespace, resource limits, and process-group descendant kill.
 # The supervisor itself still runs as root so it can drop.
+# battleapi (10100) sits outside the 10001-10064 sandbox pool.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends util-linux iptables \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 10001 sandbox \
     && useradd --uid 10001 --gid 10001 --no-create-home \
         --shell /usr/sbin/nologin sandbox \
-    && groupadd --gid 10002 battleapi \
-    && useradd --uid 10002 --gid 10002 --no-create-home \
+    && groupadd --gid 10100 battleapi \
+    && useradd --uid 10100 --gid 10100 --no-create-home \
         --shell /usr/sbin/nologin battleapi
 COPY --from=build /build/target/battle-service-0.0.1.jar app.jar
 # Battle-runner slice 1: the engine jar the per-battle sandbox JVM
 # runs (DemoBattle main). BattleManager spawns it with a scrubbed
 # environment; BATTLE_ENGINE_JAR points at it. World-readable so
-# the sandbox UID can read it; robot jars are made readable (not
-# writable) by the supervisor before each battle.
+# the sandbox UID can read it; robot jars stay in the
+# supervisor-only cache, battles get private copies (#85).
 COPY --from=build /build/battle-engine/target/battle-engine-1.0-SNAPSHOT.jar /battle-engine.jar
 RUN chmod 644 /battle-engine.jar
 ENV BATTLE_ENGINE_JAR=/battle-engine.jar
 ENV BATTLE_SANDBOX_UID=10001
+ENV BATTLE_SANDBOX_UID_COUNT=64
 ENV BATTLE_SANDBOX_NETNS=auto
+# Compose/prod set required; the bare image stays auto so dev
+# runs without tmpfs/seccomp still work, loudly logged.
+ENV BATTLE_SANDBOX_ISOLATION=auto
 COPY battle-service/docker-entrypoint.sh /docker-entrypoint.sh
 RUN chmod +x /docker-entrypoint.sh
 ENTRYPOINT ["/docker-entrypoint.sh"]

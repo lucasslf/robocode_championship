@@ -4,7 +4,7 @@ package lucasslf.battle_engine;
 final class BulletState {
 
     final int id;
-    /** Owner's short name (engine-internal identity). */
+    /** Owner's unique participant identity (see RobotHost.identity). */
     final String owner;
     /** Owner's robot-visible name ("name version") for Bullet snapshots. */
     final String ownerDisplayName;

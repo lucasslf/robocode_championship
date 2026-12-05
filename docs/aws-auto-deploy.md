@@ -28,7 +28,7 @@ SHA being deployed):
    service running; robot/championship API round-trips and web
    answering inside the compose network; battle API accepting
    HTTP; MySQL ping; Kafka listing the battles topic; Mongo
-   ping; battle-runner logs showing `SANDBOX ISOLATION: uid=10001`
+   ping; battle-runner logs showing `SANDBOX ISOLATION: uid=10001-10064 ... required-controls=ok`
    and the sandbox firewall `OUTPUT DROP installed`. The
    workflow then also checks the public HTTPS root.
 5. **Automatic rollback**: any failure after checkout redeploys

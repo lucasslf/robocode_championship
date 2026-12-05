@@ -110,29 +110,35 @@ for _ in $(seq 1 300); do
     [ "$FINISHED" = "finished" ] || { echo "battle result not persisted"; exit 1; }
     APS=$($CURL "${AUTH[@]}" "$CHAMP_URL/championship/$CHAMP_ID/standings" | json_field "[0]['aps']")
     echo "standings leader APS: $APS"
-    # Slice 5: the runner logs the sandbox isolation actually in
-    # effect at startup. In Docker the supervisor is root and the
-    # image carries setpriv, so the UID drop must be in effect;
+    # Slice 5 + #85: the runner logs the sandbox isolation
+    # actually in effect at startup. In Docker with required
+    # isolation, the per-battle UID lease pool, process group,
+    # tmpfs disk cap, and seccomp filter must all be in effect;
     # netns is auto (platform-dependent) and only reported here.
     echo "== sandbox isolation =="
     # Capture first: `docker compose logs | grep -q` under pipefail
     # fails on SIGPIPE when grep exits at the first match.
     ISOLATION_LINE=$(docker compose logs battle-runner 2>/dev/null | grep "SANDBOX ISOLATION:" | tail -1 || true)
     echo "$ISOLATION_LINE"
-    case "$ISOLATION_LINE" in
-      *"SANDBOX ISOLATION: uid=10001"*) ;;
-      *)
-        echo "sandbox UID drop not in effect"
-        docker compose logs battle-runner 2>/dev/null | tail -n 100 || true
-        exit 1
-        ;;
-    esac
-    # Sandbox firewall: iptables OUTPUT DROP for uid 10001 must be
-    # installed (required mode; runner would not have started).
+    for marker in "SANDBOX ISOLATION: uid=10001-10064" \
+            "process-group=on" "tmpfs-cap-" "seccomp=filter" \
+            "required-controls=ok"; do
+      case "$ISOLATION_LINE" in
+        *"$marker"*) ;;
+        *)
+          echo "sandbox isolation marker missing: $marker"
+          docker compose logs battle-runner 2>/dev/null | tail -n 100 || true
+          exit 1
+          ;;
+      esac
+    done
+    # Sandbox firewall: iptables OUTPUT DROP for the leased UID
+    # range must be installed (required mode; runner would not
+    # have started).
     FIREWALL_LINE=$(docker compose logs battle-runner 2>/dev/null | grep "SANDBOX FIREWALL:" | tail -1 || true)
     echo "$FIREWALL_LINE"
     case "$FIREWALL_LINE" in
-      *"OUTPUT DROP installed"*) ;;
+      *"uid=10001-10064 OUTPUT DROP installed"*) ;;
       *)
         echo "sandbox firewall not in effect"
         docker compose logs battle-runner 2>/dev/null | tail -n 100 || true
