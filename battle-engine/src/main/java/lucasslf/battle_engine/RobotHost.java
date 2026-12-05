@@ -462,14 +462,6 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
         }
     }
 
-    private long currentThreadCpuNanos() {
-        if (!THREAD_MX.isThreadCpuTimeSupported()) {
-            return -1;
-        }
-        return THREAD_MX.getThreadCpuTime(
-                Thread.currentThread().getId());
-    }
-
     /** Last robot that damaged this one, and how (bullet/ram/wall/self). */
     String lastDamager;
     String lastDamageKind;
