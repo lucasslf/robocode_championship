@@ -16,12 +16,14 @@ longer listed or reachable through the API.
 """
 
 import logging
-from datetime import datetime, timezone
+from datetime import timezone
 
 from sqlalchemy.exc import IntegrityError
 
 from championship_service.data.events import BattleEvent, ChampionshipEvent
 from championship_service.domain import aps as aps_module
+from championship_service.domain.common import iso as _iso
+from championship_service.domain.common import utcnow as _utcnow
 from championship_service.infra.db import db
 
 logger = logging.getLogger(__name__)
@@ -33,9 +35,6 @@ VISIBILITY_PRIVATE = 'private'
 KIND_CHAMPIONSHIP = 'championship'
 
 
-def _utcnow():
-    return datetime.now(timezone.utc).replace(tzinfo=None)
-
 
 def _naive_utc(value):
     if value is None:
@@ -44,9 +43,6 @@ def _naive_utc(value):
         return value.astimezone(timezone.utc).replace(tzinfo=None)
     return value
 
-
-def _iso(value):
-    return value.isoformat() + 'Z' if value else None
 
 
 def _int(value):

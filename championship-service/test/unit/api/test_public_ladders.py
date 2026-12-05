@@ -3,7 +3,7 @@ import hashlib
 import hmac
 import json
 import time
-from datetime import timedelta
+from datetime import timezone, timedelta
 from uuid import uuid4
 
 import pytest
@@ -81,7 +81,7 @@ def _finish(battle, score_1=600, score_2=400):
                               'survival': '20', 'survival_bonus': '0',
                               'bullet_damage': '100'},
         created_at=public_ladders._utcnow().replace(
-            tzinfo=public_ladders.timezone.utc),
+            tzinfo=timezone.utc),
         event='BattleFinished')
     # battle_id/robot ids may be strings in the summary dict.
     from uuid import UUID

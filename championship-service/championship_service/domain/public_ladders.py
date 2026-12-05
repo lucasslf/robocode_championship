@@ -16,16 +16,17 @@ same pairing twice for two ladders.
 
 import logging
 import math
-import os
 import threading
 import time
-from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta
 from itertools import combinations
-from uuid import UUID, uuid5, NAMESPACE_URL
+from uuid import UUID, uuid4, uuid5, NAMESPACE_URL
 
 from championship_service.data.events import BattleEvent
 from championship_service.domain import aps as aps_module
+from championship_service.domain.common import iso as _iso
+from championship_service.domain.common import utcnow as _utcnow
+from championship_service.domain.ladder_config import LadderConfig  # noqa: F401  (re-exported)
 from championship_service.domain.results import BattleResultRecord
 from championship_service.infra import robot_client
 from championship_service.infra.db import db
@@ -46,79 +47,6 @@ DIVISION_ACCESS = 'access'
 DIVISIONS = (DIVISION_MAIN, DIVISION_ACCESS)
 
 
-def _utcnow():
-    return datetime.now(timezone.utc).replace(tzinfo=None)
-
-
-def _iso(value):
-    return value.isoformat() + 'Z' if value else None
-
-
-def _env_int(name, default, minimum=1):
-    try:
-        return max(minimum, int(os.environ.get(name, default)))
-    except (TypeError, ValueError):
-        return default
-
-
-@dataclass(frozen=True)
-class LadderConfig:
-    main_cap: int = 50
-    promotion_count: int = 5
-    promotion_interval_days: int = 7
-    access_rounds: int = 10
-    main_rounds: int = 35
-    battles_per_pairing: int = 10
-    scheduler_batch_limit: int = 100
-    scheduler_max_pending: int = 8
-    # Worst case queue+run: max_pending 8 battles, pool 2, a
-    # 35-round main battle ~6min => the last queued battle starts
-    # after ~18min and finishes ~24min after creation (deadline
-    # cap 875s if it runs to the limit). 30min expiry churned
-    # legit queued battles into 'failed'; 60 leaves real headroom
-    # while still freeing the cap after a lost-battle deploy.
-    scheduler_pending_expiry_minutes: int = 60
-    scheduler_interval_seconds: int = 0
-
-    @classmethod
-    def from_env(cls):
-        return cls(
-            main_cap=_env_int('PUBLIC_LADDER_MAIN_CAP', 50),
-            promotion_count=_env_int('PUBLIC_LADDER_PROMOTION_COUNT', 5),
-            promotion_interval_days=_env_int(
-                'PUBLIC_LADDER_PROMOTION_INTERVAL_DAYS', 7),
-            access_rounds=_env_int('PUBLIC_LADDER_ACCESS_ROUNDS', 10),
-            main_rounds=_env_int('PUBLIC_LADDER_MAIN_ROUNDS', 35),
-            battles_per_pairing=_env_int(
-                'PUBLIC_LADDER_BATTLES_PER_PAIRING', 10),
-            scheduler_batch_limit=_env_int(
-                'PUBLIC_LADDER_SCHEDULER_BATCH_LIMIT', 100),
-            scheduler_max_pending=_env_int(
-                'PUBLIC_LADDER_SCHEDULER_MAX_PENDING', 8),
-            scheduler_pending_expiry_minutes=_env_int(
-                'PUBLIC_LADDER_SCHEDULER_PENDING_EXPIRY_MINUTES', 60),
-            scheduler_interval_seconds=_env_int(
-                'PUBLIC_LADDER_SCHEDULER_INTERVAL_SECONDS', 0, minimum=0),
-        )
-
-    def rounds_for(self, division):
-        return self.main_rounds if division == DIVISION_MAIN \
-            else self.access_rounds
-
-    def to_dict(self):
-        return {
-            'main_cap': self.main_cap,
-            'promotion_count': self.promotion_count,
-            'promotion_interval_days': self.promotion_interval_days,
-            'access_rounds': self.access_rounds,
-            'main_rounds': self.main_rounds,
-            'battles_per_pairing': self.battles_per_pairing,
-            'scheduler_batch_limit': self.scheduler_batch_limit,
-            'scheduler_max_pending': self.scheduler_max_pending,
-            'scheduler_pending_expiry_minutes':
-                self.scheduler_pending_expiry_minutes,
-            'scheduler_interval_seconds': self.scheduler_interval_seconds,
-        }
 
 
 class PublicLadderEntry(db.Model):
@@ -818,14 +746,29 @@ def init_scheduler_loop(app, producer):
     interval = config.scheduler_interval_seconds
     if interval <= 0:
         return None
+    owner = uuid4().hex
+    was_leader = False
 
     def loop():
+        nonlocal was_leader
         while True:
             started = time.monotonic()
             try:
                 with app.app_context():
-                    run_promotion(config=config)
-                    schedule_battles(producer, config=config)
+                    # Exactly one instance ticks (#102): DB leader
+                    # lock, renewed each tick, TTL covers a slow tick.
+                    from championship_service.infra.leader_lock import (
+                        acquire_or_renew)
+                    leader = acquire_or_renew(
+                        'public-ladder-scheduler', owner,
+                        ttl_seconds=max(180, interval * 3))
+                    if leader != was_leader:
+                        logger.info(
+                            'Public ladder scheduler leader=%s', leader)
+                    was_leader = leader
+                    if leader:
+                        run_promotion(config=config)
+                        schedule_battles(producer, config=config)
             except Exception:
                 logger.exception('Public ladder scheduler tick failed')
             elapsed = time.monotonic() - started
