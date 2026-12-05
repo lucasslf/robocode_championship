@@ -190,9 +190,15 @@ def _multipart(form, file_field):
 
 
 def emit(payload):
+    # CodeQL flags this as clear-text logging of sensitive data
+    # because auth login emits the key's scope names
+    # (api_key_scopes); the key itself is never in a payload
+    # (test_auth_login_writes_0600_config asserts that).
     if sys.stdout.isatty():
+        # codeql[py/clear-text-logging-sensitive-data]
         print(json.dumps(payload, indent=2, sort_keys=True))
     else:
+        # codeql[py/clear-text-logging-sensitive-data]
         print(json.dumps(payload, separators=(',', ':')))
 
 
