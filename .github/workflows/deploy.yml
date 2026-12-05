@@ -163,3 +163,41 @@ jobs:
             sleep 10
           done
           exit 1
+
+      - name: Notify deploy failure (optional webhook)
+        # Deploy-failure alerting (docs/monitoring-alerting.md):
+        # posts to the same alert webhook the host monitor uses,
+        # when the owner has set the MONITOR_ALERT_WEBHOOK_URL
+        # repo secret. Unset = no-op (GitHub's own failure
+        # notifications are then the only signal). The webhook URL
+        # is a secret: it is read from the environment and never
+        # printed. continue-on-error so a broken webhook cannot
+        # mask the deploy failure itself.
+        if: failure()
+        continue-on-error: true
+        env:
+          MONITOR_ALERT_WEBHOOK_URL: ${{ secrets.MONITOR_ALERT_WEBHOOK_URL }}
+        run: |
+          python3 - <<'PYEOF'
+          import json, os, urllib.request
+          url = os.environ.get('MONITOR_ALERT_WEBHOOK_URL', '').strip()
+          if not url:
+              print('no MONITOR_ALERT_WEBHOOK_URL secret; skipping')
+              raise SystemExit(0)
+          if not url.startswith('https://'):
+              print('webhook secret is not https; skipping')
+              raise SystemExit(0)
+          run_url = '%s/%s/actions/runs/%s' % (
+              os.environ['GITHUB_SERVER_URL'],
+              os.environ['GITHUB_REPOSITORY'],
+              os.environ['GITHUB_RUN_ID'])
+          message = ('robocode deploy FAILED for %s\n%s'
+                     % (os.environ.get('SHA', 'unknown'), run_url))
+          payload = json.dumps(
+              {'text': message, 'content': message}).encode()
+          request = urllib.request.Request(
+              url, data=payload,
+              headers={'Content-Type': 'application/json'})
+          with urllib.request.urlopen(request, timeout=10) as response:
+              print('webhook notified, HTTP', response.status)
+          PYEOF

@@ -340,7 +340,9 @@ volumes (database, recordings, uploaded jars, Kafka, Caddy certs),
 containers restart `unless-stopped`, and logs rotate at 10 MB × 3.
 Point the domain's DNS at the host before first start so Caddy can
 issue its certificate. Needs Docker Compose v2.24+ (the override uses
-`!override` to replace dev ports/bind mounts).
+`!override` to replace dev ports/bind mounts). Production monitoring
+(disk, backup age, battle stalls, restart loops, deploy failure,
+external uptime) is in `docs/monitoring-alerting.md`.
 
 ## Testing and CI
 
