@@ -1,5 +1,7 @@
 package lucasslf.battle_service.domain;
 
+import org.springframework.data.annotation.PersistenceCreator;
+
 import java.net.URL;
 import java.util.UUID;
 
@@ -16,6 +18,9 @@ public class Robot {
         this(id, name, url, null);
     }
 
+    // PersistenceCreator: Robot is a Mongo document; with two
+    // constructors Spring Data needs to know which one to use.
+    @PersistenceCreator
     public Robot(UUID id, String name, String url, String jarSha256) {
         this.id = id;
         this.name = name;
