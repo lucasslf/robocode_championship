@@ -2462,9 +2462,18 @@ final class RecordingValidator {
             for (int i = 0; i < details.size(); i++) {
                 JsonNode detail = details.get(i);
                 checkKnownFields(detail,
-                        Set.of("name", "version", "displayName"),
+                        Set.of("identity", "name", "version", "displayName"),
                         "participantDetails", line);
                 String participant = expectedParticipants.get(i);
+                JsonNode identityNode = detail.path("identity");
+                if (!identityNode.isMissingNode()
+                        && !participant.equals(
+                                identityNode.asText(null))) {
+                    throw fail(line, "participantDetails identity "
+                            + identityNode.asText(null)
+                            + " does not match participant "
+                            + participant);
+                }
                 String name = text(detail, "name");
                 String suffix = "#" + (i + 1);
                 String classname = participant.endsWith(suffix)
