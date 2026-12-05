@@ -20,8 +20,11 @@ matters for what comes next):
 - Obfuscated or encrypted payloads decrypted at runtime are invisible.
 - Pure-computation abuse (spin loops, huge plain allocations) is
   not detectable here. Thread creation is denylisted by reference
-  (``java/lang/Thread``, executors, timers, parallel streams), but
-  that only sees literal references, like everything else here.
+  (``java/lang/Thread``, executors, timers, parallel streams, the
+  ForkJoin common-pool doors in ``StreamSupport`` /
+  ``ConcurrentHashMap`` bulk operations, ``EventQueue``, and
+  declared ``finalize()``), but that only sees literal references,
+  like everything else here.
 - Logic-level cheating that stays inside the public Robocode API is
   out of scope.
 The runtime backstop is the engine's allowlist classloader
@@ -118,10 +121,17 @@ _DENYLIST_CLASSES = frozenset({
     # locks and atomics stay allowed; anything that starts work on
     # another thread is denied (see _is_denied_class for the
     # Executor*/ForkJoin* family in java/util/concurrent).
+    # StreamSupport's only factories take a parallel flag and run
+    # on the ForkJoin common pool when it is set (the descriptor
+    # cannot distinguish true from false, so the class goes);
+    # EventQueue.invokeLater runs robot code on the AWT dispatch
+    # thread. Both escape the robot thread-group CPU accounting.
     'java/lang/Thread',
     'java/lang/ThreadGroup',
     'java/util/Timer',
     'java/util/TimerTask',
+    'java/util/stream/StreamSupport',
+    'java/awt/EventQueue',
     'java/lang/Process',
     'java/lang/ProcessBuilder',
     'java/lang/ProcessHandle',
@@ -317,6 +327,23 @@ _LEGACY_IMPORT_WAIVED_MEMBER_DESCRIPTORS = frozenset(
 )
 
 
+# ConcurrentHashMap bulk operations (forEach/search/reduce and the
+# Key/Value/Entry and ToDouble/Long/Int variants) take a
+# parallelism threshold as their first argument and run on the
+# ForkJoin common pool past it — uncharged CPU outside the robot's
+# thread group. The threshold-first descriptor '(J...' is what
+# separates them from the sequential Map operations
+# (forEach(BiConsumer), replaceAll, compute*), which stay allowed.
+_CONCURRENT_HASH_MAP = 'java/util/concurrent/ConcurrentHashMap'
+_CHM_BULK_MEMBER_PREFIXES = ('forEach', 'search', 'reduce')
+
+
+def _is_chm_bulk_member(member, descriptor):
+    """True if name+descriptor spell a CHM bulk operation."""
+    return (descriptor.startswith('(J')
+            and member.startswith(_CHM_BULK_MEMBER_PREFIXES))
+
+
 def _denied_member(owner, member, descriptor):
     """True if a member reference is a rejection.
 
@@ -339,6 +366,28 @@ def _denied_member(owner, member, descriptor):
         return True
     if member == 'parallel' and owner.startswith('java/util/stream/'):
         return True
+    if owner == _CONCURRENT_HASH_MAP \
+            and _is_chm_bulk_member(member, descriptor):
+        return True
+    return False
+
+
+def _inherits_concurrent_hash_map(owner, parsed_by_name):
+    """True if a jar class inherits ConcurrentHashMap.
+
+    A subclass calling the inherited bulk operation names itself
+    as the member owner (``this.forEach(1, ...)``), so the direct
+    owner check in _denied_member would miss it; walk the jar's
+    superclass chain to the JDK class.
+    """
+    seen = set()
+    current = owner.split('$', 1)[0]
+    while current in parsed_by_name and current not in seen:
+        seen.add(current)
+        super_name = parsed_by_name[current].super_name
+        if super_name == _CONCURRENT_HASH_MAP:
+            return True
+        current = super_name
     return False
 
 
@@ -850,6 +899,16 @@ def _scan_jar_bytes(data, legacy_import=False):
                 # JDK SPI: trusted code (ServiceLoader, charset /
                 # image providers) instantiates providers by name.
                 findings.append(f'SPI service entry {name!r}')
+            if name.lower() == 'meta-inf/index.list':
+                # Jar index: URLClassLoader historically honoured
+                # it by adding the indexed (sibling/absolute) jars
+                # to the search path — unscanned code, same as
+                # manifest Class-Path. Ignored at runtime since
+                # JDK 18 (probe-verified on Temurin 21), but the
+                # jar-only invariant should not depend on that.
+                findings.append(
+                    f'jar index entry {name!r} would load '
+                    'unscanned code')
             if name.lower().endswith(_NATIVE_EXTENSIONS):
                 findings.append(f'native library entry {name!r}')
             if name.startswith((
@@ -998,6 +1057,7 @@ def _scan_jar_bytes(data, legacy_import=False):
         if findings:
             return findings
 
+        parsed_by_name = {info.name: info for info in parsed.values()}
         for entry, info in sorted(parsed.items()):
             for cls in sorted(info.classes):
                 if legacy_import and cls.split('$', 1)[0] \
@@ -1012,6 +1072,11 @@ def _scan_jar_bytes(data, legacy_import=False):
                         in _LEGACY_IMPORT_WAIVED_MEMBER_DESCRIPTORS):
                     continue
                 denied = _denied_member(cls, member, descriptor)
+                if not denied \
+                        and _is_chm_bulk_member(member, descriptor) \
+                        and _inherits_concurrent_hash_map(
+                            cls, parsed_by_name):
+                    denied = True
                 if denied == 'descriptor':
                     findings.append(
                         f'references {cls}.{member}{descriptor}')
@@ -1021,6 +1086,15 @@ def _scan_jar_bytes(data, legacy_import=False):
                 findings.append(
                     f'declares native method {native} in {info.name}'
                 )
+            # A declared finalize() runs on the JVM Finalizer
+            # thread — robot code outside its thread group and
+            # CPU accounting, persisting across turns. Never
+            # waived for legacy imports (thread escape, not a
+            # data-file use).
+            if any(name == 'finalize' and descriptor == '()V'
+                   for _access, name, descriptor in info.methods):
+                findings.append(
+                    f'declares finalize() in {info.name}')
         return findings
 
 

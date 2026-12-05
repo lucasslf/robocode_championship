@@ -190,6 +190,30 @@ class SandboxBattleRunnerTest {
         assertTrue(command.contains("-Xmx512m"), command.toString());
         assertTrue(command.contains("-XX:TieredStopAtLevel=1"),
                 command.toString());
+        // Security properties (#148) are hardcoded, not tuning
+        // flags: common-pool parallelism 1 and headless AWT.
+        assertTrue(command.contains(
+                        "-Djava.util.concurrent.ForkJoinPool"
+                                + ".common.parallelism=1"),
+                command.toString());
+        assertTrue(command.contains("-Djava.awt.headless=true"),
+                command.toString());
+        assertTrue(command.indexOf("-Djava.awt.headless=true")
+                < command.indexOf("-jar"), command.toString());
+        // ... and BATTLE_SANDBOX_JVM_FLAGS=off (empty tuning list)
+        // cannot remove them.
+        List<String> noTuning = SandboxBattleRunner.buildCommand(
+                Path.of("/usr/bin/java"), "512m", List.of(),
+                Path.of("/battle-engine.jar"),
+                tempDir, battleId,
+                Path.of("robots/a.jar"), Path.of("robots/b.jar"),
+                config, null);
+        assertTrue(noTuning.contains(
+                        "-Djava.util.concurrent.ForkJoinPool"
+                                + ".common.parallelism=1"),
+                noTuning.toString());
+        assertTrue(noTuning.contains("-Djava.awt.headless=true"),
+                noTuning.toString());
         // Tuning flags come before -jar, i.e. they are JVM flags,
         // not DemoBattle arguments.
         assertTrue(command.indexOf("-XX:TieredStopAtLevel=1")

@@ -147,6 +147,14 @@ above). Mitigations that raise the bar without closing it:
   code); reject duplicate jar entries at upload (scanner/loader
   parser differential); `robot.classname` must be in the robot's
   own package and extend a robot base class.
+- Thread escapes (#148): scanner + allowlist deny
+  `StreamSupport` (parallel-stream factory) and
+  `java.awt.EventQueue`, scanner member-denies
+  `ConcurrentHashMap` threshold bulk operations and declared
+  `finalize()`, jar `META-INF/INDEX.LIST` is rejected at upload
+  and load like `Class-Path`, and the sandbox JVM hardcodes
+  `ForkJoinPool.common.parallelism=1` + `java.awt.headless=true`
+  (not removable via the tuning-flags env).
 - Engine invariant assertions each turn (energy deltas only from
   known causes, etc.) as detection speed bumps.
 - Recording validation, statistical audits, anomaly monitoring,
