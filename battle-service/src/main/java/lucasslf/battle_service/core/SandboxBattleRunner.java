@@ -9,6 +9,7 @@ import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.RandomAccessFile;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileStore;
 import java.nio.file.Files;
@@ -1374,16 +1375,21 @@ final class SandboxBattleRunner {
     static final class UidPool {
         private final int base;
         private final boolean[] leased;
+        // UIDs whose processes could not be confirmed dead (#162):
+        // never leased again in this process, so a survivor cannot
+        // interfere with the next battle on the same UID.
+        private final boolean[] quarantined;
 
         UidPool(int base, int count) {
             this.base = base;
             this.leased = new boolean[count];
+            this.quarantined = new boolean[count];
         }
 
         synchronized UidLease lease() throws InterruptedException {
             while (true) {
                 for (int i = 0; i < leased.length; i++) {
-                    if (!leased[i]) {
+                    if (!leased[i] && !quarantined[i]) {
                         leased[i] = true;
                         return new UidLease(this, base + i);
                     }
@@ -1398,6 +1404,24 @@ final class SandboxBattleRunner {
                 leased[index] = false;
                 notifyAll();
             }
+        }
+
+        synchronized void quarantine(int uid) {
+            int index = uid - base;
+            if (index >= 0 && index < leased.length) {
+                leased[index] = false;
+                quarantined[index] = true;
+                System.err.println("WARNING: sandbox uid " + uid
+                        + " quarantined; it will not be leased again"
+                        + " by this runner");
+                notifyAll();
+            }
+        }
+
+        synchronized boolean isQuarantined(int uid) {
+            int index = uid - base;
+            return index >= 0 && index < quarantined.length
+                    && quarantined[index];
         }
 
         synchronized int leasedCount() {
@@ -1426,6 +1450,14 @@ final class SandboxBattleRunner {
             if (!closed) {
                 closed = true;
                 pool.release(uid);
+            }
+        }
+
+        /** Release into quarantine instead of back to the pool. */
+        synchronized void quarantine() {
+            if (!closed) {
+                closed = true;
+                pool.quarantine(uid);
             }
         }
     }
@@ -1571,7 +1603,7 @@ final class SandboxBattleRunner {
             List<BattleResult> stdoutResults;
             try {
                 stdoutResults = parseResults(
-                        Files.readAllLines(stdoutFile, StandardCharsets.UTF_8),
+                        readLinesCapped(stdoutFile, MAX_STDOUT_BYTES),
                         battleId);
             } catch (IOException e) {
                 // Extra/missing/garbled result lines after start:
@@ -1610,15 +1642,22 @@ final class SandboxBattleRunner {
             // only with a unique lease (pool size >= 2); with a
             // single shared UID it could kill another battle, so
             // degraded mode relies on process-group cleanup alone.
+            int survivors = 0;
             if (lease != null && plan.sandboxUidCount() >= 2) {
-                killProcessesWithUid(lease.uid);
+                survivors = killProcessesWithUid(lease.uid);
                 cleanupSandboxOwnedFiles(lease.uid);
             }
             if (tempDir != null) {
                 deleteRecursively(tempDir);
             }
             if (lease != null) {
-                lease.close();
+                // Survivors could not be confirmed dead (#162):
+                // never hand this UID to another battle.
+                if (survivors > 0) {
+                    lease.quarantine();
+                } else {
+                    lease.close();
+                }
             }
         }
     }
@@ -1860,33 +1899,53 @@ final class SandboxBattleRunner {
                         && text.charAt(length) != '#';
     }
 
-    private static String readTail(Path file, int maxBytes) {
+    /**
+     * Last {@code maxBytes} of a file, seek-read (#162): poll caps
+     * are 16 MiB but prlimit fsize is 256 MiB, so a flood between
+     * polls must not land whole in supervisor heap.
+     */
+    static String readTail(Path file, int maxBytes) {
         try {
             if (file == null || !Files.exists(file)) {
                 return "";
             }
-            byte[] bytes = Files.readAllBytes(file);
-            int from = Math.max(0, bytes.length - maxBytes);
-            return new String(bytes, from, bytes.length - from,
-                    StandardCharsets.UTF_8);
+            long size = Files.size(file);
+            int length = (int) Math.min(size, maxBytes);
+            byte[] bytes = new byte[length];
+            try (RandomAccessFile raf =
+                    new RandomAccessFile(file.toFile(), "r")) {
+                raf.seek(size - length);
+                raf.readFully(bytes);
+            }
+            return new String(bytes, StandardCharsets.UTF_8);
         } catch (IOException e) {
             return "";
         }
     }
 
-    private static String lastLine(Path file) {
-        if (file == null || !Files.exists(file)) {
-            return null;
+    /** Lines of a file at most {@code maxBytes}, else IOException. */
+    static List<String> readLinesCapped(Path file, long maxBytes)
+            throws IOException {
+        long size = Files.size(file);
+        if (size > maxBytes) {
+            throw new IOException(file.getFileName() + " is " + size
+                    + " bytes, over the " + maxBytes + " byte cap");
         }
+        return Files.readAllLines(file, StandardCharsets.UTF_8);
+    }
+
+    private static String lastLine(Path file) {
+        // Bounded tail (#162): the recording can be 256 MiB and a
+        // single line unbounded; a robot_error event line is far
+        // below this tail. A partial first line in the tail is
+        // only used when it is also the last, and then JSON
+        // parsing simply fails into unattributable.
+        String tail = readTail(file, 1024 * 1024);
         String last = null;
-        try (Stream<String> lines = Files.lines(file, StandardCharsets.UTF_8)) {
-            for (String line : (Iterable<String>) lines::iterator) {
-                if (!line.isBlank()) {
-                    last = line;
-                }
+        for (String line : tail.split("\n")) {
+            if (!line.isBlank()) {
+                last = line.strip();
             }
-        } catch (IOException | RuntimeException e) {
-            return last;
         }
         return last;
     }
@@ -2089,7 +2148,8 @@ final class SandboxBattleRunner {
                 // files; once a second is plenty next to the tmpfs
                 // cap that bounds total writes between checks.
                 if (++tick % 4 == 0
-                        && diskUsageExceeded(workDir, maxDiskBytes)) {
+                        && diskUsageExceeded(workDir, maxDiskBytes,
+                                sandboxUid)) {
                     diskQuotaExceeded = true;
                     killProcessTree(process, processGroup, sandboxUid);
                     break;
@@ -2114,7 +2174,7 @@ final class SandboxBattleRunner {
         // temp dir are released.
         cleanupRemainingDescendants(process, processGroup, sandboxUid);
         if (!diskQuotaExceeded
-                && diskUsageExceeded(workDir, maxDiskBytes)) {
+                && diskUsageExceeded(workDir, maxDiskBytes, sandboxUid)) {
             diskQuotaExceeded = true;
         }
         return new ProcessOutcome(process.exitValue(), timedOut,
@@ -2320,36 +2380,47 @@ final class SandboxBattleRunner {
     /**
      * Final UID sweep before a lease is released: kill anything
      * still running as the leased UID (e.g. a daemon that
-     * setsid'd out of the battle's process group). Only safe
-     * with a unique lease; run() gates on pool size >= 2.
+     * setsid'd out of the battle's process group), looping until
+     * none are alive (#162): a process forking during one sweep
+     * could survive it and live into the next lease of the UID.
+     * Returns how many processes are still alive after bounded
+     * rounds; the caller quarantines the lease when that is
+     * non-zero. Only safe with a unique lease; run() gates on
+     * pool size >= 2.
      */
     static int killProcessesWithUid(int uid) {
-        List<ProcessHandle> handles = processesWithUid(uid);
-        if (handles.isEmpty()) {
+        int initial = processesWithUid(uid).size();
+        if (initial == 0) {
             return 0;
         }
-        System.err.println("WARNING: " + handles.size()
+        System.err.println("WARNING: " + initial
                 + " process(es) still running as sandbox uid " + uid
                 + " after battle; killing them");
-        for (ProcessHandle handle : handles) {
-            handle.destroy();
-        }
-        long deadlineNanos = System.nanoTime()
-                + TimeUnit.SECONDS.toNanos(2);
-        while (System.nanoTime() < deadlineNanos
-                && handles.stream()
-                        .anyMatch(SandboxBattleRunner::isProcessAlive)) {
-            try {
-                Thread.sleep(50);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                break;
+        for (int round = 0; round < 3; round++) {
+            List<ProcessHandle> handles = processesWithUid(uid);
+            if (handles.isEmpty()) {
+                return 0;
+            }
+            for (ProcessHandle handle : handles) {
+                if (round == 0) {
+                    handle.destroy();
+                } else {
+                    handle.destroyForcibly();
+                }
+            }
+            long deadlineNanos = System.nanoTime()
+                    + TimeUnit.SECONDS.toNanos(2);
+            while (System.nanoTime() < deadlineNanos
+                    && !processesWithUid(uid).isEmpty()) {
+                try {
+                    Thread.sleep(50);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return processesWithUid(uid).size();
+                }
             }
         }
-        for (ProcessHandle handle : processesWithUid(uid)) {
-            handle.destroyForcibly();
-        }
-        return handles.size();
+        return processesWithUid(uid).size();
     }
 
     private static List<ProcessHandle> processesWithUid(int uid) {
@@ -2429,6 +2500,19 @@ final class SandboxBattleRunner {
      * followed; files vanishing mid-walk are ignored.
      */
     static boolean diskUsageExceeded(Path dir, long maxBytes) {
+        return diskUsageExceeded(dir, maxBytes, null);
+    }
+
+    /**
+     * Temp-dir quota plus, when a UID is leased, bytes the sandbox
+     * wrote outside its temp dir into the shared scratch areas
+     * (/tmp, /dev/shm) (#162): the quota walk alone never saw
+     * those, so a file-capable robot could fill the shared tmpfs
+     * uncounted. Scratch entries inside the temp dir are already
+     * counted by the walk and skipped here.
+     */
+    static boolean diskUsageExceeded(Path dir, long maxBytes,
+                                     Integer sandboxUid) {
         long total = 0;
         int entries = 0;
         try (Stream<Path> walk = Files.walk(dir)) {
@@ -2458,7 +2542,75 @@ final class SandboxBattleRunner {
         } catch (Exception e) {
             return false;
         }
+        if (sandboxUid != null) {
+            total += scratchBytesOwnedBy(sandboxUid, dir,
+                    maxBytes - total);
+            if (total > maxBytes) {
+                return true;
+            }
+        }
         return total > maxBytes;
+    }
+
+    /**
+     * Regular-file bytes owned by {@code uid} under /tmp and
+     * /dev/shm, excluding {@code excludeDir} (the battle temp dir,
+     * counted by the quota walk). Stops early past {@code budget}.
+     */
+    static long scratchBytesOwnedBy(int uid, Path excludeDir,
+                                    long budget) {
+        long total = 0;
+        Path excluded = excludeDir == null ? null
+                : excludeDir.toAbsolutePath().normalize();
+        for (Path scratch : List.of(Path.of("/tmp"), Path.of("/dev/shm"))) {
+            List<Path> topLevel;
+            try (Stream<Path> entries = Files.list(scratch)) {
+                topLevel = entries.toList();
+            } catch (Exception e) {
+                continue;
+            }
+            for (Path entry : topLevel) {
+                Path absolute = entry.toAbsolutePath().normalize();
+                if (excluded != null && (absolute.equals(excluded)
+                        || excluded.startsWith(absolute))) {
+                    continue;
+                }
+                try {
+                    Object owner = Files.getAttribute(entry,
+                            "unix:uid", LinkOption.NOFOLLOW_LINKS);
+                    if (!Integer.valueOf(uid).equals(owner)) {
+                        continue;
+                    }
+                } catch (Exception ignored) {
+                    continue;
+                }
+                try (Stream<Path> walk = Files.walk(entry)) {
+                    var iterator = walk
+                            .limit(MAX_BATTLE_DISK_ENTRIES + 1L)
+                            .iterator();
+                    while (iterator.hasNext()) {
+                        Path path = iterator.next();
+                        try {
+                            BasicFileAttributes attributes =
+                                    Files.readAttributes(path,
+                                            BasicFileAttributes.class,
+                                            LinkOption.NOFOLLOW_LINKS);
+                            if (attributes.isRegularFile()) {
+                                total += attributes.size();
+                                if (total > budget) {
+                                    return total;
+                                }
+                            }
+                        } catch (IOException ignored) {
+                            // Vanished mid-walk.
+                        }
+                    }
+                } catch (Exception ignored) {
+                    // Entry vanished or unreadable.
+                }
+            }
+        }
+        return total;
     }
 
     private static long sizeOf(Path file) {
@@ -2470,21 +2622,14 @@ final class SandboxBattleRunner {
     }
 
     private static String stderrSuffix(Path stderrFile) {
-        try {
-            if (!Files.exists(stderrFile)) {
-                return "";
-            }
-            String stderr = Files.readString(stderrFile, StandardCharsets.UTF_8);
-            if (stderr.isBlank()) {
-                return "";
-            }
-            if (stderr.length() > STDERR_LOG_CHARS) {
-                stderr = stderr.substring(stderr.length() - STDERR_LOG_CHARS);
-            }
-            return "; sandbox stderr (tail): " + stderr.strip();
-        } catch (IOException e) {
+        String stderr = readTail(stderrFile, STDERR_LOG_CHARS * 4);
+        if (stderr.isBlank()) {
             return "";
         }
+        if (stderr.length() > STDERR_LOG_CHARS) {
+            stderr = stderr.substring(stderr.length() - STDERR_LOG_CHARS);
+        }
+        return "; sandbox stderr (tail): " + stderr.strip();
     }
 
     private static void deleteRecursively(Path dir) {

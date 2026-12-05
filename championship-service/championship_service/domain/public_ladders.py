@@ -648,8 +648,13 @@ def schedule_battles(producer, config=None, limit=None, sync=True):
     # legit queued 35-round battles expire before they finish.
     stale_before = _utcnow() - timedelta(
         minutes=config.scheduler_pending_expiry_minutes)
+    # Public-ladder battles only (ladder_contexts set, #155): a
+    # private ladder's battles legitimately queue far longer than
+    # the public expiry, and expiring their records here failed
+    # private ladders whose battles were still queued.
     expired = BattleResultRecord.query.filter(
         BattleResultRecord.status == 'pending',
+        BattleResultRecord.ladder_contexts.isnot(None),
         BattleResultRecord.created_at.isnot(None),
         BattleResultRecord.created_at < stale_before).update(
             {'status': 'failed'}, synchronize_session=False)
@@ -663,8 +668,12 @@ def schedule_battles(producer, config=None, limit=None, sync=True):
     # scheduler ticking every minute, topping up to max_pending
     # keeps workers busy back-to-back without flooding Kafka/the
     # executor queue (the overload mode bounded in PR #59).
-    pending = BattleResultRecord.query.filter_by(
-        status='pending').count()
+    # Count public battles only (#155): private/agent pendings are
+    # bounded by their own budgets and must not starve public
+    # scheduling to zero while their queue drains.
+    pending = BattleResultRecord.query.filter(
+        BattleResultRecord.status == 'pending',
+        BattleResultRecord.ladder_contexts.isnot(None)).count()
     limit = min(limit, max(0, config.scheduler_max_pending - pending))
     plan = plan_battles(config, limit)
 

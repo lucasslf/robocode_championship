@@ -325,6 +325,59 @@ class TestCredentialLifecycle:
             'new_password': 'another-password-123'})
         assert resp.status_code == 403
 
+    def test_password_change_revokes_api_keys(self, client):
+        # #162: credential rotation kills a stolen key too.
+        body = _register_player(client)
+        headers = {'Authorization': 'Bearer ' + body['token']}
+        created = client.post(
+            '/auth/api-keys', json={'name': 'ci'}, headers=headers)
+        assert created.status_code == 201
+        key = created.get_json()['api_key']
+        assert client.get(
+            '/auth/me', headers={'X-Api-Key': key}).status_code == 200
+        resp = client.post(
+            '/auth/password',
+            json={'current_password': PLAYER_PASSWORD,
+                  'new_password': 'new-player-password-1'},
+            headers=headers)
+        assert resp.status_code == 200, resp.data
+        assert client.get(
+            '/auth/me', headers={'X-Api-Key': key}).status_code == 401
+
+    def test_change_password_rate_limited(self, client, monkeypatch):
+        monkeypatch.setenv('CHANGE_PASSWORD_RATE_LIMIT_PER_HOUR', '2')
+        body = _register_player(client)
+        headers = {'Authorization': 'Bearer ' + body['token']}
+        for _ in range(2):
+            resp = client.post(
+                '/auth/password',
+                json={'current_password': 'wrong-password-1',
+                      'new_password': 'new-player-password-1'},
+                headers=headers)
+            assert resp.status_code == 401
+        resp = client.post(
+            '/auth/password',
+            json={'current_password': PLAYER_PASSWORD,
+                  'new_password': 'new-player-password-1'},
+            headers=headers)
+        assert resp.status_code == 429
+
+    def test_invite_expiry_bounded(self, client):
+        headers = {'Authorization': 'Bearer ' + _admin_token(client)}
+        for bad in (0, -1, 366, 10 ** 9, '7'):
+            resp = client.post(
+                '/auth/invites', json={'expires_in_days': bad},
+                headers=headers)
+            assert resp.status_code == 400, (bad, resp.data)
+
+    def test_invalid_api_key_does_not_mask_jwt(self, client):
+        body = _register_player(client)
+        resp = client.get('/auth/me', headers={
+            'X-Api-Key': 'rck_stale',
+            'Authorization': 'Bearer ' + body['token']})
+        assert resp.status_code == 200
+        assert resp.get_json()['auth_method'] == 'jwt'
+
     def test_invite_expires_by_default(self, client):
         resp = client.post(
             '/auth/invites', json={},

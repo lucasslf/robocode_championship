@@ -151,4 +151,27 @@ class RobotDownloaderTest {
                     "temp download file must be cleaned up");
         }
     }
+
+    /** #162: jar cache evicts oldest jars over the byte cap, but
+     * never the just-downloaded or recently touched ones. */
+    @Test
+    void evictsOldestCachedJarsOverCap(@TempDir Path dir)
+            throws Exception {
+        Path old = dir.resolve("old_1.0.jar");
+        Path recent = dir.resolve("recent_1.0.jar");
+        Path keep = dir.resolve("keep_1.0.jar");
+        for (Path jar : java.util.List.of(old, recent, keep)) {
+            Files.write(jar, new byte[100]);
+        }
+        var longAgo = java.nio.file.attribute.FileTime.from(
+                java.time.Instant.now().minus(
+                        java.time.Duration.ofDays(2)));
+        Files.setLastModifiedTime(old, longAgo);
+        Files.setLastModifiedTime(keep, longAgo);
+
+        RobotDownloader.evictOldestJars(dir, 250, keep);
+        assertFalse(Files.exists(old));
+        assertTrue(Files.exists(recent));
+        assertTrue(Files.exists(keep));
+    }
 }

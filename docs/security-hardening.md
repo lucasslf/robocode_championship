@@ -8,8 +8,15 @@ Adversarial review 2026-12-04, security findings 12/13/15.
   (caddy↔web), `backend` (web/championship→APIs), `events` (Kafka),
   `db` (robot-service↔MySQL only), `mongo` (battle roles↔Mongo
   only), `jars` (runner→robot-service jar fetch; runner cannot reach
-  web/championship), `egress` (battle roles→S3/IMDS). All except
-  `frontend`/`egress` are `internal: true`; a dev-only
+  web/championship), `egress` (battle roles→S3/IMDS),
+  `caddy-egress` (caddy only, ACME/inbound). All except
+  `egress`/`caddy-egress` are `internal: true` — including
+  `frontend`, so web has no egress and cannot reach IMDS (#155);
+  the deploy host firewall (`scripts/deploy-host.sh`,
+  `ROBOCODE-IMDS` chain in `DOCKER-USER`) additionally drops
+  container traffic to 169.254.169.254 / fd00:ec2::254 except
+  from the battle `egress` subnet, and the deploy health check
+  verifies web cannot reach IMDS. A dev-only
   `host-access` network keeps published ports reachable locally
   and is removed by the prod override (`!override`). A compromised container
   reaches only what it needs.

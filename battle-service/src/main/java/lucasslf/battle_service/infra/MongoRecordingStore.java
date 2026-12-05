@@ -177,7 +177,24 @@ public class MongoRecordingStore implements RecordingStore {
     }
 
     @Override
+    public void deleteQuarantine(UUID battleId) {
+        mongoTemplate.remove(
+                new Query(Criteria.where("battleId")
+                        .is(QUARANTINE_PREFIX + battleId)),
+                COLLECTION);
+    }
+
+    @Override
+    public List<RecordingInfo> listQuarantine() {
+        return listByKind(true);
+    }
+
+    @Override
     public List<RecordingInfo> list() {
+        return listByKind(false);
+    }
+
+    private List<RecordingInfo> listByKind(boolean quarantine) {
         // Earliest event time per battle; legacy documents without
         // createdAt fall back to their ObjectId timestamp ($toDate).
         // Raw pipeline stages: the typed aggregation DSL has no
@@ -196,8 +213,14 @@ public class MongoRecordingStore implements RecordingStore {
         List<RecordingInfo> recordings = new ArrayList<>();
         for (Document doc : results.getMappedResults()) {
             String battleId = String.valueOf(doc.get("_id"));
-            if (battleId.startsWith(QUARANTINE_PREFIX)) {
+            boolean quarantined =
+                    battleId.startsWith(QUARANTINE_PREFIX);
+            if (quarantined != quarantine) {
                 continue;
+            }
+            if (quarantined) {
+                battleId = battleId.substring(
+                        QUARANTINE_PREFIX.length());
             }
             Object createdAt = doc.get("createdAt");
             Instant instant = createdAt instanceof Date date

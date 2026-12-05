@@ -27,9 +27,12 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.ExecutorService;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.Executors;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 @Component
 @lucasslf.battle_service.RunnerRole
@@ -82,26 +85,89 @@ public class BattleManager {
      * the wait; the production defaults must stay as set here.
      */
     /**
-     * Battles run on a bounded pool: the scheduler can emit many
-     * BattleCreated events at once, and one thread per battle let
-     * dozens run concurrently on the 2-vCPU host (load 22, GC
-     * thrashing, recording endpoint starved). Extra battles queue.
-     * BATTLE_CONCURRENCY overrides the default of 2.
+     * Battles run on a bounded pool with a bounded queue (#155):
+     * the scheduler can emit many BattleCreated events at once, and
+     * one thread per battle let dozens run concurrently on the
+     * 2-vCPU host (load 22, GC thrashing, recording endpoint
+     * starved). Extra battles queue up to BATTLE_QUEUE_CAPACITY
+     * (default 512, matching championship-service's global pending
+     * cap); beyond that the battle is rejected loudly instead of
+     * queueing unboundedly in heap. BATTLE_CONCURRENCY overrides
+     * the pool size default of 2.
      */
-    private final ExecutorService battleExecutor = Executors.newFixedThreadPool(
-            Math.max(1, Integer.parseInt(
-                    System.getenv().getOrDefault("BATTLE_CONCURRENCY", "2"))),
-            runnable -> {
-                Thread thread = new Thread(runnable, "battle-worker");
-                thread.setDaemon(true);
-                return thread;
-            });
+    private final ExecutorService battleExecutor = newBattleExecutor(
+            envInt("BATTLE_CONCURRENCY", 2),
+            envInt("BATTLE_QUEUE_CAPACITY", 512));
 
-    // Battle ids already accepted by this process: a duplicate
-    // BattleCreated delivery must not run (and record) the same
-    // battle twice.
-    private final java.util.Set<UUID> seenBattles =
-            ConcurrentHashMap.newKeySet();
+    static ExecutorService newBattleExecutor(
+            int concurrency, int queueCapacity) {
+        int threads = Math.max(1, concurrency);
+        return new ThreadPoolExecutor(
+                threads, threads, 0L, TimeUnit.MILLISECONDS,
+                new ArrayBlockingQueue<>(Math.max(1, queueCapacity)),
+                runnable -> {
+                    Thread thread = new Thread(runnable, "battle-worker");
+                    thread.setDaemon(true);
+                    return thread;
+                },
+                new ThreadPoolExecutor.AbortPolicy());
+    }
+
+    private static int envInt(String name, int fallback) {
+        try {
+            return Integer.parseInt(
+                    System.getenv().getOrDefault(name, "")
+                            .trim());
+        } catch (NumberFormatException e) {
+            return fallback;
+        }
+    }
+
+    // Battle ids already accepted by this process, with acceptance
+    // time: a duplicate BattleCreated delivery must not run (and
+    // record) the same battle twice. Bounded (#155): entries older
+    // than the TTL expire and the map is capped, so a long-lived
+    // runner does not leak one entry per battle forever. The
+    // championship recorder remains the durable dedupe.
+    private final Map<UUID, Long> seenBattles = new ConcurrentHashMap<>();
+    int maxSeenBattles = 10_000;
+    long seenBattleTtlMillis = Duration.ofHours(24).toMillis();
+
+    /** True when this battle id is new (and now recorded seen). */
+    boolean markSeen(UUID battleId) {
+        long now = System.currentTimeMillis();
+        if (seenBattles.putIfAbsent(battleId, now) != null) {
+            return false;
+        }
+        if (seenBattles.size() > maxSeenBattles) {
+            pruneSeenBattles(now);
+        }
+        return true;
+    }
+
+    private void pruneSeenBattles(long now) {
+        long cutoff = now - seenBattleTtlMillis;
+        seenBattles.entrySet().removeIf(
+                entry -> entry.getValue() < cutoff);
+        while (seenBattles.size() > maxSeenBattles) {
+            UUID oldest = null;
+            long oldestAt = Long.MAX_VALUE;
+            for (Map.Entry<UUID, Long> entry : seenBattles.entrySet()) {
+                if (entry.getValue() < oldestAt) {
+                    oldestAt = entry.getValue();
+                    oldest = entry.getKey();
+                }
+            }
+            if (oldest == null) {
+                break;
+            }
+            seenBattles.remove(oldest);
+        }
+    }
+
+    int seenBattleCount() {
+        return seenBattles.size();
+    }
 
     int robotLookupMaxAttempts = 5;
     long robotLookupRetryDelayMillis = 2000;
@@ -178,7 +244,7 @@ public class BattleManager {
     }
 
     public void runBattle(Battle battle){
-        if (!seenBattles.add(battle.getId())) {
+        if (!markSeen(battle.getId())) {
             System.out.println("Ignoring duplicate battle " + battle.getId());
             return;
         }
@@ -259,20 +325,29 @@ public class BattleManager {
         // were downloaded on RobotCreated). Serialized so concurrent
         // battles sharing a version do not write the same file.
         try {
-            ensureJarDownloaded(robot1);
-            ensureJarDownloaded(robot2);
             // Slice 3: verify jar bytes against the recorded hash
             // before any execution path (sandbox or in-process).
             // The hash on BattleCreated wins (exact version); the
             // repository robot's hash (from RobotCreated) covers
             // legacy battles resolved by lookup.
-            verifyJarHash(robot1, battle.getRobot1JarSha256());
-            verifyJarHash(robot2, battle.getRobot2JarSha256());
+            ensureJarVerified(robot1, battle.getRobot1JarSha256());
+            ensureJarVerified(robot2, battle.getRobot2JarSha256());
         } catch (IOException | RuntimeException e) {
             System.out.println("BATTLE " + battle + " FAILED! " + e.getMessage());
             return;
         }
-        battleExecutor.submit(() -> runBattleExecution(battle, robot1, robot2));
+        try {
+            battleExecutor.submit(
+                    () -> runBattleExecution(battle, robot1, robot2));
+        } catch (RejectedExecutionException e) {
+            // Queue full (#155): drop loudly and forget the id, so
+            // a redelivery/re-emit can retry once the queue drains
+            // instead of being deduped into oblivion. The pending
+            // record stays pending upstream.
+            seenBattles.remove(battle.getId());
+            System.err.println("BATTLE " + battle
+                    + " REJECTED: battle queue full; not queued");
+        }
     }
 
     /**
@@ -409,8 +484,36 @@ public class BattleManager {
                 robot.getName() + " (" + robot.getId() + ")");
     }
 
+    /**
+     * Download (if needed) and hash-verify one jar. A cached jar
+     * that fails verification is evicted and re-downloaded once
+     * (#162): previously the poisoned cache entry failed every
+     * battle for that version until the runner restarted.
+     */
+    static void ensureJarVerified(Robot robot, String battleJarSha256)
+            throws IOException {
+        ensureJarDownloaded(robot);
+        try {
+            verifyJarHash(robot, battleJarSha256);
+        } catch (IOException mismatch) {
+            Path cached = Paths.get(
+                    RobotDownloader.BASE_DIR, robot.getFileName());
+            System.err.println("WARNING: cached jar " + cached
+                    + " failed verification (" + mismatch.getMessage()
+                    + "); evicting and re-downloading once");
+            synchronized (JAR_DOWNLOAD_LOCK) {
+                Files.deleteIfExists(cached);
+            }
+            ensureJarDownloaded(robot);
+            verifyJarHash(robot, battleJarSha256);
+        }
+    }
+
     static void ensureJarDownloaded(Robot robot) {
-        if (Files.exists(Paths.get(RobotDownloader.BASE_DIR, robot.getFileName()))) {
+        Path cached = Paths.get(
+                RobotDownloader.BASE_DIR, robot.getFileName());
+        if (Files.exists(cached)) {
+            RobotDownloader.touchCachedJar(cached);
             return;
         }
         synchronized (JAR_DOWNLOAD_LOCK) {

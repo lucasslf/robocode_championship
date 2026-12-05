@@ -67,18 +67,61 @@ public class RecordingController {
     // behind the single API-role instance. Cache hits bypass the
     // semaphore. Sizes are env-tunable; 0 disables the cache.
     static final int MAX_ROUND = 200;
-    private final int cacheMaxEntries = envInt(
-            "RECORDING_CACHE_MAX_ENTRIES", 32);
+    private final int cacheMaxEntries;
+    // Byte bound as well as entry bound (#162): 32 replay bodies
+    // of several MB each pressured the API role's 1g heap. Body
+    // length approximates bytes (JSON is near-ASCII).
+    private final long cacheMaxBytes;
     private final Semaphore buildPermits = new Semaphore(
             Math.max(1, envInt("RECORDING_MAX_CONCURRENT", 4)));
     private final Map<String, String> cache =
-            new LinkedHashMap<>(16, 0.75f, true) {
-                @Override
-                protected boolean removeEldestEntry(
-                        Map.Entry<String, String> eldest) {
-                    return size() > cacheMaxEntries;
-                }
-            };
+            new LinkedHashMap<>(16, 0.75f, true);
+    private long cacheBytes;
+
+    @Autowired
+    public RecordingController() {
+        this(envInt("RECORDING_CACHE_MAX_ENTRIES", 32),
+                envLong("RECORDING_CACHE_MAX_BYTES",
+                        64L * 1024 * 1024));
+    }
+
+    RecordingController(int cacheMaxEntries, long cacheMaxBytes) {
+        this.cacheMaxEntries = cacheMaxEntries;
+        this.cacheMaxBytes = cacheMaxBytes;
+    }
+
+    String cacheGet(String key) {
+        synchronized (cache) {
+            return cacheMaxEntries > 0 && cacheMaxBytes > 0
+                    ? cache.get(key) : null;
+        }
+    }
+
+    void cachePut(String key, String body) {
+        if (cacheMaxEntries <= 0 || cacheMaxBytes <= 0
+                || body.length() > cacheMaxBytes) {
+            return;
+        }
+        synchronized (cache) {
+            String replaced = cache.put(key, body);
+            cacheBytes += body.length()
+                    - (replaced == null ? 0 : replaced.length());
+            var iterator = cache.entrySet().iterator();
+            while ((cache.size() > cacheMaxEntries
+                    || cacheBytes > cacheMaxBytes)
+                    && iterator.hasNext()) {
+                Map.Entry<String, String> eldest = iterator.next();
+                cacheBytes -= eldest.getValue().length();
+                iterator.remove();
+            }
+        }
+    }
+
+    long cacheBytes() {
+        synchronized (cache) {
+            return cacheBytes;
+        }
+    }
 
     @Autowired
     RecordingStore recordingStore;
@@ -106,10 +149,7 @@ public class RecordingController {
         // cache, or vice versa.
         String cacheKey = battleId + "/" + round + "/" + stride
                 + "/" + new java.util.TreeSet<>(captureParticipants);
-        String body;
-        synchronized (cache) {
-            body = cacheMaxEntries > 0 ? cache.get(cacheKey) : null;
-        }
+        String body = cacheGet(cacheKey);
         if (body == null) {
             if (!buildPermits.tryAcquire()) {
                 throw new ResponseStatusException(
@@ -135,11 +175,7 @@ public class RecordingController {
             } finally {
                 buildPermits.release();
             }
-            if (cacheMaxEntries > 0) {
-                synchronized (cache) {
-                    cache.put(cacheKey, body);
-                }
-            }
+            cachePut(cacheKey, body);
         }
         // Private: battle-service is internal and the web tier
         // authorizes each viewer (private ladders stay private);
@@ -426,6 +462,14 @@ public class RecordingController {
             details.add(detail);
         }
         return details;
+    }
+
+    private static long envLong(String name, long fallback) {
+        try {
+            return Long.parseLong(System.getenv(name));
+        } catch (RuntimeException e) {
+            return fallback;
+        }
     }
 
     private static int envInt(String name, int fallback) {

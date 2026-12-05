@@ -360,4 +360,20 @@ class RecordingControllerTest {
                         RecordingController.MAX_ROUND + 1, 2, ""));
         assertEquals(HttpStatus.BAD_REQUEST, error.getStatusCode());
     }
+
+    /** #162: replay cache is bounded by bytes, not only entries. */
+    @Test
+    void cacheEvictsByBytes() {
+        RecordingController controller =
+                new RecordingController(32, 10);
+        controller.cachePut("a", "123456");
+        controller.cachePut("b", "123456");
+        // 12 bytes over the 10-byte cap: eldest evicted.
+        assertNull(controller.cacheGet("a"));
+        assertEquals("123456", controller.cacheGet("b"));
+        assertTrue(controller.cacheBytes() <= 10);
+        // A body larger than the whole cap is never cached.
+        controller.cachePut("big", "12345678901");
+        assertNull(controller.cacheGet("big"));
+    }
 }
