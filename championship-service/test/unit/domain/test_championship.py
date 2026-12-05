@@ -151,50 +151,17 @@ class TestChampionshipDomain(TestCase):
         with self.assertRaisesRegex(Exception, 'Invalid action'):
             c.start()
 
-    def test_finish_from_ready_raises(self):
+    def test_legacy_finished_event_still_applies(self):
+        # Championship.finish() producer removed (#102); legacy
+        # ChampionshipFinished events must still decode/apply.
         championship_id = uuid4()
         robots = [uuid4(), uuid4()]
         c = Championship(championship_id)
-        c.add_event(ChampionshipEvent.championship_created(championship_id, 'Roborumble', robots))
-        c.add_event(ChampionshipEvent.decode(
-            {
-                'id': str(uuid4()),
-                'championship_id': str(championship_id),
-                'created_at': datetime.now(timezone.utc).isoformat(),
-                'event': 'ChampionshipValidated'
-            }
-        ))
-
-        with self.assertRaisesRegex(Exception, 'Invalid action'):
-            c.finish()
-
-    def test_finish(self):
-        championship_id = uuid4()
-        name = 'Roborumble'
-        robots = [uuid4(), uuid4(), uuid4(), uuid4(), uuid4()]
-        event_list = [
-            ChampionshipEvent.championship_created(championship_id, 'Roborumble', robots),
-            ChampionshipEvent.decode(
-                {
-                    'id': str(uuid4()),
-                    'championship_id': str(championship_id),
-                    'created_at': datetime.now(timezone.utc).isoformat(),
-                    'event': 'ChampionshipValidated'
-                }
-            ),
-            ChampionshipEvent.championship_started(championship_id, robots),
-        ]
-
-        c = Championship(championship_id)
-        for e in event_list:
-            c.add_event(e)
-
-        c.finish()
-        assert len(c.events) == 4
-        assert c.current_state.id == championship_id
-        assert c.current_state.name == name
+        c.add_event(ChampionshipEvent.championship_created(
+            championship_id, 'Roborumble', robots))
+        c.add_event(ChampionshipEvent.championship_finished(
+            championship_id))
         assert c.current_state.status == 'finished'
-        assert c.current_state.robots == robots
 
     def test_delete(self):
         championship_id = uuid4()

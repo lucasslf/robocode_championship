@@ -96,27 +96,3 @@ class RobotVersion(db.Model):
             'created_at': self.created_at.isoformat() if self.created_at else None,
         }
 
-
-class RobotDomain:
-    """Compatibility wrapper kept for existing callers/tests."""
-
-    def __init__(self, robot: Robot = None, robot_id=None, name: str = None):
-        if robot:
-            self._robot = robot
-        elif robot_id and name:
-            self._robot = Robot(id=robot_id, name=name)
-        else:
-            self._robot = None
-
-    @property
-    def robot(self):
-        return self._robot
-
-    def add_file(self, file):
-        from robot_service.infra.upload import save_robot_file
-        self._robot.file_name = save_robot_file(file)
-
-    def serialize(self):
-        if not self._robot:
-            return {}
-        return self._robot.serialize()

@@ -67,13 +67,6 @@ class Championship:
             )
         )
 
-    def finish(self):
-        if self.current_state.status != 'started':
-            raise ConflictError('Invalid action')
-        self.add_event(
-            ChampionshipEvent.championship_finished(self.current_state.id)
-        )
-
     def delete(self):
         self.add_event(
             ChampionshipEvent.championship_deleted(self.current_state.id)

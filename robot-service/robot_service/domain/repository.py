@@ -27,10 +27,6 @@ class Repository:
         ).scalars().all()
 
     @classmethod
-    def get_including_deleted(cls, robot_id):
-        return db.session.get(Robot, robot_id)
-
-    @classmethod
     def save(cls, robot, emit_created=True):
         try:
             db.session.add(robot)
