@@ -21,6 +21,18 @@ def _upgrade_old_schema(engine):
             'CREATE TABLE robot_version (id varbinary(16) PRIMARY KEY, '
             'file_name varchar(128))'))
         conn.execute(text(
+            'CREATE TABLE "user" (id BLOB PRIMARY KEY, '
+            'username VARCHAR(32))'
+            if engine.dialect.name == 'sqlite' else
+            'CREATE TABLE user (id varbinary(16) PRIMARY KEY, '
+            'username varchar(32))'))
+        conn.execute(text(
+            'CREATE TABLE api_key (id BLOB PRIMARY KEY, '
+            'name VARCHAR(64))'
+            if engine.dialect.name == 'sqlite' else
+            'CREATE TABLE api_key (id varbinary(16) PRIMARY KEY, '
+            'name varchar(64))'))
+        conn.execute(text(
             "INSERT INTO robot (id, name, file_name) "
             "VALUES (X'00112233445566778899aabbccddeeff', 'OldBot', 'old.jar')"
             if engine.dialect.name == 'mysql' else
@@ -35,6 +47,11 @@ def _upgrade_old_schema(engine):
     version_columns = {c['name'] for c in
                        inspect(engine).get_columns('robot_version')}
     assert 'jar_sha256' in version_columns
+    # Auth hardening columns (#94).
+    user_columns = {c['name'] for c in inspect(engine).get_columns('user')}
+    assert 'token_version' in user_columns
+    key_columns = {c['name'] for c in inspect(engine).get_columns('api_key')}
+    assert {'scopes', 'expires_at'} <= key_columns
     with engine.connect() as conn:
         assert conn.execute(text(
             "SELECT name FROM robot WHERE name='OldBot'")).scalar() == 'OldBot'

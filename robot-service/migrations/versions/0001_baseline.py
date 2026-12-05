@@ -24,6 +24,19 @@ def upgrade():
         existing = {c['name'] for c in inspector.get_columns('robot_version')}
         if 'jar_sha256' not in existing:
             bind.execute(text('ALTER TABLE robot_version ADD COLUMN jar_sha256 varchar(64) NULL'))
+    # Auth hardening columns (#94) on pre-existing tables;
+    # create_all above covers fresh databases.
+    for table, columns in {
+            'user': {'token_version': 'INTEGER NOT NULL DEFAULT 0'},
+            'api_key': {'scopes': 'VARCHAR(255) NULL',
+                        'expires_at': 'DATETIME NULL'}}.items():
+        if table not in tables:
+            continue
+        existing = {c['name'] for c in inspector.get_columns(table)}
+        for name, ddl in columns.items():
+            if name not in existing:
+                bind.execute(text(
+                    f'ALTER TABLE `{table}` ADD COLUMN {name} {ddl}'))
     if 'robot' not in tables:
         return
     existing = {c['name'] for c in inspector.get_columns('robot')}

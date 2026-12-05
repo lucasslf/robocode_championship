@@ -1,25 +1,37 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 
-import { ApiError, getRobot, listVersions } from "@/lib/api";
+import { ResponsiveTable } from "@/components/ResponsiveTable";
+import { RobotLadderStatus } from "@/components/RobotLadderStatus";
+import { SettingsForm, VersionForm } from "@/components/RobotForms";
+import { SubmitButton } from "@/components/SubmitButton";
+import {
+  ApiError,
+  getPublicLadders,
+  getRobot,
+  listVersions,
+} from "@/lib/api";
 import { getCurrentUser } from "@/lib/session";
 
-import {
-  activateVersionAction,
-  createVersionAction,
-  deleteRobotAction,
-  updateRobotAction,
-} from "../../actions";
+import { activateVersionAction, deleteRobotAction } from "../../actions";
+
+export const metadata: Metadata = { title: "Robot profile" };
 
 export default async function RobotPage({
   params,
   searchParams,
 }: {
   params: Promise<{ id: string }>;
-  searchParams: Promise<{ error?: string; saved?: string }>;
+  searchParams: Promise<{
+    error?: string;
+    saved?: string;
+    uploaded?: string;
+    version?: string;
+  }>;
 }) {
   const { id } = await params;
-  const { error, saved } = await searchParams;
+  const { error, saved, uploaded, version } = await searchParams;
   const user = await getCurrentUser().catch(() => null);
 
   let robot;
@@ -33,6 +45,7 @@ export default async function RobotPage({
     throw caught;
   }
 
+  const ladders = await getPublicLadders().catch(() => null);
   const canManage =
     user !== null && (user.role === "admin" || robot.owner_id === user.id);
 
@@ -62,8 +75,41 @@ export default async function RobotPage({
             ? ` (${robot.active_version.classname})`
             : ""}
         </p>
-        {error ? <p className="alert error">{error}</p> : null}
-        {saved ? <p className="alert success">Saved.</p> : null}
+        {error ? <p className="alert error" role="alert">{error}</p> : null}
+        {saved ? <p className="alert success" role="status">Saved.</p> : null}
+        {uploaded ? (
+          <p className="alert success" role="status">
+            Robot uploaded.{" "}
+            {robot.ladder_participation
+              ? "It starts in the access division with a provisional ranking; battles are scheduled automatically — watch its status below."
+              : "It is private only and will not enter the public ladders unless you enable ladder participation in Settings."}
+          </p>
+        ) : null}
+        {version === "activated" ? (
+          <p className="alert success" role="status">
+            New version active. Activating a version resets the robot to
+            the access division with a fresh record; battles are
+            scheduled automatically.
+          </p>
+        ) : null}
+        {version === "inactive" ? (
+          <p className="alert success" role="status">
+            Version uploaded but not active — the current version keeps
+            competing. Activating it later resets the robot to the access
+            division with a fresh record.
+          </p>
+        ) : null}
+      </section>
+
+      <section className="card">
+        <h2>Ladder status</h2>
+        <RobotLadderStatus ladders={ladders} robot={robot} />
+        {robot.ladder_participation ? (
+          <p className="muted">
+            Ranking stays provisional until the robot has faced every
+            other robot in its division.
+          </p>
+        ) : null}
       </section>
 
       <section className="card">
@@ -71,14 +117,15 @@ export default async function RobotPage({
         {versions.length === 0 ? (
           <p className="muted">No versions.</p>
         ) : (
+          <ResponsiveTable label="Robot versions">
           <table>
             <thead>
               <tr>
-                <th>Version</th>
-                <th>Class</th>
-                <th>Uploaded</th>
-                <th>Status</th>
-                {canManage ? <th>Action</th> : null}
+                <th scope="col">Version</th>
+                <th scope="col">Class</th>
+                <th scope="col">Uploaded</th>
+                <th scope="col">Status</th>
+                {canManage ? <th scope="col">Action</th> : null}
               </tr>
             </thead>
             <tbody>
@@ -98,9 +145,16 @@ export default async function RobotPage({
                             version.id,
                           )}
                         >
-                          <button className="button secondary" type="submit">
+                          <SubmitButton
+                            className="button secondary"
+                            pendingLabel="Activating…"
+                          >
                             Activate
-                          </button>
+                          </SubmitButton>
+                          <span className="muted">
+                            {" "}
+                            resets to access division, fresh record
+                          </span>
                         </form>
                       )}
                     </td>
@@ -109,27 +163,13 @@ export default async function RobotPage({
               ))}
             </tbody>
           </table>
+          </ResponsiveTable>
         )}
 
         {canManage ? (
           <>
             <h3>Upload new version</h3>
-            <form
-              action={createVersionAction.bind(null, robot.id)}
-              className="stack"
-            >
-              <label>
-                Robot jar
-                <input accept=".jar" name="file" required type="file" />
-              </label>
-              <label className="checkbox">
-                <input defaultChecked name="activate" type="checkbox" />
-                Activate this version immediately
-              </label>
-              <button className="button" type="submit">
-                Upload version
-              </button>
-            </form>
+            <VersionForm robotId={robot.id} />
           </>
         ) : null}
       </section>
@@ -138,40 +178,13 @@ export default async function RobotPage({
         <>
           <section className="card">
             <h2>Settings</h2>
-            <form
-              action={updateRobotAction.bind(null, robot.id)}
-              className="stack"
-            >
-              <label>
-                Name
-                <input
-                  defaultValue={robot.name}
-                  maxLength={64}
-                  name="name"
-                  required
-                  type="text"
-                />
-              </label>
-              <label className="checkbox">
-                <input
-                  defaultChecked={robot.ladder_participation}
-                  name="ladder_participation"
-                  type="checkbox"
-                />
-                Participate in the public ladder system
-              </label>
-              <label className="checkbox">
-                <input
-                  defaultChecked={robot.private_ladder_allowed}
-                  name="private_ladder_allowed"
-                  type="checkbox"
-                />
-                Allow other players to include it in private ladders
-              </label>
-              <button className="button" type="submit">
-                Save settings
-              </button>
-            </form>
+            <SettingsForm
+              aiBuilt={robot.ai_built}
+              ladderParticipation={robot.ladder_participation}
+              name={robot.name}
+              privateLadderAllowed={robot.private_ladder_allowed}
+              robotId={robot.id}
+            />
           </section>
 
           <section className="card">
@@ -184,9 +197,9 @@ export default async function RobotPage({
               <summary>Delete this robot…</summary>
               <form action={deleteRobotAction.bind(null, robot.id)}>
                 <p>Are you sure?</p>
-                <button className="button danger" type="submit">
+                <SubmitButton className="button danger" pendingLabel="Deleting…">
                   Delete robot
-                </button>
+                </SubmitButton>
               </form>
             </details>
           </section>
