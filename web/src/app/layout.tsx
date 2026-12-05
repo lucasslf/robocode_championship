@@ -9,7 +9,7 @@ import "./globals.css";
 
 export const metadata: Metadata = {
   title: "Robocode Championship",
-  description: "Upload robot jars and compete in ladders and tournaments.",
+  description: "Upload robot jars and compete in public and private ladders.",
 };
 
 export default async function RootLayout({ children }: { children: ReactNode }) {
@@ -24,9 +24,7 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
           </Link>
           <nav>
             <Link href="/" title="Continuous public ladder standings">Standings</Link>
-            <Link href="/championships" title="Public championship records and results">Championships</Link>
-            <Link href="/tournaments" title="Run-once events with a declared winner">Tournaments</Link>
-            <Link href="/help" title="How ladders, tournaments, robots, and standings work">
+            <Link href="/help" title="How ladders, robots, and standings work">
               Help
             </Link>
             {user ? (

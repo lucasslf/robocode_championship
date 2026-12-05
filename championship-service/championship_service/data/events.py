@@ -111,10 +111,8 @@ class ChampionshipEvent:
     battles_per_pairing: Optional[int] = field(default=None)
     visibility: Optional[str] = field(default=None)
     owner_id: Optional[str] = field(default=None)
-    # Additive (slice 7, tournaments): a tournament is a championship
-    # with kind='tournament' and an extensible format ('round_robin'
-    # in v1; playoff bracket later). Absent on older events, which
-    # decode as plain championships.
+    # Legacy tournament fields (feature removed 2026-12-04): kept so
+    # old events still decode during replay; never written anymore.
     kind: Optional[str] = field(default=None)
     format: Optional[str] = field(default=None)
 

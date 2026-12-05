@@ -34,7 +34,10 @@ class ChampionshipKafkaListener(threading.Thread):
             # Persist to the results read model (BattleFinished was
             # only logged before slice 4). record_event never raises.
             self._recorder(event)
-        if 'ChampionshipStarted' == event.event:
+        if 'ChampionshipStarted' == event.event and \
+                getattr(event, 'kind', None) != 'tournament':
+            # Private ladders only; legacy tournament starts (feature
+            # removed 2026-12-04) no longer emit battles.
             # Entries (slice 5) snapshot chosen versions: the battle's
             # robot ids are entry ids and the jar URLs travel with the
             # event so battle-service runs that exact version. Legacy

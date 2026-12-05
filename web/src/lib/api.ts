@@ -257,15 +257,6 @@ export type Championship = {
   battles_per_pairing: number;
   owner_id: string | null;
   visibility: string;
-  // Slice 7: tournaments are championships with kind/format; winner
-  // is declared when a tournament finishes.
-  kind: string;
-  format: string | null;
-  winner: {
-    entry_id: string;
-    robot_name: string | null;
-    version_label: string | null;
-  } | null;
   created_at: string | null;
   updated_at: string | null;
 };
@@ -304,13 +295,6 @@ export type ChampionshipResults = {
   standings: Standing[];
 };
 
-export function listChampionships(kind?: string) {
-  const query = kind ? `?kind=${encodeURIComponent(kind)}` : "";
-  return request<Championship[]>(`/championship/${query}`, {
-    service: "championship",
-  });
-}
-
 export function getChampionshipResults(
   championshipId: string,
   token?: string | null,
@@ -321,9 +305,8 @@ export function getChampionshipResults(
   );
 }
 
-export function listMyChampionships(token: string, kind?: string) {
-  const query = kind ? `?kind=${encodeURIComponent(kind)}` : "";
-  return request<Championship[]>(`/championship/mine${query}`, {
+export function listMyChampionships(token: string) {
+  return request<Championship[]>("/championship/mine", {
     service: "championship",
     token,
   });
@@ -342,23 +325,6 @@ export function createPrivateLadder(
     service: "championship",
     token,
     json: { ...fields, visibility: "private" },
-  });
-}
-
-export function createTournament(
-  token: string,
-  fields: {
-    name: string;
-    visibility: string;
-    battles_per_pairing: number;
-    entries: { robot_id: string; version_id: string }[];
-  },
-) {
-  return request<{ id: string }>("/championship/", {
-    method: "POST",
-    service: "championship",
-    token,
-    json: { ...fields, kind: "tournament", format: "round_robin" },
   });
 }
 

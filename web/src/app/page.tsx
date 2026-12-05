@@ -28,8 +28,7 @@ export default async function HomePage() {
         </p>
         <p className="tip">
           New here? Start with <Link href="/help">Help</Link> for the
-          difference between public ladders, private ladders, and
-          tournaments.
+          difference between public and private ladders.
         </p>
         {user ? (
           <Link className="button" href="/robots">

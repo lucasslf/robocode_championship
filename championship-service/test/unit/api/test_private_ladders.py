@@ -234,12 +234,12 @@ class TestPrivateVisibility:
             f'/championship/{championship_id}/results',
             headers=_auth(outsider, role='admin')).status_code == 200
 
-    def test_not_in_public_list_but_in_mine(self, app, client, fake_stack):
+    def test_in_mine_only(self, app, client, fake_stack):
         championship_id, creator, participant, outsider = self._seed(
             client, fake_stack)
 
-        public = client.get('/championship/').get_json()
-        assert championship_id not in [c['id'] for c in public]
+        # No public list endpoint anymore.
+        assert client.get('/championship/').status_code == 405
 
         for user in (creator, participant):
             mine = client.get('/championship/mine',

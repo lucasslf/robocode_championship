@@ -4,9 +4,9 @@
 # smoke robot jars exist at smoke-test/smoke.SmokeBotA_1.0.jar and
 # smoke-test/smoke.SmokeBotB_1.0.jar (built by the CI workflow).
 #
-# Flow: upload two robots -> create a championship -> wait for it to become
-# ready (robot-service validates the robots over Kafka) -> start it -> wait
-# for battle-service to send the Battle Finished event.
+# Flow: upload two robots -> create a private ladder -> wait for it to
+# become ready (robot-service validates the robots over Kafka) -> start
+# it -> wait for battle-service to send the Battle Finished event.
 set -euo pipefail
 
 CURL="curl -fsS --max-time 10"
@@ -53,30 +53,30 @@ ROBOT_B_ID=$($CURL "${AUTH[@]}" -F "name=SmokeBotB" -F "ai_built=false" -F "file
 echo "robot A: $ROBOT_A_ID"
 echo "robot B: $ROBOT_B_ID"
 
-wait_ready "championship-service" "$CHAMP_URL/championship/"
+wait_ready "championship-service" "$CHAMP_URL/public-ladders/"
 
-echo "== creating championship =="
+echo "== creating private ladder =="
 CHAMP_ID=$($CURL "${AUTH[@]}" -X POST -H 'Content-Type: application/json' \
-  -d "{\"name\":\"smoke\",\"robots\":[\"$ROBOT_A_ID\",\"$ROBOT_B_ID\"]}" \
+  -d "{\"name\":\"smoke\",\"visibility\":\"private\",\"entries\":[{\"robot_id\":\"$ROBOT_A_ID\"},{\"robot_id\":\"$ROBOT_B_ID\"}]}" \
   "$CHAMP_URL/championship/" | json_field "['id']")
-echo "championship: $CHAMP_ID"
+echo "private ladder: $CHAMP_ID"
 
-echo "== waiting for championship to become ready =="
+echo "== waiting for private ladder to become ready =="
 STATUS=""
 for _ in $(seq 1 60); do
-  STATUS=$($CURL "$CHAMP_URL/championship/$CHAMP_ID" | json_field "['status']")
+  STATUS=$($CURL "${AUTH[@]}" "$CHAMP_URL/championship/$CHAMP_ID" | json_field "['status']")
   echo "status: $STATUS"
   [ "$STATUS" = "ready" ] && break
-  [ "$STATUS" = "invalid" ] && { echo "championship was invalidated"; exit 1; }
+  [ "$STATUS" = "invalid" ] && { echo "private ladder was invalidated"; exit 1; }
   sleep 2
 done
-[ "$STATUS" = "ready" ] || { echo "championship never became ready (last status: $STATUS)"; exit 1; }
+[ "$STATUS" = "ready" ] || { echo "private ladder never became ready (last status: $STATUS)"; exit 1; }
 
-echo "== starting championship =="
+echo "== starting private ladder =="
 $CURL "${AUTH[@]}" -X POST "$CHAMP_URL/championship/$CHAMP_ID/start" >/dev/null
-STATUS=$($CURL "$CHAMP_URL/championship/$CHAMP_ID" | json_field "['status']")
+STATUS=$($CURL "${AUTH[@]}" "$CHAMP_URL/championship/$CHAMP_ID" | json_field "['status']")
 echo "status after start: $STATUS"
-[ "$STATUS" = "started" ] || { echo "championship did not start (status: $STATUS)"; exit 1; }
+[ "$STATUS" = "started" ] || { echo "private ladder did not start (status: $STATUS)"; exit 1; }
 
 echo "== waiting for a battle result (up to 10 minutes) =="
 # BattleManager sends the Battle Finished event after the in-process
@@ -90,12 +90,12 @@ for _ in $(seq 1 300); do
     # with standings computed (issues #2/#10).
     echo "== checking persisted results =="
     for _ in $(seq 1 30); do
-      FINISHED=$($CURL "$CHAMP_URL/championship/$CHAMP_ID/results" | json_field "['battles'][0]['status']" 2>/dev/null || true)
+      FINISHED=$($CURL "${AUTH[@]}" "$CHAMP_URL/championship/$CHAMP_ID/results" | json_field "['battles'][0]['status']" 2>/dev/null || true)
       [ "$FINISHED" = "finished" ] && break
       sleep 2
     done
     [ "$FINISHED" = "finished" ] || { echo "battle result not persisted"; exit 1; }
-    APS=$($CURL "$CHAMP_URL/championship/$CHAMP_ID/standings" | json_field "[0]['aps']")
+    APS=$($CURL "${AUTH[@]}" "$CHAMP_URL/championship/$CHAMP_ID/standings" | json_field "[0]['aps']")
     echo "standings leader APS: $APS"
     # Slice 5: the runner logs the sandbox isolation actually in
     # effect at startup. In Docker the supervisor is root and the
