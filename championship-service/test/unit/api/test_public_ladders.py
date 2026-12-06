@@ -320,6 +320,49 @@ class TestScheduler:
         assert len(fought) == 6
         assert len(set(fought)) == 6  # three disjoint pairings
 
+    def test_cross_division_robot_not_starved_by_division_load(
+            self, app):
+        # Regression (Cyanide): main in human, access in mega. Its
+        # human pairings are covered by no mega-main battle, and
+        # mega main's lower mean load starved it behind every mega
+        # missing pairing (which dual-counts into human).
+        robots = [_robot(f'H{i}') for i in range(6)]
+        public_ladders.sync_memberships(robots)
+        for entry in public_ladders.PublicLadderEntry.query.all():
+            if entry.ladder == 'human':
+                entry.division = 'main'
+            elif entry.robot_id != robots[5]['id']:
+                entry.division = 'main'
+        for i in range(5):
+            for j in range(i + 1, 5):
+                if (i, j) == (0, 1):
+                    continue
+                for contexts, repeats in ((['human'], 3),
+                                          (['mega'], 1)):
+                    for _ in range(repeats):
+                        db.session.add(results.BattleResultRecord(
+                            battle_id=str(uuid4()),
+                            championship_id=str(uuid4()),
+                            robot_1=robots[i]['id'],
+                            robot_2=robots[j]['id'],
+                            status='finished', score_1=600,
+                            score_2=400, ladder_contexts=contexts,
+                            robot_1_version_id=robots[i][
+                                'active_version_id'],
+                            robot_2_version_id=robots[j][
+                                'active_version_id']))
+        db.session.commit()
+        summary = public_ladders.schedule_battles(
+            FakeProducer(),
+            config=LadderConfig(battles_per_pairing=10,
+                                scheduler_max_pending=100),
+            limit=1, sync=False)
+        assert summary['scheduled'] == 1
+        battle = summary['battles'][0]
+        assert battle['ladder'] == 'human'
+        assert robots[5]['id'] in (battle['robot_1'],
+                                   battle['robot_2'])
+
     def test_schedule_and_promotion_fail_closed_on_sync_error(
             self, app, monkeypatch):
         robots = [_robot('A'), _robot('B')]

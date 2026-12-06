@@ -695,12 +695,17 @@ def _pairing_counts_by_ladder(memberships):
 
 def plan_battles(config, limit):
     """Deterministic schedule plan: missing pairings first, then the
-    lowest battle counts, across all ladders/divisions. Ties break
-    toward the division with the lowest mean pairing count, so a
-    small/new ladder (e.g. AI with two robots) is not starved behind
-    every missing pairing of a large ladder. Simulated dual counting
-    means a planned human battle also fills the mega pairing, so it
-    is not planned again there.
+    lowest battle counts, across all ladders/divisions. Within a
+    count, the pairing whose least-covered robot (division opponents
+    faced / possible) is furthest behind goes first, then the
+    division with the lowest mean pairing count. Coverage must
+    outrank division load: a robot main in one ladder but access in
+    another (Cyanide: human main, mega access) has its human
+    pairings covered by no mega-main battle, and mega main's
+    marginally lower mean load otherwise starves it behind every
+    mega missing pairing, which dual-counts into human. Simulated
+    dual counting means a planned human battle also fills the mega
+    pairing, so it is not planned again there.
 
     Division members/pairings/loads are precomputed once and loads
     updated incrementally as battles are planned; the previous
@@ -742,12 +747,19 @@ def plan_battles(config, limit):
                         for entry_1, entry_2 in combinations(members, 2)]
             if not pairings:
                 continue
+            faced = {entry.robot_id: 0 for entry in members}
+            for id_1, id_2, _, _ in pairings:
+                if counts[ladder].get((id_1, id_2), 0) > 0:
+                    faced[id_1] += 1
+                    faced[id_2] += 1
             data = {
                 'ladder': ladder,
                 'division': division,
                 'division_index': division_index,
                 'pairings': pairings,
                 'possible': len(pairings),
+                'opponents_possible': len(members) - 1,
+                'faced': faced,
                 'load_sum': sum(
                     counts[ladder].get((id_1, id_2), 0)
                     for id_1, id_2, _, _ in pairings),
@@ -769,8 +781,11 @@ def plan_battles(config, limit):
                 loads = robot_loads[ladder]
                 degree = (loads.get(id_1, 0) + loads.get(id_2, 0),
                           max(loads.get(id_1, 0), loads.get(id_2, 0)))
-                key = (count, load, data['division_index'],
-                       degree, pairing)
+                coverage = min(data['faced'][id_1],
+                               data['faced'][id_2]) / \
+                    data['opponents_possible']
+                key = (count, coverage, load,
+                       data['division_index'], degree, pairing)
                 if best is None or key < best[0]:
                     best = (key, ladder, data['division'],
                             entry_1, entry_2)
@@ -781,6 +796,7 @@ def plan_battles(config, limit):
             ladder, bool(entry_1.ai_built), bool(entry_2.ai_built))
         pairing = tuple(sorted((entry_1.robot_id, entry_2.robot_id)))
         for context in contexts:
+            was_missing = counts[context].get(pairing, 0) == 0
             counts[context][pairing] = counts[context].get(pairing, 0) + 1
             for robot_id in pairing:
                 loads = robot_loads[context]
@@ -798,6 +814,9 @@ def plan_battles(config, limit):
                     (context, context_1.division))
                 if data is not None:
                     data['load_sum'] += 1
+                    if was_missing:
+                        data['faced'][pairing[0]] += 1
+                        data['faced'][pairing[1]] += 1
         plan.append({
             'ladder': ladder,
             'division': division,
