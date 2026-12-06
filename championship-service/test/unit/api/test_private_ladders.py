@@ -71,7 +71,8 @@ def _auth(user_id=None, role='player'):
     return {'Authorization': f'Bearer {_token(user_id, role)}'}
 
 
-def _robot(robot_id, owner_id, name='Bot', allowed=True, versions=None):
+def _robot(robot_id, owner_id, name='Bot', allowed=True, versions=None,
+           ai=False):
     versions = versions or [{
         'id': str(uuid4()), 'version_label': '1.0',
         'url': f'http://robot-service:8080/_uploads/robots/{name}_1.0.jar',
@@ -80,6 +81,7 @@ def _robot(robot_id, owner_id, name='Bot', allowed=True, versions=None):
     active = next((v for v in versions if v['is_active']), versions[0])
     return {
         'id': str(robot_id), 'name': name, 'owner_id': str(owner_id),
+        'ai_built': ai,
         'private_ladder_allowed': allowed,
         'active_version_id': active['id'], 'active_version': active,
         '_versions': versions,
@@ -131,7 +133,7 @@ class TestPrivateLadderCreation:
             {'id': str(uuid4()), 'version_label': '1.0',
              'url': 'http://x/Mine_1.0.jar', 'is_active': True},
         ])
-        robots[str(theirs)] = _robot(theirs, other, 'Theirs')
+        robots[str(theirs)] = _robot(theirs, other, 'Theirs', ai=True)
 
         response = _create_private(client, creator, [
             {'robot_id': str(mine), 'version_id': old_version['id']},
@@ -149,6 +151,9 @@ class TestPrivateLadderCreation:
         entries = {e['robot_id']: e for e in projection['entries']}
         assert entries[str(mine)]['version_label'] == '0.9'
         assert entries[str(theirs)]['version_label'] == '1.0'
+        # Declaration snapshot for mixed-surface AI markers.
+        assert entries[str(mine)]['ai_built'] is False
+        assert entries[str(theirs)]['ai_built'] is True
         # Event carries the snapshot for replay/handler.
         event = sent[-1]
         assert event.visibility == 'private'

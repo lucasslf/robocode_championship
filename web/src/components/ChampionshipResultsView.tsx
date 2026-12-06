@@ -1,8 +1,11 @@
 import Link from "next/link";
+
+import { shouldShowAiMarkers } from "@/lib/ai-marker";
+import type { ChampionshipResults } from "@/lib/api";
+
+import { AiBuiltMarker } from "./AiBuiltMarker";
 import { EmptyState } from "./PageState";
 import { ResponsiveTable } from "./ResponsiveTable";
-
-import type { ChampionshipResults } from "@/lib/api";
 
 /** Standings + battles tables shared by championship and private
  * ladder detail pages. `robotNames` maps robot/entry ids to display
@@ -10,9 +13,13 @@ import type { ChampionshipResults } from "@/lib/api";
 export function ChampionshipResultsView({
   payload,
   robotNames,
+  robotAiBuilt,
 }: {
   payload: ChampionshipResults;
   robotNames: Map<string, string>;
+  /** Catalog ai_built by robot id; fills entries created before
+   * the declaration was snapshotted onto the entry. */
+  robotAiBuilt?: Map<string, boolean>;
 }) {
   const { championship, battles, standings } = payload;
   const entryNames = new Map<string, string>();
@@ -28,6 +35,35 @@ export function ChampionshipResultsView({
     robotNames.get(robotId) ??
     fallback ??
     robotId.slice(0, 8);
+  // AI-built dot only on a mixed field: an all-AI (or all-human)
+  // private ladder would just repeat the same tag on every row.
+  const entrySource = new Map<string, string>();
+  const entryAiBuilt = new Map<string, boolean | null | undefined>();
+  for (const entry of championship.entries ?? []) {
+    entrySource.set(entry.entry_id, entry.robot_id);
+    entryAiBuilt.set(
+      entry.entry_id,
+      entry.ai_built ?? robotAiBuilt?.get(entry.robot_id),
+    );
+  }
+  const aiBuiltFor = (
+    robotId: string,
+    flag?: boolean | null,
+    sourceRobotId?: string | null,
+  ) =>
+    flag ??
+    entryAiBuilt.get(robotId) ??
+    (sourceRobotId ? robotAiBuilt?.get(sourceRobotId) : undefined) ??
+    robotAiBuilt?.get(entrySource.get(robotId) ?? robotId);
+  const showAiMarkers = shouldShowAiMarkers([
+    ...standings.map((row) =>
+      aiBuiltFor(row.robot_id, row.ai_built, row.source_robot_id),
+    ),
+    ...battles.flatMap((battle) => [
+      aiBuiltFor(battle.robot_1, battle.robot_1_ai_built),
+      aiBuiltFor(battle.robot_2, battle.robot_2_ai_built),
+    ]),
+  ]);
   const entryCount =
     championship.entries?.length || championship.robots.length;
   const humanize = (value: string) =>
@@ -107,6 +143,14 @@ export function ChampionshipResultsView({
 
       <section className="card" aria-labelledby="standings-heading">
         <h2 id="standings-heading">Standings</h2>
+        {showAiMarkers ? (
+          <p className="muted">
+            <span aria-hidden="true" className="ai-built-marker">
+              •
+            </span>{" "}
+            marks an AI-built robot in standings and battle rows.
+          </p>
+        ) : null}
         {standings.length === 0 ? (
           <EmptyState title="No robots in this ladder yet.">
             Robots appear here once they are entered in the ladder.
@@ -139,6 +183,14 @@ export function ChampionshipResultsView({
                   <td className="rank-cell">{row.battles === 0 ? "—" : row.rank}</td>
                   <td>
                     {nameFor(row.robot_id, row.robot_name)}
+                    <AiBuiltMarker
+                      aiBuilt={aiBuiltFor(
+                        row.robot_id,
+                        row.ai_built,
+                        row.source_robot_id,
+                      )}
+                      show={showAiMarkers}
+                    />
                     {provisional ? (
                       <>
                         {" "}
@@ -210,9 +262,27 @@ export function ChampionshipResultsView({
             <tbody>
               {battles.map((battle) => (
                 <tr key={battle.battle_id}>
-                  <td>{nameFor(battle.robot_1, battle.robot_1_name)}</td>
+                  <td>
+                    {nameFor(battle.robot_1, battle.robot_1_name)}
+                    <AiBuiltMarker
+                      aiBuilt={aiBuiltFor(
+                        battle.robot_1,
+                        battle.robot_1_ai_built,
+                      )}
+                      show={showAiMarkers}
+                    />
+                  </td>
                   <td className="num">{battle.score_1 ?? "—"}</td>
-                  <td>{nameFor(battle.robot_2, battle.robot_2_name)}</td>
+                  <td>
+                    {nameFor(battle.robot_2, battle.robot_2_name)}
+                    <AiBuiltMarker
+                      aiBuilt={aiBuiltFor(
+                        battle.robot_2,
+                        battle.robot_2_ai_built,
+                      )}
+                      show={showAiMarkers}
+                    />
+                  </td>
                   <td className="num">{battle.score_2 ?? "—"}</td>
                   <td>{battleStatus(battle)}</td>
                   <td>

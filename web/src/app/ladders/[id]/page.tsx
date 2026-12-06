@@ -38,9 +38,11 @@ export default async function LadderPage({
   const { championship } = payload;
 
   const robotNames = new Map<string, string>();
+  const robotAiBuilt = new Map<string, boolean>();
   try {
     for (const robot of await listRobots()) {
       robotNames.set(robot.id, robot.name);
+      robotAiBuilt.set(robot.id, robot.ai_built);
     }
   } catch {
     // Standings still render with snapshot/result names / ids.
@@ -80,7 +82,11 @@ export default async function LadderPage({
           <SubmitButton pendingLabel="Starting…">Start ladder</SubmitButton>
         </form>
       ) : null}
-      <ChampionshipResultsView payload={payload} robotNames={robotNames} />
+      <ChampionshipResultsView
+        payload={payload}
+        robotAiBuilt={robotAiBuilt}
+        robotNames={robotNames}
+      />
     </div>
   );
 }

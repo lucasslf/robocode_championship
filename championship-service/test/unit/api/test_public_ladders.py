@@ -609,6 +609,26 @@ class TestScheduler:
         assert details['summary']['latest_battle_id'] == battle['battle_id']
         assert public_ladders.robot_details('ai', battle['robot_1']) is None
 
+    def test_mega_robot_details_tag_ai_opponent(self, app):
+        # Opponent rows carry ai_built so the mixed mega surface
+        # can dot AI-built robots without a catalog lookup.
+        human, ai = _robot('H'), _robot('AI', ai=True)
+        public_ladders.sync_memberships([human, ai])
+        producer = FakeProducer()
+        summary = public_ladders.schedule_battles(
+            producer, config=LadderConfig(battles_per_pairing=1),
+            sync=False)
+        assert len(summary['battles']) == 1  # cross battle, mega only
+        _finish(summary['battles'][0], 600, 400)
+        details = public_ladders.robot_details('mega', human['id'])
+        assert details['robot']['ai_built'] is False
+        assert len(details['opponents']) == 1
+        assert details['opponents'][0]['robot_id'] == ai['id']
+        assert details['opponents'][0]['ai_built'] is True
+        ai_details = public_ladders.robot_details('mega', ai['id'])
+        assert ai_details['robot']['ai_built'] is True
+        assert ai_details['opponents'][0]['ai_built'] is False
+
     def test_standings_and_detail_agree_including_zero_zero(self, app):
         # Shared fixture (#91): one scored pairing + one 0-0 pairing.
         robots = [_robot('A'), _robot('B'), _robot('C')]
