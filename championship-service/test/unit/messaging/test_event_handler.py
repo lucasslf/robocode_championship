@@ -318,11 +318,25 @@ class TestHealthRoute:
             'last_message_at': '2026-12-04T00:00:00+00:00',
         }
         monkeypatch.setattr(kafka, 'active_listener', fake)
+        from championship_service.domain import results
+        monkeypatch.setattr(
+            results, 'battle_progress_snapshot',
+            lambda: {'status': 'ok', 'pending': 0})
         response = client.get('/health')
         assert response.status_code == 200
         body = response.get_json()
         assert body['status'] == 'ok'
         assert body['consumer']['messages_processed'] == 7
+        assert body['battle_progress']['pending'] == 0
+
+        # Battle stall (phantom pendings, finishes stopped) 503s
+        # so the host monitor alerts.
+        monkeypatch.setattr(
+            results, 'battle_progress_snapshot',
+            lambda: {'status': 'stall', 'pending': 8})
+        response = client.get('/health')
+        assert response.status_code == 503
+        assert response.get_json()['status'] == 'battle_stall'
 
 
 class TestStartedReplayIdempotence:

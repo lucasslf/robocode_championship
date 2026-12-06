@@ -28,11 +28,31 @@ def init_web(app):
         # Consumer liveness (adversarial review 2026-12-04): a dead
         # Kafka listener used to freeze standings while HTTP stayed
         # 200. 503 when the supervised consumer thread is not alive.
+        # Battle progress: pending battles aging while finishes
+        # stop (runner stall / phantom pendings after a deploy)
+        # also 503, so the host monitor's service_health check
+        # alerts instead of the ladder silently freezing.
         from championship_service.infra import kafka
         listener = kafka.active_listener
         consumer = listener.health_snapshot() if listener else None
         alive = bool(consumer and consumer['alive'])
+        try:
+            from championship_service.domain.results import (
+                battle_progress_snapshot)
+            progress = battle_progress_snapshot()
+        except Exception:
+            app.logger.exception('battle progress health failed')
+            progress = {'status': 'unknown'}
+        if not alive:
+            status, code = 'consumer_down', 503
+        elif progress['status'] == 'stall':
+            status, code = 'battle_stall', 503
+        elif progress['status'] == 'unknown':
+            status, code = 'progress_unknown', 503
+        else:
+            status, code = 'ok', 200
         return jsonify({
-            'status': 'ok' if alive else 'consumer_down',
+            'status': status,
             'consumer': consumer,
-        }), 200 if alive else 503
+            'battle_progress': progress,
+        }), code

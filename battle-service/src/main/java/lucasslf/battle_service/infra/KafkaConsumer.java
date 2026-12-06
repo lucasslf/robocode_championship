@@ -12,6 +12,7 @@ import lucasslf.battle_service.service.BattleService;
 import lucasslf.battle_service.service.RobotService;
 import org.springframework.kafka.annotation.KafkaListener;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.springframework.kafka.support.Acknowledgment;
 import org.springframework.stereotype.Component;
 
 import java.util.Map;
@@ -59,21 +60,49 @@ public class KafkaConsumer {
     static final int MAX_ATTEMPT = 10;
 
     // Poison-message policy (adversarial review 2026-12-04): a
-    // malformed message is logged with its stack trace and skipped,
-    // never thrown into the listener container to stall/redeliver
-    // forever. The container thread itself is Spring-supervised.
-    // Listeners take the whole ConsumerRecord so the signature
-    // headers can be verified before trusting the payload (#83).
+    // malformed message is logged with its stack trace, acked, and
+    // skipped, never thrown into the listener container to
+    // stall/redeliver forever. The container thread itself is
+    // Spring-supervised. Listeners take the whole ConsumerRecord so
+    // the signature headers can be verified before trusting the
+    // payload (#83).
+    //
+    // Durable ack: BattleCreated is acked only after the battle's
+    // terminal signal (BattleFinished/BattleFailed) is durably
+    // sent -- acking on queue-submit lost every queued battle when
+    // a deploy recreated battle-runner, leaving phantom pending
+    // records pinning the scheduler cap until stale expiry.
+    // Manual-immediate + async acks (application.yml) let the
+    // battle worker ack out of order; offsets commit contiguously.
+    // A dispatch failure before queueing is NOT acked, so Kafka
+    // redelivers instead of the battle vanishing.
     @KafkaListener(topics = "robot-championship.battles", groupId = "battle-service")
-    public void listenToBattleEvents(ConsumerRecord<String, String> record) {
+    public void listenToBattleEvents(ConsumerRecord<String, String> record,
+                                     Acknowledgment acknowledgment) {
+        BattleCreatedEvent event;
         try {
-            handleBattleEvent(record);
+            event = parseBattleEvent(record);
         } catch (Exception e) {
             log.warn("Skipping poison battles message", e);
+            acknowledgment.acknowledge();
+            return;
+        }
+        if (event == null) {
+            // Unknown/forged/out-of-bounds: rejected for good.
+            acknowledgment.acknowledge();
+            return;
+        }
+        try {
+            battleService.handle(event, acknowledgment::acknowledge);
+        } catch (RuntimeException e) {
+            log.error("BattleCreated dispatch failed for battle "
+                    + event.getBattleId()
+                    + "; leaving unacked for redelivery", e);
         }
     }
 
-    private void handleBattleEvent(ConsumerRecord<String, String> record) throws Exception {
+    private BattleCreatedEvent parseBattleEvent(
+            ConsumerRecord<String, String> record) throws Exception {
         String event = record.value();
         Map<String, Object> map = MAPPER.readValue(event, new TypeReference<Map<String, Object>>() {
         });
@@ -82,7 +111,7 @@ public class KafkaConsumer {
             // forged BattleCreated (attacker jar URL, unbounded
             // rounds) must never reach the runner.
             if (!verify(BATTLE_CREATED_EVENT, event, record)) {
-                return;
+                return null;
             }
             Object roundsValue = map.get("rounds");
             if (roundsValue != null && (!(roundsValue instanceof Number)
@@ -90,7 +119,7 @@ public class KafkaConsumer {
                     || ((Number) roundsValue).intValue() > MAX_ROUNDS)) {
                 log.warn("REJECTED BattleCreated: rounds "
                         + roundsValue + " out of bounds");
-                return;
+                return null;
             }
             Object attemptValue = map.get("attempt");
             if (attemptValue != null && (!(attemptValue instanceof Number)
@@ -98,9 +127,9 @@ public class KafkaConsumer {
                     || ((Number) attemptValue).intValue() > MAX_ATTEMPT)) {
                 log.warn("REJECTED BattleCreated: attempt "
                         + attemptValue + " out of bounds");
-                return;
+                return null;
             }
-            BattleCreatedEvent battleCreatedEvent = new BattleCreatedEvent(
+            return new BattleCreatedEvent(
                     UUID.fromString((String)map.get("id")),
                     UUID.fromString((String)map.get("battle_id")),
                     UUID.fromString((String)map.get("championship_id")),
@@ -117,8 +146,8 @@ public class KafkaConsumer {
                     attemptValue instanceof Number
                             ? ((Number) attemptValue).intValue() : 1
             );
-            battleService.handle(battleCreatedEvent);
         }
+        return null;
     }
 
     private boolean verify(String eventType, String event,
@@ -131,30 +160,47 @@ public class KafkaConsumer {
     }
 
     @KafkaListener(topics = "robot-championship.robots", groupId = "battle-service")
-    public void listenToRobotsEvents(ConsumerRecord<String, String> record) {
+    public void listenToRobotsEvents(ConsumerRecord<String, String> record,
+                                     Acknowledgment acknowledgment) {
+        RobotCreatedEvent event;
         try {
-            handleRobotsEvent(record);
+            event = parseRobotsEvent(record);
         } catch (Exception e) {
             log.warn("Skipping poison robots message", e);
+            acknowledgment.acknowledge();
+            return;
+        }
+        if (event == null) {
+            acknowledgment.acknowledge();
+            return;
+        }
+        try {
+            robotService.handle(event);
+            acknowledgment.acknowledge();
+        } catch (RuntimeException e) {
+            log.error("RobotCreated dispatch failed for robot "
+                    + event.getRobotId()
+                    + "; leaving unacked for redelivery", e);
         }
     }
 
-    private void handleRobotsEvent(ConsumerRecord<String, String> record) throws Exception {
+    private RobotCreatedEvent parseRobotsEvent(
+            ConsumerRecord<String, String> record) throws Exception {
         String event = record.value();
         Map<String, String> map = MAPPER.readValue(event, new TypeReference<Map<String, String>>() {
         });
         if (ROBOT_CREATED_EVENT.equals(map.get("event"))) {
             if (!verify(ROBOT_CREATED_EVENT, event, record)) {
-                return;
+                return null;
             }
-            RobotCreatedEvent robotCreatedEvent = new RobotCreatedEvent(
+            return new RobotCreatedEvent(
                     UUID.fromString(map.get("id")),
                     UUID.fromString(map.get("robot_id")),
                     map.get("robot_name"),
                     map.get("robot_url"),
                     map.get("jar_sha256")
             );
-            robotService.handle(robotCreatedEvent);
         }
+        return null;
     }
 }

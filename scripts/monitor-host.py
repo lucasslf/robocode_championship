@@ -675,7 +675,7 @@ def parse_args(argv=None):
                         default=_env_float('MONITOR_BACKUP_CRIT_HOURS', 168.0))
     parser.add_argument('--battle-stall-minutes', type=float,
                         default=_env_float('MONITOR_BATTLE_STALL_MINUTES',
-                                           30.0))
+                                           15.0))
     parser.add_argument('--failed-battles-warn', type=int,
                         default=_env_int('MONITOR_FAILED_BATTLES_WARN', 5))
     parser.add_argument('--restart-delta-crit', type=int,

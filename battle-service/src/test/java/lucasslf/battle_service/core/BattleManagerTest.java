@@ -419,6 +419,56 @@ class BattleManagerTest {
                 java.util.Map.of("BATTLE_ALLOW_IN_PROCESS_BATTLES", "true")));
     }
 
+
+    /** Durable ack: callback fires after BattleFailed is sent. */
+    @Test
+    void terminalCallbackAfterBattleFailedSent() {
+        when(robotRepository.findAllById(any()))
+                .thenReturn(Collections.emptyList());
+        BattleManager manager = manager();
+        manager.robotLookupMaxAttempts = 1;
+        java.util.concurrent.atomic.AtomicBoolean acked =
+                new java.util.concurrent.atomic.AtomicBoolean();
+        manager.runBattle(new Battle(UUID.randomUUID(),
+                UUID.randomUUID(), UUID.randomUUID(),
+                UUID.randomUUID()), () -> acked.set(true));
+        assertTrue(acked.get());
+        verify(messageSender).sendBattleFailedEvent(any());
+    }
+
+    /** Durable ack: no callback when the terminal signal fails. */
+    @Test
+    void noTerminalCallbackWhenBattleFailedSendFails() {
+        when(robotRepository.findAllById(any()))
+                .thenReturn(Collections.emptyList());
+        doThrow(new RuntimeException("kafka down"))
+                .when(messageSender).sendBattleFailedEvent(any());
+        BattleManager manager = manager();
+        manager.robotLookupMaxAttempts = 1;
+        java.util.concurrent.atomic.AtomicBoolean acked =
+                new java.util.concurrent.atomic.AtomicBoolean();
+        manager.runBattle(new Battle(UUID.randomUUID(),
+                UUID.randomUUID(), UUID.randomUUID(),
+                UUID.randomUUID()), () -> acked.set(true));
+        assertFalse(acked.get());
+    }
+
+    /** Duplicate delivery acks immediately (original still owns
+     * the terminal signal). */
+    @Test
+    void duplicateBattleAcksImmediately() {
+        BattleManager manager = manager();
+        Battle battle = new Battle(UUID.randomUUID(),
+                UUID.randomUUID(), UUID.randomUUID(),
+                UUID.randomUUID());
+        assertTrue(manager.markSeen(battle.getId(), 1));
+        java.util.concurrent.atomic.AtomicBoolean acked =
+                new java.util.concurrent.atomic.AtomicBoolean();
+        manager.runBattle(battle, () -> acked.set(true));
+        assertTrue(acked.get());
+        verifyNoInteractions(messageSender);
+    }
+
     private static void buildRobotJar(String className, Path jarPath) throws Exception {
         String simpleName = className.substring(className.lastIndexOf('.') + 1);
         String source = "package test;\n"

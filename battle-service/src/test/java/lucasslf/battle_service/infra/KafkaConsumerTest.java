@@ -12,6 +12,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.producer.ProducerRecord;
+import org.springframework.kafka.support.Acknowledgment;
 
 import java.util.Map;
 import java.util.UUID;
@@ -27,6 +28,9 @@ class KafkaConsumerTest {
 
     @Mock
     RobotService robotService;
+
+    @Mock
+    Acknowledgment acknowledgment;
 
     private static final Map<String, String> KEYS = Map.of(
             "championship-service", "championship-secret-000000000",
@@ -72,11 +76,11 @@ class KafkaConsumerTest {
 
         consumer().listenToBattleEvents(signed(
                 "robot-championship.championships", json,
-                "championship-service"));
+                "championship-service"), acknowledgment);
 
         ArgumentCaptor<BattleCreatedEvent> captor =
                 ArgumentCaptor.forClass(BattleCreatedEvent.class);
-        verify(battleService).handle(captor.capture());
+        verify(battleService).handle(captor.capture(), any());
         BattleCreatedEvent event = captor.getValue();
         assertEquals(id, event.getId());
         assertEquals(battleId, event.getBattleId());
@@ -85,6 +89,15 @@ class KafkaConsumerTest {
         assertEquals(robot2, event.getRobot2());
         assertEquals(1, event.getAttempt());
         verifyNoInteractions(robotService);
+        // Durable ack: not acked on dispatch/queue-submit; the
+        // callback handed to BattleService acks only after the
+        // terminal signal is sent.
+        verify(acknowledgment, never()).acknowledge();
+        ArgumentCaptor<Runnable> ackCaptor =
+                ArgumentCaptor.forClass(Runnable.class);
+        verify(battleService).handle(any(), ackCaptor.capture());
+        ackCaptor.getValue().run();
+        verify(acknowledgment).acknowledge();
     }
 
     @Test
@@ -108,11 +121,11 @@ class KafkaConsumerTest {
 
         consumer().listenToBattleEvents(signed(
                 "robot-championship.championships", json,
-                "championship-service"));
+                "championship-service"), acknowledgment);
 
         ArgumentCaptor<BattleCreatedEvent> captor =
                 ArgumentCaptor.forClass(BattleCreatedEvent.class);
-        verify(battleService).handle(captor.capture());
+        verify(battleService).handle(captor.capture(), any());
         assertEquals("http://robot-service:8080/_uploads/robots/A_0.9.jar",
                 captor.getValue().getRobot1Url());
         assertEquals("http://robot-service:8080/_uploads/robots/B_2.0.jar",
@@ -136,7 +149,8 @@ class KafkaConsumerTest {
                 + ",\"event\":\"RobotCreated\"}";
 
         consumer().listenToRobotsEvents(signed(
-                "robot-championship.robots", json, "robot-service"));
+                "robot-championship.robots", json, "robot-service"),
+                acknowledgment);
 
         ArgumentCaptor<RobotCreatedEvent> captor =
                 ArgumentCaptor.forClass(RobotCreatedEvent.class);
@@ -156,7 +170,8 @@ class KafkaConsumerTest {
         consumer().listenToBattleEvents(unsigned(
                 "robot-championship.championships",
                 "{\"id\":\"" + UUID.randomUUID()
-                        + "\",\"event\":\"BattleFinished\"}"));
+                        + "\",\"event\":\"BattleFinished\"}"),
+                acknowledgment);
 
         verifyNoInteractions(battleService, robotService);
     }
@@ -166,7 +181,8 @@ class KafkaConsumerTest {
         consumer().listenToRobotsEvents(unsigned(
                 "robot-championship.robots",
                 "{\"id\":\"" + UUID.randomUUID()
-                        + "\",\"event\":\"RobotDeleted\"}"));
+                        + "\",\"event\":\"RobotDeleted\"}"),
+                acknowledgment);
 
         verifyNoInteractions(battleService, robotService);
     }
@@ -184,10 +200,11 @@ class KafkaConsumerTest {
 
         // Unsigned injection on the topic: rejected, never run.
         consumer().listenToBattleEvents(unsigned(
-                "robot-championship.battles", json));
+                "robot-championship.battles", json), acknowledgment);
         // Signed by the wrong service's key: also rejected.
         consumer().listenToBattleEvents(signed(
-                "robot-championship.battles", json, "robot-service"));
+                "robot-championship.battles", json, "robot-service"),
+                acknowledgment);
 
         verifyNoInteractions(battleService, robotService);
     }
@@ -205,7 +222,7 @@ class KafkaConsumerTest {
 
         consumer().listenToBattleEvents(signed(
                 "robot-championship.battles", json,
-                "championship-service"));
+                "championship-service"), acknowledgment);
 
         verifyNoInteractions(battleService, robotService);
     }
@@ -225,7 +242,7 @@ class KafkaConsumerTest {
 
         consumer().listenToBattleEvents(signed(
                 "robot-championship.battles", json,
-                "championship-service"));
+                "championship-service"), acknowledgment);
 
         verifyNoInteractions(battleService, robotService);
     }
@@ -236,12 +253,35 @@ class KafkaConsumerTest {
         // into the listener container to stall/redeliver forever.
         assertDoesNotThrow(
                 () -> consumer().listenToBattleEvents(unsigned(
-                        "robot-championship.championships", "not json")));
+                        "robot-championship.championships", "not json"),
+                        acknowledgment));
         assertDoesNotThrow(
                 () -> consumer().listenToBattleEvents(unsigned(
-                        "robot-championship.battles", "not json")));
+                        "robot-championship.battles", "not json"),
+                        acknowledgment));
         assertDoesNotThrow(
                 () -> consumer().listenToRobotsEvents(unsigned(
-                        "robot-championship.robots", "not json")));
+                        "robot-championship.robots", "not json"),
+                        acknowledgment));
+    }
+
+    @Test
+    void battleDispatchFailureIsNotAcked() throws Exception {
+        // A failure before queueing must not ack: Kafka redelivers
+        // instead of the battle vanishing as a phantom pending.
+        String json = "{\"id\":\"" + UUID.randomUUID() + "\""
+                + ",\"battle_id\":\"" + UUID.randomUUID() + "\""
+                + ",\"championship_id\":\"" + UUID.randomUUID() + "\""
+                + ",\"robot_1\":\"" + UUID.randomUUID() + "\""
+                + ",\"robot_2\":\"" + UUID.randomUUID() + "\""
+                + ",\"event\":\"BattleCreated\"}";
+        doThrow(new RuntimeException("db down"))
+                .when(battleService).handle(any(), any());
+
+        assertDoesNotThrow(() -> consumer().listenToBattleEvents(
+                signed("robot-championship.battles", json,
+                        "championship-service"), acknowledgment));
+
+        verify(acknowledgment, never()).acknowledge();
     }
 }

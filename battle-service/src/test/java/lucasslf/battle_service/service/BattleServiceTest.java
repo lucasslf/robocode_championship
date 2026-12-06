@@ -32,7 +32,7 @@ class BattleServiceTest {
                 UUID.randomUUID(), battleId, championshipId, robot1, robot2));
 
         ArgumentCaptor<Battle> captor = ArgumentCaptor.forClass(Battle.class);
-        verify(battleManager).runBattle(captor.capture());
+        verify(battleManager).runBattle(captor.capture(), any());
         Battle battle = captor.getValue();
         assertEquals(battleId, battle.getId());
         assertEquals(championshipId, battle.getChampionshipId());

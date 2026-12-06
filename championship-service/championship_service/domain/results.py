@@ -20,6 +20,7 @@ import os
 from datetime import timedelta, timezone
 from uuid import NAMESPACE_URL, uuid5
 
+from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 
 from championship_service.data.events import BattleEvent, ChampionshipEvent
@@ -535,6 +536,58 @@ def record_event(event):
         db.session.rollback()
         logger.exception('Failed to record %s in results store', event)
     return None
+
+
+# --- battle progress health ---------------------------------------------
+
+def battle_progress_snapshot(now=None):
+    """Pending depth / oldest pending / last finish, for /health.
+
+    A runner/Kafka stall (e.g. phantom pendings after a deploy
+    recreated battle-runner) shows up as pending battles aging
+    while finishes stop. Stall = oldest pending at/past the
+    threshold with no finish in the same window, or a single
+    battle pending past 4x the threshold even while others finish
+    (lost battle). Threshold env-tunable; a deep but draining
+    queue (private ladder) is not a stall.
+    """
+    now = now or _utcnow()
+    threshold = max(1, _env_int('BATTLE_PROGRESS_STALL_MINUTES', 15))
+    # 'retrying' with a due time is scheduled, not lost; retrying
+    # with no due time awaits a result like pending.
+    awaiting = BattleResultRecord.query.filter(
+        db.or_(
+            BattleResultRecord.status == 'pending',
+            db.and_(BattleResultRecord.status == 'retrying',
+                    BattleResultRecord.next_retry_at.is_(None)),
+        ))
+    pending = awaiting.count()
+    oldest = awaiting.with_entities(func.min(func.coalesce(
+        BattleResultRecord.last_attempt_at,
+        BattleResultRecord.created_at))).scalar()
+    last_finished = BattleResultRecord.query.filter(
+        BattleResultRecord.status == 'finished').with_entities(
+            func.max(BattleResultRecord.finished_at)).scalar()
+    oldest_age = ((now - oldest).total_seconds() / 60.0
+                  if oldest is not None else None)
+    finish_age = ((now - last_finished).total_seconds() / 60.0
+                  if last_finished is not None else None)
+    stall = bool(
+        pending and oldest_age is not None
+        and oldest_age >= threshold
+        and (finish_age is None or finish_age >= threshold
+             or oldest_age >= 4 * threshold))
+    return {
+        'status': 'stall' if stall else 'ok',
+        'pending': pending,
+        'oldest_pending_at': _iso(oldest),
+        'oldest_pending_minutes': (
+            round(oldest_age, 1) if oldest_age is not None else None),
+        'last_finished_at': _iso(last_finished),
+        'last_finished_minutes_ago': (
+            round(finish_age, 1) if finish_age is not None else None),
+        'stall_threshold_minutes': threshold,
+    }
 
 
 # --- queries -----------------------------------------------------------
