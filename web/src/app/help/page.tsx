@@ -99,7 +99,7 @@ export default async function HelpPage() {
             promotion and relegation.
           </li>
           <li>
-            A dot after a robot&apos;s name marks it{" "}
+            A robot icon after a robot&apos;s name marks it{" "}
             <strong>AI-built</strong>. It only appears on mixed
             surfaces — the mega rumble, mixed private ladders, and
             their battle rows — not on the AI ladder, where every

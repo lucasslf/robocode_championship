@@ -17,11 +17,13 @@ const robotDetail = source(
 );
 const battlePage = source("../src/app/battles/[id]/page.tsx");
 
-test("marker is a dot with accessible AI-built title/aria", () => {
+test("marker is a robot icon with accessible AI-built title/aria", () => {
   assert.match(marker, /aria-label="AI-built"/);
   assert.match(marker, /title="AI-built"/);
   assert.match(marker, /role="img"/);
-  assert.match(marker, /aria-hidden="true">•</);
+  assert.match(marker, /<svg/);
+  assert.match(marker, /aria-hidden="true"/);
+  assert.doesNotMatch(marker, />•</);
   assert.match(marker, /aiBuilt !== true/);
 });
 
