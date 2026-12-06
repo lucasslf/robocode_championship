@@ -179,9 +179,10 @@ final class RecordingValidator {
             Map.entry("console", Set.of("type", "battleId", "round",
                     "turn", "robot", "text")),
             Map.entry("paint", Set.of("type", "battleId", "round", "turn",
-                    "robot", "ops")),
+                    "robot", "ops", "truncated")),
             Map.entry("debug_properties", Set.of("type", "battleId",
-                    "round", "turn", "robot", "properties")));
+                    "round", "turn", "robot", "properties",
+                    "truncated")));
     private static final Set<String> PAINT_OPS = Set.of(
             "line", "rect", "oval", "arc", "polygon", "polyline", "text");
     private static final int MAX_SCHEMA_VERSION = 2;
@@ -1411,7 +1412,9 @@ final class RecordingValidator {
             for (JsonNode op : ops) {
                 checkKnownFields(op, Set.of("op", "x", "y", "x1", "y1",
                         "x2", "y2", "w", "h", "width", "start", "extent",
-                        "color", "text", "points", "fill"), "paint op", line);
+                        "color", "text", "points", "fill", "fontSize",
+                        "dash", "clip"),
+                        "paint op", line);
                 String kind = text(op, "op");
                 if (kind == null || !PAINT_OPS.contains(kind)) {
                     throw fail(line, "unknown paint op " + kind);
@@ -1950,8 +1953,13 @@ final class RecordingValidator {
             Map<String, List<ShotState>> matched = new HashMap<>();
             for (JsonNode bullet : bullets) {
                 checkKnownFields(bullet, Set.of("owner", "x", "y",
-                        "prevX", "prevY", "heading", "power"),
+                        "prevX", "prevY", "heading", "power", "color"),
                         "snapshot bullet", line);
+                // Engine stamps the shooter's bullet color (schema
+                // v2 capture) on snapshot bullets; validate its
+                // shape like paint colors instead of rejecting the
+                // whole recording as unknown-field.
+                checkPaintColor(bullet, line);
                 String owner = text(bullet, "owner");
                 requireParticipant(owner, line, "bullet");
                 checkPosition(bullet, line);
@@ -2033,7 +2041,8 @@ final class RecordingValidator {
             for (JsonNode explosion : explosions) {
                 checkKnownFields(explosion, Set.of("owner", "x", "y",
                         "prevX", "prevY", "heading", "power",
-                        "explosionTurnsLeft"), "explosion", line);
+                        "explosionTurnsLeft", "color"), "explosion", line);
+                checkPaintColor(explosion, line);
                 requireParticipant(text(explosion, "owner"), line,
                         "explosion");
                 checkPosition(explosion, line);
