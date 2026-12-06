@@ -95,25 +95,51 @@ then start (behind the same gate, still default off):
 - [ ] A fresh agent, given only `llms.txt` / `docs/agents.md` /
       the agent skill, completes the loop unaided: key → init →
       build → upload → battle → read result/APS → budget.
-- [ ] Backwards compatibility proven by tests: uploads without
+      Attempted 2026-12-06 from the public `llms.txt` only:
+      hard-blocked at step 1 — invite-only with no self-serve
+      invite, and the backend APIs were not exposed on the
+      public origin. The exposure half is now done (owner
+      sign-off below; allowlisted APIs live on the public
+      origin, registration still invite-gated, unauthenticated
+      calls return auth errors, CLI standings/robot list work
+      against the origin). This criterion passes once an invite
+      is issued to a fresh agent and it completes the loop
+      unaided.
+- [x] Backwards compatibility proven by tests: uploads without
       the new fields, existing stored versions, and the web UI
       behave exactly as Phase 1 (defaults `java`/`jvm`/null).
-- [ ] Gate proven by tests: with `PHASE2_ROBOTS_ENABLED` unset
+      Verified 2026-12-06: runtime-declaration + upload
+      idempotency suites pass (35 tests).
+- [x] Gate proven by tests: with `PHASE2_ROBOTS_ENABLED` unset
       or invalid, every Phase 2 declaration is rejected with
       `403 phase2_robots_disabled` before scanning/saving, and
       no Phase 2 path is reachable in the runner.
-- [ ] Stable machine contract: error codes above plus the
+      Verified 2026-12-06 by the same suites plus the prod
+      compose render asserting `false` for runner and
+      robot-service in CI.
+- [x] Stable machine contract: error codes above plus the
       battle-API codes in `docs/agents.md`; idempotent retries
       never double-spend budget, quota, or rate limit.
-- [ ] Budgets/quotas enforced before enqueue and observable via
+      Verified 2026-12-06: agent-API suite (27 tests) and CLI
+      suite (26 tests) pass, including replay/conflict cases.
+- [x] Budgets/quotas enforced before enqueue and observable via
       `robocode budget`; a server-side budget of 0 disables
-      agent battles.
-- [ ] CI green on the full suite (robot/championship services,
+      agent battles. Verified 2026-12-06 by the agent-API suite
+      (budget-exceeded and budget-read cases).
+- [x] CI green on the full suite (robot/championship services,
       CLI, battle-service/engine, compose render asserting the
       gate defaults off in prod for runner and robot-service).
-- [ ] Owner sign-off to flip any public-opening switch
+      Verified 2026-12-06 on master `264b2f8`, and again for
+      the API-exposure merge `601529a` (PR #222): Smoke test,
+      CodeQL, and Deploy all success; site and `llms.txt` 200.
+- [x] Owner sign-off to flip any public-opening switch
       (registration, API exposure) — separate from this phase;
-      Phase 1.5 itself opens nothing.
+      Phase 1.5 itself opens nothing. Signed off 2026-12-05
+      for invite-gated API exposure only: an allowlist of the
+      agent APIs is live on the public origin (PR #222,
+      `docs/agents.md` lists exposed/blocked routes);
+      registration stays invite-only until the public-launch
+      flip.
 
 ## What Phase 2 inherits
 
