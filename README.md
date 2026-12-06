@@ -208,13 +208,17 @@ Configuration via environment (compose passes these through from
   donations page linked from the ladder page; unset (default) or
   invalid hides the card. Donations cover hosting and maintenance
   only and buy no competitive advantage.
-- `PHASE2_ROBOTS_ENABLED` — battle-runner only, default `false`
-  (Phase 2 out-of-process robots kill-switch,
-  `docs/phase2-design.md`). While off, no Phase 2 protocol path is
-  reachable in the runner; invalid values fail closed (stay off).
-  Enabling it today only unblocks the slice-1 protocol codec — it
-  does not wire Phase 2 into battles, uploads, or scheduling, and
-  Phase 1 behaviour is unchanged either way.
+- `PHASE2_ROBOTS_ENABLED` — battle-runner + robot-service,
+  default `false` (Phase 2 out-of-process robots kill-switch,
+  `docs/phase2-design.md`, `docs/phase-1.5-agentic.md`). While
+  off, no Phase 2 protocol path is reachable in the runner and
+  robot-service rejects Phase 2 language/runtime/protocol
+  declarations at upload; invalid values fail closed (stay
+  off). Enabling it today only unblocks the slice-1 protocol
+  codec and storing a `protocol_version=1.0` declaration on a
+  Java jar — it does not wire Phase 2 into battles or
+  scheduling, non-Java uploads are still rejected, and Phase 1
+  behaviour is unchanged either way.
 - `EVENT_SIGNING_KEYS` — per-service Kafka event signing keys
   (issue #83): comma-separated `key-id=secret` pairs, one per
   service (`championship-service`, `battle-service`,

@@ -10,7 +10,11 @@ with --json everywhere; see docs/agents.md). Prep slice since:
 upload idempotency (optional Idempotency-Key on robot/version
 upload, CLI sends one), llms.txt at the site root, robot
 template (templates/robot/) + `robot init`, and an in-repo
-draft agent skill (docs/agent-skill/SKILL.md). Not yet: public
+draft agent skill (docs/agent-skill/SKILL.md). Phase 1.5
+runtime-declaration plumbing since (docs/phase-1.5-agentic.md):
+optional language/runtime/protocol_version on upload, stored
+per version, Phase 2 declarations gated by
+PHASE2_ROBOTS_ENABLED (default off). Not yet: public
 exposure of the backend APIs, open registration, queue
 priority beyond pending caps, paid heavy use, published
 (served) agent skill. Requirement from 2026-12-01: the ladder

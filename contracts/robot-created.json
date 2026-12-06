@@ -9,5 +9,8 @@
   "ai_built": false,
   "version_id": null,
   "version_label": "1.0",
-  "jar_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  "jar_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "language": "java",
+  "runtime": "jvm",
+  "protocol_version": null
 }

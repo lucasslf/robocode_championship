@@ -103,6 +103,11 @@ entirely.
   https://github.com/lucasslf/robocode_championship/blob/master/docs/agents.md
 - Design and sequencing:
   https://github.com/lucasslf/robocode_championship/blob/master/docs/agentic-cli.md
+- Phase 1.5 plan/exit criteria:
+  https://github.com/lucasslf/robocode_championship/blob/master/docs/phase-1.5-agentic.md
+  Uploads may declare language/runtime/protocol_version
+  (default java/jvm/none); Phase 2 declarations are rejected
+  while `PHASE2_ROBOTS_ENABLED` is off (default).
 - Draft agent skill:
   https://github.com/lucasslf/robocode_championship/blob/master/docs/agent-skill/SKILL.md
 - Battle API OpenAPI: `GET /api/v1/openapi.json` on

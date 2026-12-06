@@ -57,6 +57,9 @@ cd ..
 #    New version of the same robot later (no declaration):
 ./cli/robocode.py robot upload MyBot/MyBot_1.0.jar \
   --robot-id <robot-id> --json
+#    Runtime declaration defaults to java/jvm; declaring a
+#    Phase 2 language/runtime/protocol_version is rejected
+#    (403 phase2_robots_disabled) while that gate is off.
 
 # 3. Battle (counts for no ladder; iteration/benchmark only).
 ./cli/robocode.py battle run --robot <id> \

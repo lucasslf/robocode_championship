@@ -23,6 +23,7 @@ from robot_service.service.robot import (
     list_versions,
     list_versions_for_robots,
     parse_bool,
+    parse_runtime_declaration,
     update_robot,
     upload_fingerprint,
 )
@@ -148,6 +149,9 @@ def create_robot():
     _check_upload_rate_limit()
     try:
         _validate_new_robot_data(request.form, request.files)
+        # Phase 1.5 runtime declaration: reject a Phase 2
+        # declaration (gate off) before scanning/saving anything.
+        parse_runtime_declaration(request.form)
         # Resolve the owner first: owner assignment is an admin
         # operation and is refused for API-key auth before the jar
         # is even scanned (#147).
@@ -240,13 +244,15 @@ def create_version(robot_id):
     try:
         if not request.files or 'file' not in request.files:
             raise RobotError('Robot jar file is required')
+        parse_runtime_declaration(request.form)
         _scan_robot_jar(request.files['file'])
         activate = parse_bool(
             request.form.get('activate', 'true'), 'activate')
         version = add_version(
             g.current_user, robot_id, request.files['file'],
             activate=activate, auth_method=g.auth_method,
-            idempotency_key=key, fingerprint=fingerprint)
+            idempotency_key=key, fingerprint=fingerprint,
+            data=request.form)
     except RobotError:
         raise
     except RejectedJarError:
