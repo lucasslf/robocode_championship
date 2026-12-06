@@ -386,6 +386,10 @@ def ladder_standings(ladder, records=None, entries=None):
             division_pairings = sum(
                 1 for opponent_id in row['vs']
                 if division_by_robot.get(opponent_id) == division)
+            scored_division_pairings = sum(
+                1 for opponent_id, scores in row['vs'].items()
+                if division_by_robot.get(opponent_id) == division
+                and (scores[0] or 0) + (scores[1] or 0) > 0)
             rows.append({
                 'robot_id': entry.robot_id,
                 'robot_name': entry.robot_name,
@@ -401,7 +405,9 @@ def ladder_standings(ladder, records=None, entries=None):
                     row['vs'], row['battles'], row['total_score'],
                     possible=len(members) - 1,
                     pairings=division_pairings,
-                    no_score_battles=row['no_score_battles']),
+                    no_score_battles=row['no_score_battles'],
+                    scored_division_pairings=(
+                        scored_division_pairings)),
             })
         rows.sort(key=aps_module.sort_key)
         for index, row in enumerate(rows, start=1):

@@ -12,16 +12,16 @@ disagree. Rules:
 - APS is the mean of the defined per-opponent percents, or None
   when no pairing is defined.
 - Ranking uses a coverage-adjusted score: APS shrunk toward 50 by
-  pairing coverage (division opponents faced / division opponents
-  possible), so a 1-battle robot cannot outrank a proven one. Raw
+  scored pairing coverage (division opponents with a defined
+  percent / division opponents possible), so a 1-battle robot
+  cannot outrank a proven one. Raw
   APS is still reported unchanged.
-- Provisional means coverage below half the division (the adjusted
-  score is still dominated by the shrinkage prior) or no defined
-  pairing at all. Facing at least half of the division opponents
-  ends provisional status only once a pairing has scored: a robot
-  whose battles all finished 0-0 (e.g. double forfeits) can show
-  11/12 pairings with aps/rank_score None, and stays provisional
-  because there is no score to rank, not for lack of coverage.
+- Provisional means scored coverage below half the division (the
+  adjusted score is still dominated by the shrinkage prior) or no
+  defined pairing at all. Only scored division pairings count:
+  0-0 pairings (double forfeits) carry no ranking information, so
+  facing 12/12 with one scored pairing is coverage 1/12 and stays
+  provisional, not full coverage at that pairing's APS.
   `scored_pairings`/`no_score_pairings`/`no_score_battles` make
   that state explicit instead of looking like "no battles yet".
 - Pairings/coverage count only opponents in the robot's current
@@ -84,7 +84,7 @@ def is_provisional(aps, pairings, possible):
 
 
 def standing_fields(vs, battles, total_score, possible, pairings=None,
-                    no_score_battles=0):
+                    no_score_battles=0, scored_division_pairings=None):
     """APS/coverage fields shared by every standings row.
 
     `vs` covers every counted opponent (it drives APS), while
@@ -103,22 +103,40 @@ def standing_fields(vs, battles, total_score, possible, pairings=None,
     """
     aps = compute_aps(vs)
     possible = max(0, possible)
+    scored_pairings = len(pairing_percents(vs))
     if pairings is None:
         pairings = len(vs)
+        if scored_division_pairings is None:
+            scored_division_pairings = scored_pairings
+    elif scored_division_pairings is None:
+        # Legacy callers that only know opponents faced: assume
+        # every faced pairing scored (public ladders pass the
+        # exact scored count).
+        scored_division_pairings = pairings
     pairings = max(0, min(pairings, possible))
-    scored_pairings = len(pairing_percents(vs))
+    scored_division_pairings = max(
+        0, min(scored_division_pairings, pairings))
+    # Coverage, rank shrinkage and provisional status measure
+    # scored division pairings, not merely faced ones: a 0-0
+    # pairing (double forfeit) carries no ranking information, so
+    # 11 no-score pairings plus one 100% pairing must not read as
+    # full coverage with rank_score 100 and provisional False.
     return {
         'aps': aps,
-        'rank_score': rank_score(aps, pairings, possible),
-        'coverage': round(coverage(pairings, possible), 4),
+        'rank_score': rank_score(
+            aps, scored_division_pairings, possible),
+        'coverage': round(
+            coverage(scored_division_pairings, possible), 4),
         'pairings': pairings,
         'pairings_possible': possible,
         'scored_pairings': scored_pairings,
+        'scored_division_pairings': scored_division_pairings,
         'no_score_pairings': len(vs) - scored_pairings,
         'no_score_battles': max(0, no_score_battles),
         'battles': battles,
         'total_score': total_score,
-        'provisional': is_provisional(aps, pairings, possible),
+        'provisional': is_provisional(
+            aps, scored_division_pairings, possible),
     }
 
 

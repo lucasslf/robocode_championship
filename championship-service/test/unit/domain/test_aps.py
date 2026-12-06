@@ -118,3 +118,27 @@ class TestCoverageRanking:
         assert fields['no_score_pairings'] == 11
         assert fields['no_score_battles'] == 11
         assert fields['provisional'] is True
+
+
+class TestScoredCoverage:
+    def test_no_score_pairings_do_not_end_provisional(self):
+        # Bud 1.1 regression: 12/12 faced, 11 double forfeits,
+        # one scored 100% pairing. Coverage/rank/provisional must
+        # use the 1 scored pairing, not the 12 faced.
+        vs = {'scored': [600, 0]}
+        vs.update({f'o{i}': [0, 0] for i in range(11)})
+        fields = aps.standing_fields(
+            vs, 12, 600, possible=12, pairings=12,
+            no_score_battles=11, scored_division_pairings=1)
+        assert fields['aps'] == 100.0
+        assert fields['coverage'] == round(1 / 12, 4)
+        assert fields['rank_score'] == round(50 + 50 / 12, 2)
+        assert fields['provisional'] is True
+        assert fields['pairings'] == 12
+        assert fields['scored_division_pairings'] == 1
+
+    def test_private_ladder_scored_coverage(self):
+        fields = aps.standing_fields(
+            {'a': [600, 0], 'b': [0, 0]}, 2, 600, possible=9)
+        assert fields['coverage'] == round(1 / 9, 4)
+        assert fields['provisional'] is True

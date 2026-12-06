@@ -113,7 +113,8 @@ class RecordingValidatorTest {
                 .replace("\"bullets\":[]",
                         "\"bullets\":[{\"owner\":\"test.A\",\"x\":100,"
                                 + "\"y\":114,\"prevX\":100,\"prevY\":100,"
-                                + "\"heading\":0,\"power\":2}]"));
+                                + "\"heading\":0,\"power\":2,"
+                                + "\"color\":\"#00ff00\"}]"));
         lines.add("{\"type\":\"death\",\"battleId\":\"" + id
                 + "\",\"round\":1,\"turn\":31,\"robot\":\"test.B\","
                 + "\"killer\":\"test.A\",\"cause\":\"bullet\"}");
@@ -211,12 +212,15 @@ class RecordingValidatorTest {
                 + ",\"text\":\"hello\"}");
         lines.add(3, "{\"type\":\"paint\",\"battleId\":\"" + id
                 + "\",\"round\":1,\"turn\":0,\"robot\":\"test.A\""
-                + ",\"ops\":[{\"op\":\"line\",\"x1\":0,\"y1\":0,"
-                + "\"x2\":10,\"y2\":10,\"color\":\"#ff0000\"}]}");
+                + ",\"ops\":[{\"op\":\"text\",\"x\":0,\"y\":0,"
+                + "\"text\":\"hi\",\"fontSize\":12,"
+                + "\"dash\":[4,2],\"clip\":[0,0,800,600],"
+                + "\"color\":\"#ff0000\"}],\"truncated\":true}");
         lines.add(lines.size() - 2,
                 "{\"type\":\"debug_properties\",\"battleId\":\"" + id
                 + "\",\"round\":1,\"turn\":31,\"robot\":\"test.A\""
-                + ",\"properties\":{\"k\":\"v\"}}");
+                + ",\"properties\":{\"k\":\"v\"},"
+                + "\"truncated\":true}");
         assertEquals(2, validate(writeRecording(dir, lines),
                 CONFIG, stdoutResults()).size());
     }
