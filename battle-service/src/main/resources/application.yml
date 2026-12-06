@@ -22,6 +22,16 @@ spring:
       # retry. Committed offsets still apply on restart; this only governs
       # a group with no committed offset.
       auto-offset-reset: earliest
+      enable-auto-commit: false
+    listener:
+      # Durable ack: BattleCreated offsets commit only after the
+      # battle's terminal signal is sent (see KafkaConsumer), so a
+      # deploy recreating battle-runner redelivers queued battles
+      # instead of losing them as phantom pendings. Async acks let
+      # battle workers ack out of order; Spring defers the commit
+      # until all previous offsets in the partition are acked.
+      ack-mode: MANUAL_IMMEDIATE
+      async-acks: true
     producer:
       # Issue #150: BattleFinished must not be fire-and-forget.
       # acks=all + idempotence make producer retries safe (no

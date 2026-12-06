@@ -17,6 +17,7 @@ import lucasslf.battle_service.infra.BufferingRecordingWriter;
 import lucasslf.battle_service.infra.KafkaSender;
 import lucasslf.battle_service.infra.RecordingStore;
 import lucasslf.battle_service.infra.RobotDownloader;
+import lucasslf.battle_service.infra.StartedBattleStore;
 import org.springframework.stereotype.Component;
 
 import java.io.IOException;
@@ -47,13 +48,16 @@ public class BattleManager {
     private final RobotRepository robotRepository;
     private final KafkaSender messageSender;
     private final RecordingStore recordingStore;
+    private final StartedBattleStore startedBattleStore;
 
     public BattleManager(RobotRepository robotRepository,
                          KafkaSender messageSender,
-                         RecordingStore recordingStore) {
+                         RecordingStore recordingStore,
+                         StartedBattleStore startedBattleStore) {
         this.robotRepository = robotRepository;
         this.messageSender = messageSender;
         this.recordingStore = recordingStore;
+        this.startedBattleStore = startedBattleStore;
     }
 
     /**
@@ -231,6 +235,18 @@ public class BattleManager {
      * accepted.
      */
     void releaseForRetry(UUID battleId, int attempt) {
+        releaseSeenForRetry(battleId, attempt);
+        try {
+            startedBattleStore.release(battleId, attempt);
+        } catch (RuntimeException e) {
+            // Marker stays started: the retry will forfeit
+            // instead of rerun. Conservative, never a reroll.
+            log.error("ERROR: could not release started marker "
+                    + "for battle " + battleId + ": " + e);
+        }
+    }
+
+    private void releaseSeenForRetry(UUID battleId, int attempt) {
         seenBattles.computeIfPresent(battleId, (id, seen) -> {
             if (seen.attempt == attempt) {
                 seen.started = false;
@@ -348,12 +364,47 @@ public class BattleManager {
         }
     }
 
-    public void runBattle(Battle battle){
+    public void runBattle(Battle battle) {
+        runBattle(battle, () -> { });
+    }
+
+    /**
+     * Run one battle, invoking {@code onTerminalSignalSent} only
+     * after its BattleFinished/BattleFailed event has been durably
+     * sent (or the delivery is a duplicate/superseded attempt that
+     * needs no signal). KafkaConsumer passes the record ack here:
+     * acking on queue-submit lost queued battles whenever a deploy
+     * recreated battle-runner, leaving phantom pending records
+     * pinning the scheduler cap until stale expiry. Withholding
+     * the ack makes Kafka redeliver the battle to the new runner.
+     * If the terminal signal itself cannot be sent, the callback
+     * is not invoked, so the battle is redelivered instead of lost.
+     */
+    public void runBattle(Battle battle,
+                          Runnable onTerminalSignalSent) {
         if (!markSeen(battle.getId(), battle.getAttempt())) {
             log.info("Ignoring duplicate/superseded battle "
                     + battle.getId() + " attempt "
                     + battle.getAttempt());
+            onTerminalSignalSent.run();
             return;
+        }
+        // Durable no-reroll fence: a redelivery after the battle
+        // started (runner recreated mid-battle) must forfeit,
+        // never re-run with a fresh seed. Checked before robot
+        // lookup/jar verification so those infra paths cannot
+        // turn a started battle into a retryable failure.
+        try {
+            if (startedBattleStore.isStarted(battle.getId())) {
+                forfeitRedeliveredAfterStart(battle,
+                        onTerminalSignalSent);
+                return;
+            }
+        } catch (RuntimeException e) {
+            // Claim at execution start fails closed, so a peek
+            // failure here cannot let a reroll through.
+            log.warn("Started-marker peek failed for battle "
+                    + battle.getId() + ": " + e);
         }
         log.info("Preparing battle "+battle);
         List<UUID> robot_ids = new ArrayList<UUID>(){{
@@ -404,7 +455,8 @@ public class BattleManager {
                     Thread.currentThread().interrupt();
                     log.info("BATTLE " + battle
                             + " FAILED! Robot lookup interrupted; skipping battle.");
-                    notifyBattleFailed(battle, "robot_lookup_failed");
+                    ackIfSent(notifyBattleFailed(battle, "robot_lookup_failed"),
+                            onTerminalSignalSent);
                     return;
                 }
             }
@@ -422,7 +474,8 @@ public class BattleManager {
             UUID missingId = robot1 == null ? battle.getRobot1() : battle.getRobot2();
             log.info("BATTLE " + battle + " FAILED! Robot " + missingId
                     + " not found in repository; skipping battle.");
-            notifyBattleFailed(battle, "robot_lookup_failed");
+            ackIfSent(notifyBattleFailed(battle, "robot_lookup_failed"),
+                    onTerminalSignalSent);
             return;
         }
 
@@ -446,12 +499,25 @@ public class BattleManager {
             // robot code ran: transient infra from the battle's
             // point of view, retryable (bounded upstream).
             log.info("BATTLE " + battle + " FAILED! " + e.getMessage());
-            notifyBattleFailed(battle, "jar_unavailable");
+            ackIfSent(notifyBattleFailed(battle, "jar_unavailable"),
+                    onTerminalSignalSent);
             return;
         }
         try {
-            battleExecutor.submit(
-                    () -> runBattleExecution(battle, robot1, robot2));
+            battleExecutor.submit(() -> {
+                try {
+                    runBattleExecution(battle, robot1, robot2,
+                            onTerminalSignalSent);
+                } catch (RuntimeException e) {
+                    // No ack: the terminal signal was not durably
+                    // sent, so Kafka must redeliver this battle
+                    // rather than leave it pending forever.
+                    log.error("ERROR: battle " + battle.getId()
+                            + " failed to report a terminal signal; "
+                            + "leaving BattleCreated unacked for "
+                            + "redelivery", e);
+                }
+            });
         } catch (RejectedExecutionException e) {
             // Queue full (#155): drop loudly and report the
             // infra-before-start failure; the bounded retry
@@ -461,7 +527,8 @@ public class BattleManager {
             // cannot queue twice.
             System.err.println("BATTLE " + battle
                     + " REJECTED: battle queue full; not queued");
-            notifyBattleFailed(battle, "queue_full");
+            ackIfSent(notifyBattleFailed(battle, "queue_full"),
+                    onTerminalSignalSent);
         }
     }
 
@@ -473,11 +540,41 @@ public class BattleManager {
      * production images always carry the jar at BATTLE_ENGINE_JAR.
      */
     void runBattleExecution(Battle battle, Robot robot1, Robot robot2) {
+        runBattleExecution(battle, robot1, robot2, () -> { });
+    }
+
+    void runBattleExecution(Battle battle, Robot robot1, Robot robot2,
+                            Runnable onTerminalSignalSent) {
         if (!tryMarkStarted(battle.getId(), battle.getAttempt())) {
             // Superseded by a retry attempt while queued, or a
             // duplicate execution: never run the same battle twice.
+            // This attempt needs no terminal signal of its own.
             log.info("Skipping superseded battle " + battle.getId()
                     + " attempt " + battle.getAttempt());
+            onTerminalSignalSent.run();
+            return;
+        }
+        boolean claimed;
+        try {
+            claimed = startedBattleStore.claim(
+                    battle.getId(), battle.getAttempt());
+        } catch (RuntimeException e) {
+            // Fail closed: without a durable marker a crash
+            // mid-battle could reroll on redelivery. Infra
+            // before start, retryable, no result.
+            log.error("ERROR: started marker unavailable for "
+                    + "battle " + battle.getId() + ": " + e);
+            releaseSeenForRetry(battle.getId(), battle.getAttempt());
+            ackIfSent(notifyBattleFailed(
+                    battle, "started_marker_unavailable"),
+                    onTerminalSignalSent);
+            return;
+        }
+        if (!claimed) {
+            // Another runner/process already started this
+            // battle: forfeit, never re-run.
+            forfeitRedeliveredAfterStart(battle, robot1, robot2,
+                    onTerminalSignalSent);
             return;
         }
         if (!Files.isRegularFile(engineJar)) {
@@ -488,14 +585,17 @@ public class BattleManager {
                         + " unset); battle " + battle.getId()
                         + " FAILED without running robot code");
                 releaseForRetry(battle.getId(), battle.getAttempt());
-                notifyBattleFailed(battle, "engine_unavailable");
+                ackIfSent(notifyBattleFailed(
+                        battle, "engine_unavailable"),
+                        onTerminalSignalSent);
                 return;
             }
             log.warn("WARNING: engine jar " + engineJar
                     + " not found; running battle " + battle.getId()
                     + " IN-PROCESS (explicitly allowed dev/test mode —"
                     + " robot code shares the battle-service JVM)");
-            runBattleInProcess(battle, robot1, robot2);
+            runBattleInProcess(battle, robot1, robot2,
+                    onTerminalSignalSent);
             return;
         }
         BattleConfig config = configForBattle(battle);
@@ -510,19 +610,75 @@ public class BattleManager {
                     Paths.get(RobotDownloader.BASE_DIR, robot2.getFileName()),
                     config);
         } catch (BattleFailureException e) {
-            handleBattleFailure(battle, robot1, robot2, config.rounds(), e);
+            handleBattleFailure(battle, robot1, robot2, config.rounds(), e,
+                    onTerminalSignalSent);
             return;
         } catch (IOException e) {
             // Unclassified sandbox failure after acceptance: never
             // void the battle — double forfeit.
             handleBattleFailure(battle, robot1, robot2, config.rounds(),
                     BattleFailureException.unattributable(
-                            "sandbox_failure", e.getMessage()));
+                            "sandbox_failure", e.getMessage()),
+                    onTerminalSignalSent);
             return;
         }
         sendBattleFinished(battle, results.get(0), results.get(1));
+        onTerminalSignalSent.run();
     }
 
+
+    /**
+     * Redelivery after start: the battle already ran (or is
+     * running) under a previous delivery and its outcome is
+     * unknowable here, so it finishes as a double forfeit —
+     * the no-reroll rule. Championship dedupe keeps whichever
+     * terminal signal lands first.
+     */
+    private void forfeitRedeliveredAfterStart(
+            Battle battle, Runnable onTerminalSignalSent) {
+        forfeitRedeliveredAfterStart(battle,
+                nameFor(battle.getRobot1Name(), battle.getRobot1()),
+                nameFor(battle.getRobot2Name(), battle.getRobot2()),
+                onTerminalSignalSent);
+    }
+
+    private void forfeitRedeliveredAfterStart(
+            Battle battle, Robot robot1, Robot robot2,
+            Runnable onTerminalSignalSent) {
+        forfeitRedeliveredAfterStart(battle, displayName(robot1),
+                displayName(robot2), onTerminalSignalSent);
+    }
+
+    private void forfeitRedeliveredAfterStart(
+            Battle battle, String name1, String name2,
+            Runnable onTerminalSignalSent) {
+        int rounds = battle.getRounds() != null
+                && battle.getRounds() > 0
+                ? battle.getRounds() : battleConfig.rounds();
+        String battleId = battle.getId().toString();
+        log.info("BATTLE " + battle
+                + " REDELIVERED AFTER START: double forfeit, "
+                + "never re-run");
+        sendBattleFinished(battle,
+                BattleResult.forfeitLoser(battleId, name1, rounds,
+                        "redelivered_after_start"),
+                BattleResult.forfeitLoser(battleId, name2, rounds,
+                        "redelivered_after_start"));
+        onTerminalSignalSent.run();
+    }
+
+    private String nameFor(String eventName, UUID robotId) {
+        if (eventName != null && !eventName.isBlank()) {
+            return eventName;
+        }
+        try {
+            return robotRepository.findById(robotId)
+                    .map(BattleManager::displayName)
+                    .orElseGet(robotId::toString);
+        } catch (RuntimeException e) {
+            return robotId.toString();
+        }
+    }
 
     /**
      * Forfeit semantics (adversarial review 2026-12-04): infra
@@ -536,13 +692,21 @@ public class BattleManager {
      */
     void handleBattleFailure(Battle battle, Robot robot1, Robot robot2,
                              int rounds, BattleFailureException failure) {
+        handleBattleFailure(battle, robot1, robot2, rounds, failure,
+                () -> { });
+    }
+
+    void handleBattleFailure(Battle battle, Robot robot1, Robot robot2,
+                             int rounds, BattleFailureException failure,
+                             Runnable onTerminalSignalSent) {
         if (failure.kind()
                 == BattleFailureException.Kind.INFRA_BEFORE_START) {
             log.info("BATTLE " + battle
                     + " INFRA FAILURE BEFORE START (retryable, no result): "
                     + failure.getMessage());
             releaseForRetry(battle.getId(), battle.getAttempt());
-            notifyBattleFailed(battle, failure.reason());
+            ackIfSent(notifyBattleFailed(battle, failure.reason()),
+                    onTerminalSignalSent);
             return;
         }
         String battleId = battle.getId().toString();
@@ -569,6 +733,7 @@ public class BattleManager {
                 + failure.faultRobotIndex() + ", reason="
                 + failure.reason() + "): " + failure.getMessage());
         sendBattleFinished(battle, result1, result2);
+        onTerminalSignalSent.run();
     }
 
     private static String displayName(Robot robot) {
@@ -585,20 +750,29 @@ public class BattleManager {
     /**
      * Report an infra-before-start failure (no robot code ran, no
      * result) so championship-service can schedule a bounded
-     * retry. Best-effort at this layer: if the signal itself
-     * cannot be delivered, log loudly and leave the battle
-     * pending for the stale-battle backstop instead of killing
-     * the worker thread.
+     * retry. Returns whether the signal was durably sent; the
+     * caller acks BattleCreated only then, so an undeliverable
+     * signal leaves the battle unacked for Kafka redelivery
+     * instead of pending forever.
      */
-    void notifyBattleFailed(Battle battle, String reason) {
+    boolean notifyBattleFailed(Battle battle, String reason) {
         try {
             messageSender.sendBattleFailedEvent(new BattleFailedEvent(
                     battle.getChampionshipId(), battle.getId(),
                     battle.getRobot1(), battle.getRobot2(),
                     battle.getAttempt(), reason));
+            return true;
         } catch (RuntimeException e) {
             log.error("ERROR: could not report BattleFailed for battle "
                     + battle.getId() + " (" + reason + "): " + e);
+            return false;
+        }
+    }
+
+    private static void ackIfSent(boolean sent,
+                                  Runnable onTerminalSignalSent) {
+        if (sent) {
+            onTerminalSignalSent.run();
         }
     }
 
@@ -672,7 +846,8 @@ public class BattleManager {
         }
     }
 
-    void runBattleInProcess(Battle battle, Robot robot1, Robot robot2) {
+    void runBattleInProcess(Battle battle, Robot robot1, Robot robot2,
+                            Runnable onTerminalSignalSent) {
         List<RobotSpec> specs = List.of(
                 RobotSpec.fromJar(Paths.get(RobotDownloader.BASE_DIR, robot1.getFileName())),
                 RobotSpec.fromJar(Paths.get(RobotDownloader.BASE_DIR, robot2.getFileName())));
@@ -692,7 +867,8 @@ public class BattleManager {
                     battleConfig.rounds(),
                     BattleFailureException.robotFault(
                             e.robotIndex(), e.reason(),
-                            String.valueOf(e.getMessage())));
+                            String.valueOf(e.getMessage())),
+                    onTerminalSignalSent);
             return;
         } catch (IOException | RuntimeException e) {
             // Anything else after start is a double forfeit.
@@ -701,7 +877,8 @@ public class BattleManager {
                     battleConfig.rounds(),
                     BattleFailureException.unattributable(
                             "sandbox_crash",
-                            String.valueOf(e.getMessage())));
+                            String.valueOf(e.getMessage())),
+                    onTerminalSignalSent);
             return;
         } finally {
             try {
@@ -714,7 +891,8 @@ public class BattleManager {
             handleBattleFailure(battle, robot1, robot2,
                     battleConfig.rounds(),
                     BattleFailureException.unattributable("invalid_output",
-                            "engine returned " + results.size() + " results"));
+                            "engine returned " + results.size() + " results"),
+                    onTerminalSignalSent);
             return;
         }
         // The engine returns results in spec order (robot1, robot2), so
@@ -723,6 +901,7 @@ public class BattleManager {
         // disagree.
         sendBattleFinished(battle,
                 toBattleResult(results.get(0)), toBattleResult(results.get(1)));
+        onTerminalSignalSent.run();
     }
 
     /** Maps an engine result onto the BattleFinished payload (same fields, same meaning). */

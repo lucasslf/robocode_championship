@@ -10,6 +10,7 @@ import lucasslf.battle_service.event.BattleFinishedEvent;
 import lucasslf.battle_service.infra.KafkaSender;
 import lucasslf.battle_service.infra.RecordingStore;
 import lucasslf.battle_service.infra.RobotDownloader;
+import lucasslf.battle_service.infra.StartedBattleStore;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
@@ -59,9 +60,49 @@ class BattleManagerTest {
         return captor.getValue();
     }
 
+    /** In-memory started-marker fake with claim/release semantics. */
+    static class FakeStartedBattleStore implements StartedBattleStore {
+        final java.util.Map<UUID, Integer> started =
+                new java.util.HashMap<>();
+        final java.util.Map<UUID, Integer> released =
+                new java.util.HashMap<>();
+        boolean failClaim;
+
+        public boolean isStarted(UUID battleId) {
+            return started.containsKey(battleId);
+        }
+
+        public boolean claim(UUID battleId, int attempt) {
+            if (failClaim) {
+                throw new IllegalStateException("store down");
+            }
+            if (started.containsKey(battleId)) {
+                return false;
+            }
+            Integer rel = released.get(battleId);
+            if (rel != null && attempt <= rel) {
+                return false;
+            }
+            released.remove(battleId);
+            started.put(battleId, attempt);
+            return true;
+        }
+
+        public void release(UUID battleId, int attempt) {
+            if (Integer.valueOf(attempt).equals(started.get(battleId))) {
+                started.remove(battleId);
+                released.put(battleId, attempt);
+            }
+        }
+    }
+
+    final FakeStartedBattleStore startedStore =
+            new FakeStartedBattleStore();
+
     private BattleManager manager(RecordingStore recordingStore) {
         BattleManager manager = new BattleManager(
-                robotRepository, messageSender, recordingStore);
+                robotRepository, messageSender, recordingStore,
+                startedStore);
         // Tests run without the sandbox engine jar: opt in to
         // in-process mode explicitly (#105 fail-closed default).
         manager.allowInProcessBattles = true;
@@ -419,6 +460,56 @@ class BattleManagerTest {
                 java.util.Map.of("BATTLE_ALLOW_IN_PROCESS_BATTLES", "true")));
     }
 
+
+    /** Durable ack: callback fires after BattleFailed is sent. */
+    @Test
+    void terminalCallbackAfterBattleFailedSent() {
+        when(robotRepository.findAllById(any()))
+                .thenReturn(Collections.emptyList());
+        BattleManager manager = manager();
+        manager.robotLookupMaxAttempts = 1;
+        java.util.concurrent.atomic.AtomicBoolean acked =
+                new java.util.concurrent.atomic.AtomicBoolean();
+        manager.runBattle(new Battle(UUID.randomUUID(),
+                UUID.randomUUID(), UUID.randomUUID(),
+                UUID.randomUUID()), () -> acked.set(true));
+        assertTrue(acked.get());
+        verify(messageSender).sendBattleFailedEvent(any());
+    }
+
+    /** Durable ack: no callback when the terminal signal fails. */
+    @Test
+    void noTerminalCallbackWhenBattleFailedSendFails() {
+        when(robotRepository.findAllById(any()))
+                .thenReturn(Collections.emptyList());
+        doThrow(new RuntimeException("kafka down"))
+                .when(messageSender).sendBattleFailedEvent(any());
+        BattleManager manager = manager();
+        manager.robotLookupMaxAttempts = 1;
+        java.util.concurrent.atomic.AtomicBoolean acked =
+                new java.util.concurrent.atomic.AtomicBoolean();
+        manager.runBattle(new Battle(UUID.randomUUID(),
+                UUID.randomUUID(), UUID.randomUUID(),
+                UUID.randomUUID()), () -> acked.set(true));
+        assertFalse(acked.get());
+    }
+
+    /** Duplicate delivery acks immediately (original still owns
+     * the terminal signal). */
+    @Test
+    void duplicateBattleAcksImmediately() {
+        BattleManager manager = manager();
+        Battle battle = new Battle(UUID.randomUUID(),
+                UUID.randomUUID(), UUID.randomUUID(),
+                UUID.randomUUID());
+        assertTrue(manager.markSeen(battle.getId(), 1));
+        java.util.concurrent.atomic.AtomicBoolean acked =
+                new java.util.concurrent.atomic.AtomicBoolean();
+        manager.runBattle(battle, () -> acked.set(true));
+        assertTrue(acked.get());
+        verifyNoInteractions(messageSender);
+    }
+
     private static void buildRobotJar(String className, Path jarPath) throws Exception {
         String simpleName = className.substring(className.lastIndexOf('.') + 1);
         String source = "package test;\n"
@@ -534,5 +625,55 @@ class BattleManagerTest {
         assertFalse(manager.markSeen(battleId, 2));
         assertTrue(manager.markSeen(battleId, 3));
         assertTrue(manager.tryMarkStarted(battleId, 3));
+    }
+
+    /**
+     * No-reroll on redelivery: a battle whose durable started
+     * marker exists (runner died mid-battle, Kafka redelivered)
+     * forfeits instead of re-running with a fresh seed.
+     */
+    @Test
+    void redeliveryAfterStartForfeitsInsteadOfRerunning() {
+        Battle battle = new Battle(UUID.randomUUID(),
+                UUID.randomUUID(), UUID.randomUUID(),
+                UUID.randomUUID(), null, null, "pkg.Alpha",
+                "pkg.Beta", 10);
+        startedStore.claim(battle.getId(), 1);
+        java.util.concurrent.atomic.AtomicBoolean acked =
+                new java.util.concurrent.atomic.AtomicBoolean();
+
+        manager().runBattle(battle, () -> acked.set(true));
+
+        org.mockito.ArgumentCaptor<BattleFinishedEvent> captor =
+                org.mockito.ArgumentCaptor.forClass(
+                        BattleFinishedEvent.class);
+        verify(messageSender).sendBattleFinishedEvent(captor.capture());
+        verify(messageSender, never()).sendBattleFailedEvent(any());
+        String json = captor.getValue().toJson();
+        assertTrue(json.contains("redelivered_after_start"), json);
+        assertTrue(json.contains("\"forfeit\":true"), json);
+        assertTrue(acked.get());
+    }
+
+    /**
+     * Marker store down at execution start: fail closed as
+     * infra-before-start (retryable), never run unmarked.
+     */
+    @Test
+    void startedMarkerFailureFailsClosedBeforeStart() {
+        Battle battle = new Battle(UUID.randomUUID(),
+                UUID.randomUUID(), UUID.randomUUID(),
+                UUID.randomUUID(), null, null, "pkg.Alpha",
+                "pkg.Beta", 10);
+        startedStore.failClaim = true;
+        Robot robot1 = new Robot(battle.getRobot1(), "pkg.Alpha",
+                "http://x/pkg.Alpha_1.0.jar");
+        Robot robot2 = new Robot(battle.getRobot2(), "pkg.Beta",
+                "http://x/pkg.Beta_1.0.jar");
+
+        manager().runBattleExecution(battle, robot1, robot2);
+
+        assertTrue(captureBattleFailed().toJson().contains(
+                "started_marker_unavailable"));
     }
 }

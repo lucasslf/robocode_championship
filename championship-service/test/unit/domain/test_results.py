@@ -418,3 +418,50 @@ def test_projection_insert_race_retries_and_keeps_status(app, monkeypatch):
     monkeypatch.setattr(db.session, 'commit', flaky_commit)
     projection = results.record_championship_event(created)
     assert projection.status == 'ready'
+
+
+class TestBattleProgressSnapshot:
+    def _record(self, status, created_minutes_ago,
+                finished_minutes_ago=None):
+        from datetime import timedelta
+        from championship_service.domain.common import utcnow
+        from championship_service.infra.db import db
+        now = utcnow()
+        record = results.BattleResultRecord(
+            battle_id=str(uuid4()),
+            championship_id=str(uuid4()),
+            robot_1=str(uuid4()), robot_2=str(uuid4()),
+            status=status,
+            created_at=now - timedelta(minutes=created_minutes_ago),
+            finished_at=(now - timedelta(
+                minutes=finished_minutes_ago)
+                if finished_minutes_ago is not None else None),
+        )
+        db.session.add(record)
+        db.session.commit()
+        return record
+
+    def test_no_pending_is_ok(self, app):
+        self._record('finished', 120, finished_minutes_ago=90)
+        snapshot = results.battle_progress_snapshot()
+        assert snapshot['status'] == 'ok'
+        assert snapshot['pending'] == 0
+
+    def test_aging_pending_without_finishes_is_stall(self, app):
+        self._record('finished', 120, finished_minutes_ago=90)
+        self._record('pending', 30)
+        snapshot = results.battle_progress_snapshot()
+        assert snapshot['status'] == 'stall'
+        assert snapshot['pending'] == 1
+        assert snapshot['oldest_pending_minutes'] >= 29
+
+    def test_draining_queue_is_not_stall(self, app):
+        self._record('finished', 10, finished_minutes_ago=2)
+        self._record('pending', 30)
+        snapshot = results.battle_progress_snapshot()
+        assert snapshot['status'] == 'ok'
+
+    def test_fresh_pending_is_not_stall(self, app):
+        self._record('pending', 5)
+        snapshot = results.battle_progress_snapshot()
+        assert snapshot['status'] == 'ok'

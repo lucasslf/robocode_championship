@@ -16,7 +16,7 @@ failed deploy between merges reached nobody.
 | Public site down (incl. dead host) | HTTPS 200 every 15 min from outside | `.github/workflows/uptime.yml` (failed run = alert) |
 | Disk / inode fill | warn ≥80%, crit ≥90% of deploy-root filesystem | `scripts/monitor-host.py` `disk` |
 | Backup age | warn ≥72h, crit ≥168h since newest `backups/predeploy-*` manifest; none = crit | `backup_age` |
-| Battle stall | pending ≥30m old with no finish in 30m (or a single battle pending ≥60m) = crit; old-but-draining backlog = warn; ≥5 recently-scheduled battles failed in an hour = warn | `battles` (championship SQLite, read-only) |
+| Battle stall | pending ≥15m old with no finish in 15m (or a single battle pending ≥30m) = crit; championship `/health` also 503s `battle_stall` on the same signal (pending aging, finishes stopped); old-but-draining backlog = warn; ≥5 recently-scheduled battles failed in an hour = warn | `battles` (championship SQLite, read-only) |
 | Container down / unhealthy / restart loop | every long-running compose service running; restart-count delta since previous run ≥3 = crit, ≥1 = warn | `containers` |
 | Kafka consumer dead (standings freeze, site still 200) | robot/championship `/health` inside the compose network | `service_health` |
 | Public path from the host (Caddy/TLS) | `https://$DOMAIN/` 200 (only the `DOMAIN` line of the host `.env` is read), or `MONITOR_PUBLIC_URL` | `public_http` |
