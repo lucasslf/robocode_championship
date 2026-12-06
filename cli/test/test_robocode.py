@@ -27,6 +27,12 @@ class FakeServices:
     def __init__(self):
         self.requests = []
         self.battle_status = 'finished'
+        # Failure injection: drop the connection (ambiguous
+        # timeout) on the next N matching requests, or answer
+        # battle polls with 503 N times before succeeding.
+        self.drop_uploads = 0
+        self.drop_battle_posts = 0
+        self.poll_503s = 0
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -50,6 +56,18 @@ class FakeServices:
                     'body': raw,
                 })
                 path = self.path.split('?')[0]
+                if path == '/robots/' and method == 'POST' \
+                        and outer.drop_uploads:
+                    outer.drop_uploads -= 1
+                    self.close_connection = True
+                    self.connection.close()
+                    return
+                if path == '/api/v1/battles' and method == 'POST' \
+                        and outer.drop_battle_posts:
+                    outer.drop_battle_posts -= 1
+                    self.close_connection = True
+                    self.connection.close()
+                    return
                 if path == '/auth/me':
                     if self.headers.get('X-Api-Key') != 'good-key':
                         return self._reply(401, {
@@ -77,6 +95,11 @@ class FakeServices:
                         'budget': {'rounds': {'used': 10}},
                         'idempotent_replay': False})
                 if path == f'/api/v1/battles/{BATTLE_ID}':
+                    if outer.poll_503s:
+                        outer.poll_503s -= 1
+                        return self._reply(503, {'error': {
+                            'code': 'battle_queue_unavailable',
+                            'message': 'restarting'}})
                     return self._reply(200, {
                         'battle_id': BATTLE_ID,
                         'status': outer.battle_status,
@@ -493,3 +516,85 @@ def test_robot_list_pages_through_bounded_catalog():
     assert robots == all_robots
     assert len(calls) == 2
     assert 'offset=200' in calls[1]
+
+
+def test_upload_timeout_retries_with_same_idempotency_key(
+        services, capsys, tmp_path, monkeypatch):
+    # A dropped connection is ambiguous (the server may have
+    # accepted the upload): the CLI retries once with the SAME
+    # generated key, so the server replays instead of duplicating.
+    monkeypatch.setenv('ROBOCODE_API_KEY', 'good-key')
+    jar = tmp_path / 'Mine.jar'
+    jar.write_bytes(b'PK\x03\x04 fake jar')
+    services.drop_uploads = 1
+    code, out, err = run(
+        capsys, 'robot', 'upload', str(jar), '--ai-built', '--json')
+    assert code == 0, err
+    posts = [r for r in services.requests
+             if r['path'] == '/robots/' and r['method'] == 'POST']
+    assert len(posts) == 2
+    keys = [p['headers'].get('Idempotency-Key') for p in posts]
+    assert keys[0] and keys[0] == keys[1]
+    assert json.loads(out)['idempotency_key'] == keys[0]
+
+
+def test_upload_persistent_failure_error_carries_key(
+        services, capsys, tmp_path, monkeypatch):
+    monkeypatch.setenv('ROBOCODE_API_KEY', 'good-key')
+    jar = tmp_path / 'Mine.jar'
+    jar.write_bytes(b'PK\x03\x04 fake jar')
+    services.drop_uploads = 5
+    code, _, err = run(
+        capsys, 'robot', 'upload', str(jar), '--ai-built', '--json')
+    assert code == 1
+    error = json.loads(err)['error']
+    assert error['code'] == 'service_unavailable'
+    posts = [r for r in services.requests
+             if r['path'] == '/robots/' and r['method'] == 'POST']
+    # One automatic retry, then the key is handed back so a later
+    # manual retry reuses it instead of duplicating the robot.
+    assert len(posts) == 2
+    assert error['idempotency_key'] == \
+        posts[0]['headers'].get('Idempotency-Key')
+
+
+def test_battle_post_timeout_retries_with_same_key(
+        services, capsys, monkeypatch):
+    monkeypatch.setenv('ROBOCODE_API_KEY', 'good-key')
+    services.drop_battle_posts = 1
+    code, out, err = run(
+        capsys, 'battle', 'run', '--robot', ROBOT_ID,
+        '--vs', OPPONENT_ID, '--async', '--json')
+    assert code == 0, err
+    posts = [r for r in services.requests
+             if r['path'] == '/api/v1/battles'
+             and r['method'] == 'POST']
+    assert len(posts) == 2
+    keys = [p['headers'].get('Idempotency-Key') for p in posts]
+    assert keys[0] and keys[0] == keys[1]
+    assert json.loads(out)['idempotency_key'] == keys[0]
+
+
+def test_battle_polling_survives_transient_503(
+        services, capsys, monkeypatch):
+    monkeypatch.setenv('ROBOCODE_API_KEY', 'good-key')
+    services.poll_503s = 2
+    code, out, err = run(
+        capsys, 'battle', 'run', '--robot', ROBOT_ID,
+        '--vs', OPPONENT_ID, '--poll-interval', '0', '--json')
+    assert code == 0, err
+    assert json.loads(out)['battles'][0]['status'] == 'finished'
+
+
+def test_battle_run_default_sample_fits_pending_cap(
+        services, capsys, monkeypatch):
+    # Server pending cap defaults to 4/user and requests are
+    # all-or-nothing: the CLI default sample must not exceed it.
+    monkeypatch.setenv('ROBOCODE_API_KEY', 'good-key')
+    code, _, err = run(
+        capsys, 'battle', 'run', '--robot', ROBOT_ID,
+        '--vs-ladder', 'human', '--async', '--json')
+    assert code == 0, err
+    post = [r for r in services.requests
+            if r['path'] == '/api/v1/battles'][0]
+    assert json.loads(post['body'])['sample'] == 4

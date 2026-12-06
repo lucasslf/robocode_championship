@@ -34,9 +34,13 @@ the jar built above:
 ./cli/robocode.py robot upload <path-to>/TemplateBot_1.0.jar \
   --ai-built --json
 ./cli/robocode.py battle run --robot <id> --vs-ladder human \
-  --sample 5 --rounds 10 --json
+  --sample 4 --rounds 10 --json
 ./cli/robocode.py budget --json
 ```
+
+Sample at most your free pending slots (`./cli/robocode.py budget`,
+default cap 4 pending per user) or the request is rejected
+whole with `429 budget_exceeded`.
 
 Declare `--ai-built` or `--human-built` honestly at first
 upload; it decides the ladder pipeline and only an admin can

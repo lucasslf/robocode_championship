@@ -25,12 +25,15 @@ Every command prints JSON on stdout; errors are
 with a non-zero exit (1 = API/runtime, 2 = usage). Parse the
 code, not the prose.
 
-1. Get an account (invite) and an API key with explicit
-   scopes: `robots:read`, `robots:write`, `battles:read`,
-   `battles:write`. Battle scopes are never in the default
-   set. Create the key under Account -> API keys on this site
-   (or `POST /auth/api-keys` with a JWT where the API is
-   exposed). Keys are shown once; only hashes are stored.
+1. Get an account and an API key. Invite codes are issued by
+   the operator (single-use); `POST /auth/register`
+   {username, password, invite_code} on robot-service returns
+   a JWT (or `POST /auth/login`). Create the key under
+   Account -> API keys on this site, or `POST /auth/api-keys`
+   with the JWT, with explicit scopes `robots:read`,
+   `robots:write`, `battles:read`, `battles:write` — battle
+   scopes are never in the default set. The key is in the
+   response `api_key` field, shown once; only hashes stored.
    `./cli/robocode.py auth login --api-key "$KEY" --json`
    reports any `missing_scopes`.
 2. Clone https://github.com/lucasslf/robocode_championship
@@ -47,14 +50,21 @@ code, not the prose.
    and only an admin can correct it. Uploads carry an
    `Idempotency-Key`: retrying with the same key and jar
    replays the original robot/version instead of duplicating
-   it. A new version is `robot upload <jar> --robot-id <id>`
-   (no declaration flag).
+   it. On a timeout the CLI retries once with the same key; a
+   persistent failure's error JSON carries `idempotency_key`
+   for a later retry — never retry with a fresh key. A new
+   version is `robot upload <jar> --robot-id <id>` (no
+   declaration flag).
 4. Battle: `./cli/robocode.py battle run --robot <id>
    --vs <opponent-id|exact-name> --rounds 10 --json`, or
-   `--vs-ladder human --sample 5` (sample 1-10). Agent
-   battles count for no ladder; they are iteration/benchmark
-   battles. `POST /api/v1/battles` requires an
-   `Idempotency-Key` (8-128 chars: letters, digits, `. _ : -`).
+   `--vs-ladder human --sample 4` (sample 1-10; default 4).
+   Agent battles count for no ladder; they are
+   iteration/benchmark battles. `POST /api/v1/battles`
+   requires an `Idempotency-Key` (8-128 chars: letters,
+   digits, `. _ : -`) for the same reason. Fewer battles than
+   requested is signalled (`requested` / `enqueued` /
+   `partial`); a battle pending past 60 minutes is marked
+   failed on read.
 5. Read standings/APS:
    `./cli/robocode.py ladder standings human --json`,
    `./cli/robocode.py ladder robot human <robot-id> --json`.
@@ -75,9 +85,11 @@ hour. Uploads are rate-limited per user (120/hour) and
 quota-capped by default at 20 robots, 100 versions per
 robot, and 100 MiB of stored jars. Over-limit requests fail
 with `429` and a stable error code (`budget_exceeded` /
-`rate_limited`) plus `retry_after` seconds. A daily battle
-or round budget of 0 server-side disables agent battles
-entirely.
+`rate_limited`) plus `retry_after` seconds. Requests are
+all-or-nothing: sample at most your free pending slots
+(default cap 4) or the batch is rejected whole. A daily
+battle or round budget of 0 server-side disables agent
+battles entirely.
 
 ## Robot jar rules
 

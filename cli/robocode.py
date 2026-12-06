@@ -18,6 +18,7 @@ yet; point the URLs at a deployment that does.
 """
 
 import argparse
+import http.client
 import json
 import mimetypes
 import os
@@ -36,12 +37,16 @@ DEFAULT_BATTLE_URL = 'http://localhost:8082'
 
 
 class CliError(Exception):
-    def __init__(self, code, message, retry_after=None, extra=None):
+    def __init__(self, code, message, retry_after=None, extra=None,
+                 status=None):
         super().__init__(message)
         self.code = code
         self.message = message
         self.retry_after = retry_after
         self.extra = extra or {}
+        # HTTP status when the error came from a response; None for
+        # transport failures (timeout / unreachable).
+        self.status = status
 
 
 def config_path():
@@ -111,7 +116,11 @@ class Client:
                 raw = resp.read().decode('utf-8')
         except urllib.error.HTTPError as error:
             raise _http_error(error) from error
-        except (urllib.error.URLError, TimeoutError) as error:
+        except (urllib.error.URLError, TimeoutError, ConnectionError,
+                http.client.HTTPException) as error:
+            # Includes RemoteDisconnected: a server that dies
+            # mid-response must surface as the same JSON
+            # service_unavailable error, not a traceback.
             raise CliError(
                 'service_unavailable',
                 f'cannot reach {base_url}: {error}') from error
@@ -161,7 +170,8 @@ def _http_error(error):
         code = 'not_found'
     elif error.code == 429 and code == 'http_error':
         code = 'rate_limited'
-    return CliError(code, message, retry_after=retry_after)
+    return CliError(code, message, retry_after=retry_after,
+                    status=error.code)
 
 
 def _multipart(form, file_field):
@@ -196,6 +206,30 @@ def emit(payload):
         print(json.dumps(payload, separators=(',', ':')))
 
 
+def _request_idempotent(client, idempotency_key, *args, **kwargs):
+    """Idempotency-Key request with one transport-failure retry.
+
+    A timeout/unreachable error is ambiguous: the server may have
+    accepted the upload/battle before the connection died. Retrying
+    once with the SAME key is safe (the server replays the original
+    result instead of duplicating it), and if that also fails the
+    error carries the key so the caller can retry later with
+    --idempotency-key instead of starting over with a fresh key
+    (which would duplicate the robot / double-spend budget).
+    HTTP errors are definitive answers and are not retried.
+    """
+    try:
+        return client.request(*args, **kwargs)
+    except CliError as error:
+        if error.code != 'service_unavailable':
+            error.extra.setdefault('idempotency_key', idempotency_key)
+            raise
+    try:
+        return client.request(*args, **kwargs)
+    except CliError as error:
+        error.extra.setdefault('idempotency_key', idempotency_key)
+        raise
+
 
 # --- robot template (templates/robot/ in the repo; keep in sync,
 # cli/test asserts the generated files match that copy) -----------
@@ -205,7 +239,7 @@ _TEMPLATE_PROPERTIES = 'robot.classname=__PACKAGE__.__NAME__\nrobot.version=1.0\
 
 _TEMPLATE_BUILD = '#!/bin/sh\n# Build __NAME___1.0.jar (JDK 21; the battle engine runs\n# Java 21 and the upload scanner accepts up to that).\n#\n# The robocode API classes are compile-time only and are NOT\n# packaged into the robot jar. Point ROBOCODE_API_JAR at a\n# robocode API jar, or build inside a robocode_championship\n# checkout: this script searches parent directories for\n# battle-engine/ (so it works from templates/robot/, from a\n# `robot init` scaffold at the repo root, or nested deeper).\nset -e\ncd "$(dirname "$0")"\n\nNAME=__NAME__\nPACKAGE_PATH=__PACKAGE_PATH__\nOUT=build/classes\nAPI_OUT=build/api-classes\nmkdir -p "$OUT" "$API_OUT"\n\nif [ -n "$ROBOCODE_API_JAR" ]; then\n    API_CP="$ROBOCODE_API_JAR"\nelse\n    API_SRC=""\n    dir="$(pwd)"\n    while [ "$dir" != "/" ]; do\n        if [ -d "$dir/battle-engine/src/main/java/robocode" ]; then\n            API_SRC="$dir/battle-engine/src/main/java/robocode"\n            break\n        fi\n        dir="$(dirname "$dir")"\n    done\n    if [ -z "$API_SRC" ]; then\n        echo "error: robocode API not found." >&2\n        echo "set ROBOCODE_API_JAR=/path/to/robocode-api.jar, or" >&2\n        echo "build inside a robocode_championship checkout" >&2\n        echo "(a parent directory containing battle-engine/)." >&2\n        exit 1\n    fi\n    find "$API_SRC" -name \'*.java\' > build/api-sources.txt\n    javac --release 21 -d "$API_OUT" @build/api-sources.txt\n    API_CP="$API_OUT"\nfi\n\njavac --release 21 -cp "$API_CP" -d "$OUT" \\\n    "src/main/java/$PACKAGE_PATH/$NAME.java"\ncp "src/main/resources/$PACKAGE_PATH/$NAME.properties" \\\n    "$OUT/$PACKAGE_PATH/"\njar --create --file "${NAME}_1.0.jar" -C "$OUT" .\necho "${NAME}_1.0.jar"\n'
 
-_TEMPLATE_README = '# __NAME__ — robot template\n\nMinimal competitive skeleton for the Robocode Championship\nladder: radar lock, a linear-lead gun, and a movement hook to\nreplace. Full agent flow: `docs/agents.md` in the\nrobocode_championship repo.\n\n## Build (JDK 21)\n\nFrom this directory:\n\n```bash\nsh build.sh\n# -> __NAME___1.0.jar (in this directory)\n```\n\nThe robocode API is compile-time only and is not packaged in\nthe jar. `build.sh` uses `$ROBOCODE_API_JAR` when set, else it\nsearches parent directories for `battle-engine/` inside a\nrobocode_championship checkout (so a `robot init` scaffold at\nthe repo root and this `templates/robot/` copy both build).\n\n## Upload and battle\n\nAccounts are invite-only while testing; the public site does\nnot expose the backend APIs yet. Against a deployment that\ndoes (or a local stack), with an API key carrying\n`robots:write` + `battles:read`/`battles:write`, run the CLI\nfrom the repo root (there is no installed `robocode` binary;\nthe CLI is `./cli/robocode.py` in the checkout), pointing at\nthe jar built above:\n\n```bash\n./cli/robocode.py robot upload <path-to>/__NAME___1.0.jar \\\n  --ai-built --json\n./cli/robocode.py battle run --robot <id> --vs-ladder human \\\n  --sample 5 --rounds 10 --json\n./cli/robocode.py budget --json\n```\n\nDeclare `--ai-built` or `--human-built` honestly at first\nupload; it decides the ladder pipeline and only an admin can\ncorrect it. New versions of the same robot:\n`robot upload <jar> --robot-id <id>` (no declaration flag;\nit cannot change after registration).\n\n## Scanner rules (summary)\n\nUploads are statically scanned. Jars referencing file,\nnetwork, reflection, thread, or process APIs are rejected\n(`400`, code `robot_jar_rejected`, generic message for\nnon-admins) — stick to the robocode API and plain computation\n(this template uses only `robocode.*` and `java.lang.Math`).\nThe jar must contain exactly one `.properties` file declaring\n`robot.classname` (see\n`src/main/resources/__PACKAGE_PATH__/__NAME__.properties`), a matching\npublic robot class, and is capped at 1 MiB.\n'
+_TEMPLATE_README = '# __NAME__ — robot template\n\nMinimal competitive skeleton for the Robocode Championship\nladder: radar lock, a linear-lead gun, and a movement hook to\nreplace. Full agent flow: `docs/agents.md` in the\nrobocode_championship repo.\n\n## Build (JDK 21)\n\nFrom this directory:\n\n```bash\nsh build.sh\n# -> __NAME___1.0.jar (in this directory)\n```\n\nThe robocode API is compile-time only and is not packaged in\nthe jar. `build.sh` uses `$ROBOCODE_API_JAR` when set, else it\nsearches parent directories for `battle-engine/` inside a\nrobocode_championship checkout (so a `robot init` scaffold at\nthe repo root and this `templates/robot/` copy both build).\n\n## Upload and battle\n\nAccounts are invite-only while testing; the public site does\nnot expose the backend APIs yet. Against a deployment that\ndoes (or a local stack), with an API key carrying\n`robots:write` + `battles:read`/`battles:write`, run the CLI\nfrom the repo root (there is no installed `robocode` binary;\nthe CLI is `./cli/robocode.py` in the checkout), pointing at\nthe jar built above:\n\n```bash\n./cli/robocode.py robot upload <path-to>/__NAME___1.0.jar \\\n  --ai-built --json\n./cli/robocode.py battle run --robot <id> --vs-ladder human \\\n  --sample 4 --rounds 10 --json\n./cli/robocode.py budget --json\n```\n\nSample at most your free pending slots (`./cli/robocode.py budget`,\ndefault cap 4 pending per user) or the request is rejected\nwhole with `429 budget_exceeded`.\n\nDeclare `--ai-built` or `--human-built` honestly at first\nupload; it decides the ladder pipeline and only an admin can\ncorrect it. New versions of the same robot:\n`robot upload <jar> --robot-id <id>` (no declaration flag;\nit cannot change after registration).\n\n## Scanner rules (summary)\n\nUploads are statically scanned. Jars referencing file,\nnetwork, reflection, thread, or process APIs are rejected\n(`400`, code `robot_jar_rejected`, generic message for\nnon-admins) — stick to the robocode API and plain computation\n(this template uses only `robocode.*` and `java.lang.Math`).\nThe jar must contain exactly one `.properties` file declaring\n`robot.classname` (see\n`src/main/resources/__PACKAGE_PATH__/__NAME__.properties`), a matching\npublic robot class, and is capped at 1 MiB.\n'
 
 _JAVA_IDENTIFIER = re.compile(r'^[A-Za-z_$][A-Za-z0-9_$]*$')
 
@@ -419,22 +453,27 @@ def cmd_robot_upload(client, args):
     if args.robot_id:
         # New version of an existing robot; ai_built was declared
         # at registration and cannot change here.
-        emit(client.request(
+        result = _request_idempotent(
+            client, idempotency_key,
             client.robot_url, 'POST',
             '/robots/%s/versions'
             % urllib.parse.quote(args.robot_id, safe=''),
             form={'activate': 'true', **declaration},
             file_field=('file', str(jar)), headers=headers,
-            require_key=True))
-        return 0
-    form = {'ai_built': 'true' if args.ai_built else 'false',
-            **declaration}
-    if args.name:
-        form['name'] = args.name
-    emit(client.request(
-        client.robot_url, 'POST', '/robots/', form=form,
-        file_field=('file', str(jar)), headers=headers,
-        require_key=True))
+            require_key=True)
+    else:
+        form = {'ai_built': 'true' if args.ai_built else 'false',
+                **declaration}
+        if args.name:
+            form['name'] = args.name
+        result = _request_idempotent(
+            client, idempotency_key,
+            client.robot_url, 'POST', '/robots/', form=form,
+            file_field=('file', str(jar)), headers=headers,
+            require_key=True)
+    if isinstance(result, dict):
+        result.setdefault('idempotency_key', idempotency_key)
+    emit(result)
     return 0
 
 
@@ -464,13 +503,16 @@ def cmd_battle_run(client, args):
         body['opponent_id'] = _resolve_opponent(client, args.vs)
     else:
         body['ladder'] = args.vs_ladder
-        body['sample'] = args.sample if args.sample is not None else 10
+        body['sample'] = args.sample if args.sample is not None else 4
     idempotency_key = args.idempotency_key or uuid.uuid4().hex
-    result = client.request(
+    result = _request_idempotent(
+        client, idempotency_key,
         client.championship_url, 'POST', '/api/v1/battles',
         json_body=body,
         headers={'Idempotency-Key': idempotency_key},
         require_key=True)
+    if isinstance(result, dict):
+        result.setdefault('idempotency_key', idempotency_key)
     battles = result.get('battles') or []
     if args.async_ or not battles:
         emit(result)
@@ -478,23 +520,46 @@ def cmd_battle_run(client, args):
     deadline = time.monotonic() + args.timeout
     pending = {b['battle_id'] for b in battles}
     final = {}
+    last_poll_error = None
     while pending:
         for battle_id in sorted(pending):
-            detail = client.request(
-                client.championship_url, 'GET',
-                '/api/v1/battles/' + battle_id, require_key=True)
+            try:
+                detail = client.request(
+                    client.championship_url, 'GET',
+                    '/api/v1/battles/' + battle_id, require_key=True)
+            except CliError as error:
+                # Polling must survive transient failures (service
+                # restart, 5xx, rate limit): the battles are
+                # already enqueued and charged, so aborting would
+                # strand their ids. Keep polling until the
+                # deadline; only definitive 4xx answers abort, and
+                # even then the battle ids ride along in the error.
+                if error.code == 'service_unavailable' \
+                        or error.code == 'rate_limited' \
+                        or (error.status is not None
+                            and error.status >= 500):
+                    last_poll_error = error
+                    continue
+                error.extra.setdefault('battles', battles)
+                error.extra.setdefault(
+                    'idempotency_key', idempotency_key)
+                raise
             if detail.get('status') in ('finished', 'failed'):
                 final[battle_id] = detail
                 pending.discard(battle_id)
         if not pending:
             break
         if time.monotonic() >= deadline:
+            extra = {'battles': battles,
+                     'idempotency_key': idempotency_key}
+            if last_poll_error is not None:
+                extra['last_poll_error'] = last_poll_error.code
             raise CliError(
                 'battle_timeout',
                 f'battles still pending after {args.timeout}s; '
                 'poll with `./cli/robocode.py battle show '
                 '<battle-id> --json` (battle ids in error.battles)',
-                extra={'battles': battles})
+                extra=extra)
         print(f'waiting for {len(pending)} battle(s)…',
               file=sys.stderr)
         time.sleep(args.poll_interval)
@@ -720,7 +785,11 @@ def build_parser(argv=None):
                         help='sample opponents from this ladder')
     run.add_argument('--sample', type=int, default=None,
                      help='opponents to sample with --vs-ladder '
-                          '(1-10, default 10; not valid with --vs)')
+                          '(1-10, default 4; not valid with --vs; '
+                          'the pending-battle cap defaults to 4 '
+                          'per user, so a larger sample needs a '
+                          'free pending slot per battle — check '
+                          '`./cli/robocode.py budget`)')
     run.add_argument('--rounds', type=int, default=10,
                      help='rounds per battle (default 10; server '
                           'default max 35, budget-charged per round)')

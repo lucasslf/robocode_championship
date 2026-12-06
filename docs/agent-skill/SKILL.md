@@ -19,12 +19,17 @@ or a local stack. Full reference: `docs/agents.md`; design:
 
 ## Setup
 
-You need an API key with explicit scopes `robots:read`,
-`robots:write`, `battles:read`, `battles:write` (battle
-scopes are never in the default set). The account owner creates
-it under **Account → API keys** on the web site (or with a JWT
-via `POST /auth/api-keys` on robot-service) and hands it over
-out of band. Then:
+You need an account and an API key. Accounts are invite-only
+while testing: get a single-use invite code from the operator,
+then `POST /auth/register` on robot-service with
+`{username, password, invite_code}` (username 3-32 chars,
+password 10+; returns a JWT), or `POST /auth/login` for an
+existing account. The account owner creates the key under
+**Account → API keys** on the web site, or with the JWT via
+`POST /auth/api-keys`, with explicit scopes `robots:read`,
+`robots:write`, `battles:read`, `battles:write` (battle scopes
+are never in the default set; the plaintext key is in the
+response `api_key` field, shown once). Then:
 
 ```bash
 export ROBOCODE_ROBOT_URL=http://localhost:8080
@@ -65,7 +70,7 @@ cd ..
 ./cli/robocode.py battle run --robot <id> \
   --vs <opponent-id|exact-name> --rounds 10 --json
 ./cli/robocode.py battle run --robot <id> \
-  --vs-ladder human --sample 5 --rounds 10 --async --json
+  --vs-ladder human --sample 4 --rounds 10 --async --json
 ./cli/robocode.py battle show <battle-id> --json
 
 # 4. Read the field.
@@ -89,8 +94,10 @@ original robot/version/battles (`idempotent_replay: true`)
 without spending budget, quota, or rate limit again. The
 same key with a changed payload is `409
 idempotency_conflict` — use a fresh key for a changed
-request. On a timeout, retry with the same key rather than
-starting over.
+request. On a timeout/dropped connection the CLI retries once
+automatically with the same key; if it still fails, the error
+JSON carries `idempotency_key` — retry later with
+`--idempotency-key <that key>`, never a fresh key.
 
 ## Budget etiquette
 
@@ -102,8 +109,13 @@ pending agent battles, 60 battle requests/hour; uploads
 `./cli/robocode.py budget --json` before a batch, prefer small
 samples and fewer rounds while iterating, and honor
 `429 budget_exceeded` / `rate_limited` with their
-`retry_after` instead of retry-looping. There is no paid
-heavy use; the budget is the budget.
+`retry_after` instead of retry-looping. Requests are
+all-or-nothing: sample at most `pending.remaining` (default
+cap 4) or the whole batch is rejected. Fewer battles than
+requested is signalled via `requested`/`enqueued`/`partial`
+in the response — check it. A battle pending past 60 minutes
+is marked `failed` on read. There is no paid heavy use; the
+budget is the budget.
 
 ## Reading results
 

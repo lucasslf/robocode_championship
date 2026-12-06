@@ -444,3 +444,102 @@ def test_optional_scoped_claims_forwarding_rate_limited(env, monkeypatch):
     # Over the cap the key is not forwarded: guest view, and agent
     # battles are owner-only, so indistinguishable from missing.
     assert resp.status_code == 404
+
+
+class _FailAfterProducer:
+    def __init__(self, succeed):
+        self.succeed = succeed
+        self.events = []
+
+    def send(self, event):
+        if len(self.events) >= self.succeed:
+            raise RuntimeError('kafka down mid-batch')
+        self.events.append(event)
+
+
+def _seed_ladder(env, names, opted_out=()):
+    for name in names:
+        robot = _robot(name, owner_id=OTHER_ID,
+                       allowed=name not in opted_out)
+        env['robots'][robot['id']] = robot
+        db.session.add(public_ladders.PublicLadderEntry(
+            ladder='human', robot_id=robot['id'], active=True,
+            owner_id=OTHER_ID, robot_name=name,
+            version_id=robot['active_version_id'],
+            url=robot['active_version']['url']))
+    db.session.commit()
+
+
+def _post_sample(env, sample, idempotency):
+    return env['client'].post(
+        '/battles',
+        json={'robot_id': env['mine']['id'], 'ladder': 'human',
+              'sample': sample, 'rounds': 5},
+        headers={'X-Api-Key': 'write-key',
+                 'Idempotency-Key': idempotency})
+
+
+class TestPartialEnqueue:
+    def test_emit_failures_signalled_not_silent(self, env,
+                                                monkeypatch):
+        _seed_ladder(env, ('A', 'B', 'C'))
+        monkeypatch.setattr(
+            agent_api, 'championship_message_sender',
+            _FailAfterProducer(succeed=1))
+        resp = _post_sample(env, 3, 'partial-01')
+        assert resp.status_code == 201, resp.data
+        body = resp.get_json()
+        assert body['requested'] == 3
+        assert body['enqueued'] == 1
+        assert body['partial'] is True
+        assert body['failed_to_enqueue'] == 2
+        assert len(body['battles']) == 1
+        # Only the enqueued battle is charged.
+        assert body['budget']['battles']['used'] == 1
+
+        # Replay signals the same shortfall, enqueues nothing new.
+        replay = _post_sample(env, 3, 'partial-01')
+        assert replay.status_code == 200
+        assert replay.get_json()['partial'] is True
+        assert replay.get_json()['enqueued'] == 1
+        assert replay.get_json()['budget']['battles']['used'] == 1
+
+    def test_filtered_sample_signalled(self, env):
+        # One sampled opponent opted out of private battles: fewer
+        # battles than sampled must be visible, not silent.
+        _seed_ladder(env, ('A', 'B'), opted_out=('B',))
+        resp = _post_sample(env, 2, 'partial-02')
+        assert resp.status_code == 201, resp.data
+        body = resp.get_json()
+        assert body['requested'] == 2
+        assert body['enqueued'] == 1
+        assert body['partial'] is True
+        assert body['failed_to_enqueue'] == 0
+
+    def test_full_enqueue_not_partial(self, env):
+        resp = _post(env)
+        body = resp.get_json()
+        assert body['requested'] == 1
+        assert body['enqueued'] == 1
+        assert body['partial'] is False
+        assert body['failed_to_enqueue'] == 0
+
+
+class TestStalePendingExpiryOnRead:
+    def test_get_battle_expires_stale_pending(self, env):
+        from datetime import timedelta
+        battle_id = _post(env).get_json()['battles'][0]['battle_id']
+        row = agent_battles.get_agent_battle(battle_id)
+        row.created_at -= timedelta(hours=2)
+        db.session.commit()
+
+        # No budget call first: the read itself must expire it, or
+        # a polling client waits on a lost battle forever.
+        resp = env['client'].get(
+            '/battles/' + battle_id,
+            headers={'X-Api-Key': 'read-key'})
+        assert resp.status_code == 200
+        assert resp.get_json()['status'] == 'failed'
+        # And the pending slot is freed.
+        assert agent_battles.budget_snapshot(
+            OWNER_ID)['pending']['used'] == 0

@@ -195,6 +195,11 @@ def create_battles():
             payload['sample'] = _int_field(
                 data, 'sample', 10, 1, MAX_SAMPLE)
         request_fingerprint = agent_battles.fingerprint(payload)
+        # Battles the caller asked for: 1 for a named opponent,
+        # `sample` for a ladder. Enqueued can be fewer (ineligible
+        # sampled opponents filtered, or a partial enqueue failure);
+        # that is signalled, never silent.
+        requested = payload.get('sample', 1)
         existing = agent_battles.find_idempotent(
             g.current_user_id, idempotency_key)
         if existing:
@@ -203,11 +208,15 @@ def create_battles():
                 _fail('idempotency_conflict',
                       'Idempotency-Key was already used for a '
                       'different request', status=409)
+            agent_battles.expire_stale_pending()
             return jsonify(
                 battles=[row.to_dict(
                     status=agent_battles.battle_status(row.battle_id))
                     for row in existing],
                 budget=agent_battles.budget_snapshot(g.current_user_id),
+                requested=requested,
+                enqueued=len(existing),
+                partial=len(existing) < requested,
                 idempotent_replay=True), 200
 
         _check_request_rate_limit()
@@ -222,7 +231,7 @@ def create_battles():
                   'agent battles can only be requested for your '
                   'own robot', status=403)
         opponents, _ = _resolve_opponents(data, robot_id)
-        rows, replayed = agent_battles.create_agent_battles(
+        rows, replayed, failed = agent_battles.create_agent_battles(
             owner_id=g.current_user_id,
             robot=robot,
             opponents=opponents,
@@ -236,6 +245,10 @@ def create_battles():
                 status=agent_battles.battle_status(row.battle_id))
                 for row in rows],
             budget=agent_battles.budget_snapshot(g.current_user_id),
+            requested=requested,
+            enqueued=len(rows),
+            partial=len(rows) < requested,
+            failed_to_enqueue=failed,
             idempotent_replay=replayed), 200 if replayed else 201
     except AgentBattleError as error:
         return _error(error)
@@ -250,6 +263,9 @@ def get_battle(battle_id):
     except AgentBattleError:
         return _error(AgentBattleError(
             'battle_not_found', 'battle not found', status=404))
+    # Expire on read: polling a lost battle flips it to failed
+    # after the expiry window instead of pending forever.
+    agent_battles.expire_stale_pending()
     row = agent_battles.get_agent_battle(battle_id)
     if row is None or (row.owner_id != str(g.current_user_id)
                        and g.current_role != 'admin'):
@@ -452,7 +468,14 @@ def _openapi_spec():
                     },
                     'responses': {
                         '201': {
-                            'description': 'Battles enqueued',
+                            'description': (
+                                'Battles enqueued. requested/'
+                                'enqueued/partial signal when '
+                                'fewer battles than asked for '
+                                'were enqueued (ineligible '
+                                'sampled opponents or '
+                                'failed_to_enqueue queue emit '
+                                'failures, uncharged).'),
                             'content': {'application/json': {
                                 'schema': {
                                     'type': 'object',
@@ -461,16 +484,32 @@ def _openapi_spec():
                                             'type': 'array',
                                             'items': battle},
                                         'budget': budget,
+                                        'requested': {
+                                            'type': 'integer'},
+                                        'enqueued': {
+                                            'type': 'integer'},
+                                        'partial': {
+                                            'type': 'boolean'},
+                                        'failed_to_enqueue': {
+                                            'type': 'integer',
+                                            'description': (
+                                                'Fresh requests '
+                                                'only; absent on '
+                                                'idempotent '
+                                                'replay.')},
                                         'idempotent_replay': {
                                             'type': 'boolean'},
                                     },
                                     'required': [
                                         'battles', 'budget',
+                                        'requested', 'enqueued',
+                                        'partial',
                                         'idempotent_replay'],
                                 }}}},
                         '200': {'description':
                                 'Idempotent replay of the original '
-                                'request (same body shape as 201)'},
+                                'request (same body shape as 201, '
+                                'without failed_to_enqueue)'},
                         '400': error_response,
                         '401': error_response,
                         '403': error_response,
