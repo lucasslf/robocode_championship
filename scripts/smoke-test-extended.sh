@@ -161,7 +161,10 @@ for _ in $(seq 1 30); do
   sleep 2
 done
 [ -n "$BATTLE_ID" ] || { echo "no finished public-ladder battle found for visualizer"; exit 1; }
-$CURL "http://localhost:3000/battles/$BATTLE_ID" | grep -q "battle-canvas" || { echo "visualizer page did not render replay"; exit 1; }
+# Capture first: `curl | grep -q` under pipefail fails when grep
+# exits on first match and curl gets SIGPIPE writing the rest.
+PAGE=$($CURL "http://localhost:3000/battles/$BATTLE_ID")
+grep -q "battle-canvas" <<<"$PAGE" || { echo "visualizer page did not render replay"; exit 1; }
 echo "visualizer passed (battle $BATTLE_ID)"
 
 echo "== hostile robot inside the sandbox (issue #159) =="
