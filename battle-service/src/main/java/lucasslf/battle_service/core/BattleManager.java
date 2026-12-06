@@ -17,6 +17,7 @@ import lucasslf.battle_service.infra.BufferingRecordingWriter;
 import lucasslf.battle_service.infra.KafkaSender;
 import lucasslf.battle_service.infra.RecordingStore;
 import lucasslf.battle_service.infra.RobotDownloader;
+import lucasslf.battle_service.infra.StartedBattleStore;
 import org.springframework.stereotype.Component;
 
 import java.io.IOException;
@@ -47,13 +48,16 @@ public class BattleManager {
     private final RobotRepository robotRepository;
     private final KafkaSender messageSender;
     private final RecordingStore recordingStore;
+    private final StartedBattleStore startedBattleStore;
 
     public BattleManager(RobotRepository robotRepository,
                          KafkaSender messageSender,
-                         RecordingStore recordingStore) {
+                         RecordingStore recordingStore,
+                         StartedBattleStore startedBattleStore) {
         this.robotRepository = robotRepository;
         this.messageSender = messageSender;
         this.recordingStore = recordingStore;
+        this.startedBattleStore = startedBattleStore;
     }
 
     /**
@@ -231,6 +235,18 @@ public class BattleManager {
      * accepted.
      */
     void releaseForRetry(UUID battleId, int attempt) {
+        releaseSeenForRetry(battleId, attempt);
+        try {
+            startedBattleStore.release(battleId, attempt);
+        } catch (RuntimeException e) {
+            // Marker stays started: the retry will forfeit
+            // instead of rerun. Conservative, never a reroll.
+            log.error("ERROR: could not release started marker "
+                    + "for battle " + battleId + ": " + e);
+        }
+    }
+
+    private void releaseSeenForRetry(UUID battleId, int attempt) {
         seenBattles.computeIfPresent(battleId, (id, seen) -> {
             if (seen.attempt == attempt) {
                 seen.started = false;
@@ -372,6 +388,23 @@ public class BattleManager {
                     + battle.getAttempt());
             onTerminalSignalSent.run();
             return;
+        }
+        // Durable no-reroll fence: a redelivery after the battle
+        // started (runner recreated mid-battle) must forfeit,
+        // never re-run with a fresh seed. Checked before robot
+        // lookup/jar verification so those infra paths cannot
+        // turn a started battle into a retryable failure.
+        try {
+            if (startedBattleStore.isStarted(battle.getId())) {
+                forfeitRedeliveredAfterStart(battle,
+                        onTerminalSignalSent);
+                return;
+            }
+        } catch (RuntimeException e) {
+            // Claim at execution start fails closed, so a peek
+            // failure here cannot let a reroll through.
+            log.warn("Started-marker peek failed for battle "
+                    + battle.getId() + ": " + e);
         }
         log.info("Preparing battle "+battle);
         List<UUID> robot_ids = new ArrayList<UUID>(){{
@@ -521,6 +554,29 @@ public class BattleManager {
             onTerminalSignalSent.run();
             return;
         }
+        boolean claimed;
+        try {
+            claimed = startedBattleStore.claim(
+                    battle.getId(), battle.getAttempt());
+        } catch (RuntimeException e) {
+            // Fail closed: without a durable marker a crash
+            // mid-battle could reroll on redelivery. Infra
+            // before start, retryable, no result.
+            log.error("ERROR: started marker unavailable for "
+                    + "battle " + battle.getId() + ": " + e);
+            releaseSeenForRetry(battle.getId(), battle.getAttempt());
+            ackIfSent(notifyBattleFailed(
+                    battle, "started_marker_unavailable"),
+                    onTerminalSignalSent);
+            return;
+        }
+        if (!claimed) {
+            // Another runner/process already started this
+            // battle: forfeit, never re-run.
+            forfeitRedeliveredAfterStart(battle, robot1, robot2,
+                    onTerminalSignalSent);
+            return;
+        }
         if (!Files.isRegularFile(engineJar)) {
             if (!allowInProcessBattles) {
                 log.error("ERROR: engine jar " + engineJar
@@ -570,6 +626,59 @@ public class BattleManager {
         onTerminalSignalSent.run();
     }
 
+
+    /**
+     * Redelivery after start: the battle already ran (or is
+     * running) under a previous delivery and its outcome is
+     * unknowable here, so it finishes as a double forfeit —
+     * the no-reroll rule. Championship dedupe keeps whichever
+     * terminal signal lands first.
+     */
+    private void forfeitRedeliveredAfterStart(
+            Battle battle, Runnable onTerminalSignalSent) {
+        forfeitRedeliveredAfterStart(battle,
+                nameFor(battle.getRobot1Name(), battle.getRobot1()),
+                nameFor(battle.getRobot2Name(), battle.getRobot2()),
+                onTerminalSignalSent);
+    }
+
+    private void forfeitRedeliveredAfterStart(
+            Battle battle, Robot robot1, Robot robot2,
+            Runnable onTerminalSignalSent) {
+        forfeitRedeliveredAfterStart(battle, displayName(robot1),
+                displayName(robot2), onTerminalSignalSent);
+    }
+
+    private void forfeitRedeliveredAfterStart(
+            Battle battle, String name1, String name2,
+            Runnable onTerminalSignalSent) {
+        int rounds = battle.getRounds() != null
+                && battle.getRounds() > 0
+                ? battle.getRounds() : battleConfig.rounds();
+        String battleId = battle.getId().toString();
+        log.info("BATTLE " + battle
+                + " REDELIVERED AFTER START: double forfeit, "
+                + "never re-run");
+        sendBattleFinished(battle,
+                BattleResult.forfeitLoser(battleId, name1, rounds,
+                        "redelivered_after_start"),
+                BattleResult.forfeitLoser(battleId, name2, rounds,
+                        "redelivered_after_start"));
+        onTerminalSignalSent.run();
+    }
+
+    private String nameFor(String eventName, UUID robotId) {
+        if (eventName != null && !eventName.isBlank()) {
+            return eventName;
+        }
+        try {
+            return robotRepository.findById(robotId)
+                    .map(BattleManager::displayName)
+                    .orElseGet(robotId::toString);
+        } catch (RuntimeException e) {
+            return robotId.toString();
+        }
+    }
 
     /**
      * Forfeit semantics (adversarial review 2026-12-04): infra
