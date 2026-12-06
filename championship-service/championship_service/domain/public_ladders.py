@@ -663,6 +663,7 @@ def _pairing_counts_by_ladder(memberships):
     ladders from one records scan (was: one full scan per ladder
     on every scheduler tick)."""
     counts = {ladder: {} for ladder in LADDERS}
+    no_score_seen = {ladder: set() for ladder in LADDERS}
     records = _ladder_battle_query(('pending', 'finished')).all()
     for record in records:
         pairing = tuple(sorted((record.robot_1, record.robot_2)))
@@ -677,6 +678,16 @@ def _pairing_counts_by_ladder(memberships):
             if record.robot_1_version_id != entry_1.version_id or \
                     record.robot_2_version_id != entry_2.version_id:
                 continue
+            # One finished 0-0 battle does not satisfy the pairing:
+            # infra double-forfeits (e.g. invalid_recording) would
+            # otherwise leave it permanently unscored at low
+            # battles-per-pairing. Later no-score battles count, so
+            # a pairing that keeps double-forfeiting is bounded.
+            if record.status == 'finished' and \
+                    not (record.score_1 or record.score_2):
+                if pairing not in no_score_seen[ladder]:
+                    no_score_seen[ladder].add(pairing)
+                    continue
             ladder_counts = counts[ladder]
             ladder_counts[pairing] = ladder_counts.get(pairing, 0) + 1
     return counts

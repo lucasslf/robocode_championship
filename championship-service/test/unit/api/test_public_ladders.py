@@ -268,6 +268,26 @@ class TestScheduler:
                     for b in first['battles'] + second['battles']]
         assert len(set(pairings)) == 6
 
+    def test_no_score_pairing_gets_one_replacement(self, app):
+        robots = [_robot('A'), _robot('B')]
+        public_ladders.sync_memberships(robots)
+        producer = FakeProducer()
+        config = LadderConfig(battles_per_pairing=1,
+                              scheduler_max_pending=100)
+        first = public_ladders.schedule_battles(
+            producer, config=config, sync=False)
+        _finish(first['battles'][0], 0, 0,
+                forfeit_reason='invalid_recording')
+        replacement = public_ladders.schedule_battles(
+            producer, config=config, sync=False)
+        assert replacement['scheduled'] == 1
+        _finish(replacement['battles'][0], 0, 0,
+                forfeit_reason='invalid_recording')
+        # Bounded: a second no-score battle satisfies the pairing.
+        again = public_ladders.schedule_battles(
+            producer, config=config, sync=False)
+        assert again['scheduled'] == 0
+
     def test_small_ladder_not_starved_by_large_ladder(self, app):
         # Regression: ladder-order tie-breaking scheduled every missing
         # human pairing before the first AI battle, so Bud/Hippo sat at
