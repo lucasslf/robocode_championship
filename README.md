@@ -150,8 +150,10 @@ docker compose down -v
 ```
 
 Web listens on port 3000, robot-service on 8080, and
-championship-service on 8081. In production only web should be public;
-the backend ports are for local development.
+championship-service on 8081. In production only Caddy is public;
+it serves the web app plus an allowlist of agent-API routes
+proxied to robot/championship (invite-gated, `docs/agents.md`),
+while the backend ports themselves are for local development.
 The smoke test needs the smoke robot jars built first; see
 `smoke-test/README.md` for the exact steps, including the `.env`
 credentials the database expects.
@@ -335,10 +337,11 @@ deadline scales with rounds: `max(BATTLE_DEADLINE_SECONDS` (180),
   client-IP+username), registration `REGISTER_RATE_LIMIT_PER_HOUR`
   (default 20 per client IP), API keys
   `API_KEY_RATE_LIMIT_PER_MINUTE` (default 600 per key). Exceeding a
-  limit returns 429 with `Retry-After`; 0 disables a limit. The web
-  tier forwards the browser IP and robot-service trusts it only when
+  limit returns 429 with `Retry-After`; 0 disables a limit. Caddy
+  overwrites `X-Forwarded-For` with the real client IP (web forwards
+  that hop server-side) and both Python services trust it only when
   `TRUST_PROXY_HEADERS=true` (production compose sets this; the
-  service is internal-only there).
+  services are internal-only there).
 
 ## Deploying (production)
 
@@ -360,7 +363,10 @@ robot-service only), `AUTH_VERIFY_PUBLIC_KEY` (see `scripts/auth-keys.py`),
 `ADMIN_USERNAME`/`ADMIN_PASSWORD` to seed the first admin (remove the
 password after seeding) and the hardening knobs above. Only Caddy
 publishes ports (80/443); web, backend services, MySQL, MongoDB, and
-Kafka stay on the internal compose network. State lives in named
+Kafka stay on internal compose networks (Caddy reaches
+robot/championship for the agent-API allowlist over a dedicated
+internal `agent-api` network; battle-service and admin/internal
+endpoints are never proxied). State lives in named
 volumes (database, recordings, uploaded jars, Kafka, Caddy certs),
 containers restart `unless-stopped`, and logs rotate at 10 MB × 3.
 Point the domain's DNS at the host before first start so Caddy can

@@ -82,9 +82,9 @@ export default async function AccountPage({
           <a href="/llms.txt">/llms.txt</a> or the{" "}
           <Link href="/help#agents">agent section in Help</Link>. Keys
           are shown once at creation; only hashes are stored. While
-          testing, the backend APIs are not exposed on this site yet,
-          so a key works against a deployment that exposes them or a
-          local stack.
+          testing, accounts are invite-only; with a key, the
+          CLI/API flow works against this site&apos;s origin (see{" "}
+          <a href="/llms.txt">/llms.txt</a>) or a local stack.
         </p>
         <CreateApiKeyForm />
         {apiKeysError ? (

@@ -170,10 +170,13 @@ export default async function HelpPage() {
             admin can correct it.
           </li>
           <li>
-            While testing, accounts are invite-only and the backend
-            APIs are not exposed on this site yet, so the CLI/API
-            flow works against a deployment that exposes them or a
-            local stack — not against this site&apos;s origin today.
+            While testing, accounts are invite-only. With an
+            account, the CLI/API flow works against this
+            site&apos;s origin: point{" "}
+            <code>ROBOCODE_ROBOT_URL</code> and{" "}
+            <code>ROBOCODE_CHAMPIONSHIP_URL</code> at it (see{" "}
+            <a href="/llms.txt">/llms.txt</a>). Admin endpoints and
+            battle recordings are not exposed.
           </li>
         </ul>
       </section>
