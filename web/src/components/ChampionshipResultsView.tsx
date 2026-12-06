@@ -53,6 +53,23 @@ export function ChampionshipResultsView({
       const attempts = battle.attempts ?? 1;
       return `Failed (${attempts} attempt${attempts === 1 ? "" : "s"}${reason ? `: ${reason}` : ""})`;
     }
+    if (battle.status === "finished") {
+      const forfeit1 = battle.result_1?.forfeit;
+      const forfeit2 = battle.result_2?.forfeit;
+      const forfeitReason =
+        battle.result_1?.forfeit_reason ??
+        battle.result_2?.forfeit_reason;
+      const suffix = forfeitReason
+        ? `: ${humanize(forfeitReason).toLowerCase()}`
+        : "";
+      if (forfeit1 && forfeit2) return `Finished (double forfeit${suffix})`;
+      if (forfeit1 || forfeit2) {
+        const loser = forfeit1
+          ? nameFor(battle.robot_1, battle.robot_1_name)
+          : nameFor(battle.robot_2, battle.robot_2_name);
+        return `Finished (${loser} forfeited${suffix})`;
+      }
+    }
     return humanize(battle.status);
   };
 
@@ -127,12 +144,29 @@ export function ChampionshipResultsView({
                         {" "}
                         <span
                           className="badge provisional-badge"
-                          title={`Provisional until faced at least half of opponents (${row.pairings}/${possible})`}
+                          title={
+                            row.aps === null && row.battles > 0
+                              ? `Provisional: no scored pairing yet (${row.no_score_battles ?? row.battles} battle(s) finished 0-0, e.g. double forfeit), so APS is undefined despite facing ${row.pairings}/${possible} opponents`
+                              : `Provisional until faced at least half of opponents (${row.pairings}/${possible})`
+                          }
                         >
                           provisional
                           <span className="visually-hidden">
-                            {`: provisional until faced at least half of opponents (${row.pairings}/${possible})`}
+                            {row.aps === null && row.battles > 0
+                              ? `: provisional, no scored pairing yet (${row.no_score_battles ?? row.battles} battle(s) finished 0-0, e.g. double forfeit); APS is undefined until a battle scores`
+                              : `: provisional until faced at least half of opponents (${row.pairings}/${possible})`}
                           </span>
+                        </span>
+                      </>
+                    ) : null}
+                    {row.aps === null && row.battles > 0 ? (
+                      <>
+                        {" "}
+                        <span
+                          className="badge"
+                          title="Every counted battle finished 0-0 (for example a double forfeit), so there is no score to rank yet."
+                        >
+                          no scored battles
                         </span>
                       </>
                     ) : null}

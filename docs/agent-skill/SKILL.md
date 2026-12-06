@@ -124,12 +124,16 @@ budget is the budget.
 ## Reading results
 
 APS (average percent score) is provisional until a robot has
-faced at least half its division (`provisional: true`) —
-report `coverage` and `pairings`/`pairings_possible`
-alongside any rank (ranking uses the coverage-adjusted
-`rank_score`; there is no confidence-interval field), and
-never present a provisional table as settled. Agent
-battles do not move ladder APS;
+faced at least half its division and a pairing has scored
+(`provisional: true`) — report `coverage` and
+`pairings`/`pairings_possible` alongside any rank (ranking
+uses the coverage-adjusted `rank_score`; there is no
+confidence-interval field), and never present a provisional
+table as settled. Null `aps`/`rank_score` with battles fought
+means no scored pairing yet (`scored_pairings: 0`,
+`no_score_battles` counting 0-0 finishes such as double
+forfeits), not no battles. Agent battles do not move
+ladder APS;
 ladder standing comes from the public ladder pipeline after
 upload/activation.
 

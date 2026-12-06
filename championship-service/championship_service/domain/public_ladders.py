@@ -337,11 +337,13 @@ def ladder_standings(ladder, records=None, entries=None):
     """Division standings with APS, pairings/battles, provisional flag.
 
     APS/ranking come from domain.aps: ranking uses coverage-adjusted
-    APS, provisional means under half the division faced. Pairings,
-    coverage and the provisional flag count only opponents currently
-    in the same division (of this ladder); cross-division counted
-    battles (dual counting, promotion/relegation history) still feed
-    APS/battles but cannot inflate pairings past the division size.
+    APS, provisional means under half the division faced or no
+    scored pairing yet (all battles 0-0, e.g. double forfeits —
+    see no_score_battles). Pairings, coverage and the provisional
+    flag count only opponents currently in the same division (of
+    this ladder); cross-division counted battles (dual counting,
+    promotion/relegation history) still feed APS/battles but cannot
+    inflate pairings past the division size.
     """
     all_entries = (entries if entries is not None
                    else _entries(ladder, active_only=False))
@@ -349,7 +351,8 @@ def ladder_standings(ladder, records=None, entries=None):
     active = [entry for entry in all_entries if entry.active]
     battles = _counted_battles(ladder, by_robot, records=records)
 
-    stats = {entry.robot_id: {'battles': 0, 'total_score': 0, 'vs': {}}
+    stats = {entry.robot_id: {'battles': 0, 'total_score': 0, 'vs': {},
+                              'no_score_battles': 0}
              for entry in active}
     for battle in battles:
         for robot_id, opponent_id, own, opponent in (
@@ -362,6 +365,11 @@ def ladder_standings(ladder, records=None, entries=None):
                 continue
             row = stats[robot_id]
             row['battles'] += 1
+            if not (own or 0) and not (opponent or 0):
+                # Finished 0-0: a double forfeit (or, vanishingly
+                # rarely, a fought shutout both ways). Counted so
+                # an all-0-0 robot reads as no-score, not no-battles.
+                row['no_score_battles'] += 1
             row['total_score'] += own or 0
             versus = row['vs'].setdefault(opponent_id, [0, 0])
             versus[0] += own or 0
@@ -392,7 +400,8 @@ def ladder_standings(ladder, records=None, entries=None):
                 **aps_module.standing_fields(
                     row['vs'], row['battles'], row['total_score'],
                     possible=len(members) - 1,
-                    pairings=division_pairings),
+                    pairings=division_pairings,
+                    no_score_battles=row['no_score_battles']),
             })
         rows.sort(key=aps_module.sort_key)
         for index, row in enumerate(rows, start=1):
@@ -479,9 +488,13 @@ def robot_details(ladder, robot_id):
             'battles': 0, 'own_score': 0, 'opponent_score': 0,
             'own_survival': 0.0, 'opponent_survival': 0.0,
             'own_bullet_damage': 0.0, 'opponent_bullet_damage': 0.0,
+            'no_score_battles': 0, 'forfeits': 0,
+            'opponent_forfeits': 0, 'forfeit_reasons': set(),
             'latest_battle_at': None, 'latest_battle_id': None,
         })
         row['battles'] += 1
+        if not (own_score or 0) and not (opponent_score or 0):
+            row['no_score_battles'] += 1
         row['own_score'] += own_score or 0
         row['opponent_score'] += opponent_score or 0
         for prefix, result in (('own', own_result),
@@ -492,6 +505,17 @@ def robot_details(ladder, robot_id):
                                  'survivalBonus'))
             row[f'{prefix}_bullet_damage'] += _result_number(
                 result, 'bullet_damage', 'bulletDamage')
+            # Forfeit attribution lives only in the stored result
+            # payloads; surface it so a 0-0 pairing explains itself
+            # (double forfeit vs attributed forfeit vs fought 0-0)
+            # instead of reading as a scoring bug.
+            if isinstance(result, dict) and result.get('forfeit'):
+                key = ('forfeits' if prefix == 'own'
+                       else 'opponent_forfeits')
+                row[key] += 1
+                reason = result.get('forfeit_reason')
+                if isinstance(reason, str) and reason:
+                    row['forfeit_reasons'].add(reason)
         finished = battle.finished_at or battle.created_at
         if finished and (row['latest_battle_at'] is None
                          or finished > row['latest_battle_at']):
@@ -529,6 +553,10 @@ def robot_details(ladder, robot_id):
             'bullet_damage': _share(row['own_bullet_damage'],
                                     row['opponent_bullet_damage']),
             'battles': row['battles'],
+            'no_score_battles': row['no_score_battles'],
+            'forfeits': row['forfeits'],
+            'opponent_forfeits': row['opponent_forfeits'],
+            'forfeit_reasons': sorted(row['forfeit_reasons']),
             'latest_battle_at': _iso(row['latest_battle_at']),
             'latest_battle_id': row['latest_battle_id'],
             'opponent_aps': opponent.get('aps'),

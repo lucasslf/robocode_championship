@@ -101,3 +101,20 @@ class TestCoverageRanking:
             {f'o{i}': [750, 250] for i in range(10)}, 10, 7500,
             possible=8)
         assert fields['pairings'] == 8
+
+    def test_all_zero_zero_at_full_coverage_is_no_score(self):
+        # Bud 1.1 shape: 11 battles, 11/12 pairings, every battle
+        # 0-0. APS is undefined and provisional stays on (no scored
+        # pairing), but the fields must distinguish it from a
+        # robot with no battles.
+        fields = aps.standing_fields(
+            {f'o{i}': [0, 0] for i in range(11)}, 11, 0,
+            possible=12, pairings=11, no_score_battles=11)
+        assert fields['aps'] is None
+        assert fields['rank_score'] is None
+        assert fields['pairings'] == 11
+        assert fields['coverage'] == round(11 / 12, 4)
+        assert fields['scored_pairings'] == 0
+        assert fields['no_score_pairings'] == 11
+        assert fields['no_score_battles'] == 11
+        assert fields['provisional'] is True

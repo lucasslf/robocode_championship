@@ -9,6 +9,7 @@ export type RobotLadderStatus = {
   aps: number | null;
   rankScore: number | null;
   battles: number;
+  noScoreBattles: number;
   opponentsFaced: number;
   opponentsTotal: number;
   provisional: boolean;
@@ -34,6 +35,7 @@ export function robotLadderStatuses(
           aps: row.aps,
           rankScore: row.rank_score,
           battles: row.battles,
+          noScoreBattles: row.no_score_battles ?? 0,
           opponentsFaced: row.pairings,
           opponentsTotal: row.pairings_possible,
           provisional: row.provisional,
@@ -60,8 +62,15 @@ export function describeStatus(status: RobotLadderStatus): string {
       : `${status.battles} battle${status.battles === 1 ? "" : "s"}, ` +
         `faced ${status.opponentsFaced}/${status.opponentsTotal} opponents`;
   const provisional = status.provisional ? " · provisional" : "";
+  // Battles fought but none scored (all 0-0, e.g. double
+  // forfeits): APS/rank are undefined despite the pairing
+  // coverage, which must not read as "no battles yet".
+  const noScore =
+    status.battles > 0 && status.aps === null
+      ? ` · no scored battles yet (${status.noScoreBattles || status.battles} finished 0-0, e.g. double forfeit)`
+      : "";
   return (
     `${status.ladderName}: ${status.division} division, ` +
-    `${rank} · ${rankScore} · ${aps} · ${progress}${provisional}`
+    `${rank} · ${rankScore} · ${aps} · ${progress}${provisional}${noScore}`
   );
 }

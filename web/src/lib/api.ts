@@ -444,6 +444,13 @@ export type Championship = {
   updated_at: string | null;
 };
 
+export type BattleResultPayload = {
+  robot_name?: string;
+  score?: number | string;
+  forfeit?: boolean;
+  forfeit_reason?: string | null;
+};
+
 export type BattleResult = {
   battle_id: string;
   championship_id: string;
@@ -454,6 +461,12 @@ export type BattleResult = {
   robot_2_name: string | null;
   score_1: number | null;
   score_2: number | null;
+  /** Stored BattleResult payloads; forfeit/forfeit_reason explain
+   * a battle that ended by forfeit instead of being fought (both
+   * sides set = double forfeit, score 0-0). Absent on older
+   * payloads. */
+  result_1?: BattleResultPayload | null;
+  result_2?: BattleResultPayload | null;
   finished_at: string | null;
   /** Private-ladder battle retry state; absent on older
    * championship-service payloads. attempts counts emitted
@@ -483,6 +496,13 @@ export type Standing = {
   coverage: number;
   pairings: number;
   pairings_possible: number;
+  /** Defined (non-0-0) pairings and finished 0-0 battles (double
+   * forfeits included). aps/rank_score are null when
+   * scored_pairings is 0, even at full pairing coverage; absent
+   * on older payloads. */
+  scored_pairings?: number;
+  no_score_pairings?: number;
+  no_score_battles?: number;
   battles: number;
   total_score: number;
   provisional: boolean;
@@ -551,6 +571,13 @@ export type PublicLadderStanding = {
   coverage: number;
   pairings: number;
   pairings_possible: number;
+  /** Defined (non-0-0) pairings and finished 0-0 battles (double
+   * forfeits included). aps/rank_score are null when
+   * scored_pairings is 0, even at full pairing coverage; absent
+   * on older payloads. */
+  scored_pairings?: number;
+  no_score_pairings?: number;
+  no_score_battles?: number;
   battles: number;
   total_score: number;
   provisional: boolean;
@@ -596,6 +623,12 @@ export type PublicLadderOpponent = {
   survival: number | null;
   bullet_damage: number | null;
   battles: number;
+  /** 0-0 battles vs this opponent and forfeit attribution from
+   * the stored result payloads; absent on older payloads. */
+  no_score_battles?: number;
+  forfeits?: number;
+  opponent_forfeits?: number;
+  forfeit_reasons?: string[];
   latest_battle_at: string | null;
   latest_battle_id: string | null;
   opponent_aps: number | null;

@@ -15,9 +15,15 @@ disagree. Rules:
   pairing coverage (division opponents faced / division opponents
   possible), so a 1-battle robot cannot outrank a proven one. Raw
   APS is still reported unchanged.
-- Provisional means coverage below half the division: the adjusted
-  score is still dominated by the shrinkage prior. Facing at least
-  half of the division opponents ends provisional status.
+- Provisional means coverage below half the division (the adjusted
+  score is still dominated by the shrinkage prior) or no defined
+  pairing at all. Facing at least half of the division opponents
+  ends provisional status only once a pairing has scored: a robot
+  whose battles all finished 0-0 (e.g. double forfeits) can show
+  11/12 pairings with aps/rank_score None, and stays provisional
+  because there is no score to rank, not for lack of coverage.
+  `scored_pairings`/`no_score_pairings`/`no_score_battles` make
+  that state explicit instead of looking like "no battles yet".
 - Pairings/coverage count only opponents in the robot's current
   division. APS/battles/total score still cover every counted
   battle in the ladder, including cross-division battles left by
@@ -77,7 +83,8 @@ def is_provisional(aps, pairings, possible):
         coverage(pairings, possible) < PROVISIONAL_COVERAGE
 
 
-def standing_fields(vs, battles, total_score, possible, pairings=None):
+def standing_fields(vs, battles, total_score, possible, pairings=None,
+                    no_score_battles=0):
     """APS/coverage fields shared by every standings row.
 
     `vs` covers every counted opponent (it drives APS), while
@@ -86,18 +93,29 @@ def standing_fields(vs, battles, total_score, possible, pairings=None):
     divisions (private ladders) omit `pairings` and every opponent
     counts. Pairings are clamped to [0, possible] so the displayed
     x/(n-1) can never exceed its denominator.
+
+    `scored_pairings` counts the defined (non-0-0) pairings in
+    `vs` — like APS it covers cross-division opponents too — and
+    `no_score_battles` is the caller's count of finished battles
+    that ended 0-0 (double forfeits included), which the aggregated
+    `vs` cannot recover once a later battle vs the same opponent
+    scores.
     """
     aps = compute_aps(vs)
     possible = max(0, possible)
     if pairings is None:
         pairings = len(vs)
     pairings = max(0, min(pairings, possible))
+    scored_pairings = len(pairing_percents(vs))
     return {
         'aps': aps,
         'rank_score': rank_score(aps, pairings, possible),
         'coverage': round(coverage(pairings, possible), 4),
         'pairings': pairings,
         'pairings_possible': possible,
+        'scored_pairings': scored_pairings,
+        'no_score_pairings': len(vs) - scored_pairings,
+        'no_score_battles': max(0, no_score_battles),
         'battles': battles,
         'total_score': total_score,
         'provisional': is_provisional(aps, pairings, possible),
