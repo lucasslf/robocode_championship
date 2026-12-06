@@ -16,9 +16,8 @@ sh build.sh
 
 The robocode API is compile-time only and is not packaged in
 the jar. `build.sh` uses `$ROBOCODE_API_JAR` when set, else it
-searches parent directories for `battle-engine/` inside a
-robocode_championship checkout (so a `robot init` scaffold at
-the repo root and this `templates/robot/` copy both build).
+downloads the pinned battle-engine release jar from
+lucasslf/battle-engine and verifies its SHA-256 checksum.
 
 ## Upload and battle
 

@@ -99,8 +99,8 @@ cd ..
 `robot init` scaffolds the template in `templates/robot/`
 (radar lock, linear-lead gun, movement hook; `--package` and
 `--dir` override the defaults, existing files are never
-overwritten; `build.sh` finds the API sources in a parent
-`battle-engine/` or uses `$ROBOCODE_API_JAR`). CLI/API-key
+overwritten; `build.sh` downloads the pinned battle-engine
+release jar, checksum-verified, or uses `$ROBOCODE_API_JAR`). CLI/API-key
 robot creation is AI-built only: new robots must declare
 `--ai-built` (`--human-built` is rejected locally and by the
 server with `403 human_built_requires_session`; human-built

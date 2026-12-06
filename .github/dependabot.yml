@@ -39,8 +39,7 @@ updates:
         patterns: ["*"]
         update-types: [major]
   - package-ecosystem: maven
-    # battle-engine/pom.xml was uncovered before (issue #158).
-    directories: [/battle-service, /battle-engine]
+    directories: [/battle-service]
     schedule: {interval: weekly, day: thursday}
     open-pull-requests-limit: 5
     groups:

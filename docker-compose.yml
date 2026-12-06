@@ -205,8 +205,8 @@ services:
         networks: [backend, mongo, egress]
         image: lucasslf/battle-service:${IMAGE_TAG:-local}
         build:
-            # Repo-root context: the Dockerfile installs battle-engine
-            # from battle-engine/ first (battle-service depends on it).
+            # Repo-root context: the Dockerfile fetches the pinned
+            # battle-engine release jar (scripts/fetch-battle-engine.sh).
             context: .
             dockerfile: battle-service/Dockerfile
         container_name: battle-service

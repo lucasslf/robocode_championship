@@ -6,7 +6,7 @@ and fire on scan; C patrols in a square and fires power 2. Nothing
 more.
 
 They are compiled by the CI workflow against the engine's `robocode.*`
-API (`battle-engine/build/classes`, produced by `build.sh`) and jarred
+API (pinned battle-engine release jar) and jarred
 as `smoke.SmokeBotA_1.0.jar` / `smoke.SmokeBotB_1.0.jar` /
 `smoke.SmokeBotC_1.0.jar`. The jar name matters: the engine reads the
 robot class from the jar's `.properties` file, and battle-service
@@ -16,11 +16,10 @@ derives the robot name from the file name up to the first `_`, so
 Run the smoke test locally with Docker:
 
 ```sh
-# build the robot jars (needs a JDK on PATH; build.sh compiles the
-# engine classes the robots link against)
-sh battle-engine/build.sh
+# build the robot jars (needs a JDK on PATH)
+sh scripts/fetch-battle-engine.sh build/battle-engine.jar
 mkdir -p smoke-test/build
-javac -cp battle-engine/build/classes -d smoke-test/build smoke-test/SmokeBotA.java smoke-test/SmokeBotB.java smoke-test/SmokeBotC.java
+javac -cp build/battle-engine.jar -d smoke-test/build smoke-test/SmokeBotA.java smoke-test/SmokeBotB.java smoke-test/SmokeBotC.java
 cp smoke-test/SmokeBotA.properties smoke-test/build/smoke/
 cp smoke-test/SmokeBotB.properties smoke-test/build/smoke/
 cp smoke-test/SmokeBotC.properties smoke-test/build/smoke/

@@ -1,9 +1,14 @@
 # Engine extraction plan
 
-Status: plan only, agreed 2026-12-05. **No split now.** This document
-records the intended end state and the mechanics so the boundary can be
-kept clean in the meantime; it does not authorize creating the new
-repository or moving any code yet.
+Status: **done 2026-12-06.** Engine extracted with history to
+lucasslf/battle-engine, v1.0.0 published as a GitHub Release jar +
+SHA-256; this repo pins that exact version via
+`scripts/fetch-battle-engine.sh` (checksum-verified) and no longer
+contains `battle-engine/`. The plan below is kept as the record of
+the boundary and mechanics. Consumption uses pinned GitHub Release
+assets rather than Maven Central/GitHub Packages (Packages requires
+auth even for public downloads; Central needs namespace setup) —
+revisit if external Maven consumers appear.
 
 ## Goal
 

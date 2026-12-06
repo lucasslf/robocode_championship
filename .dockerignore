@@ -1,5 +1,5 @@
 # Root context is used only by battle-service/Dockerfile, which copies
-# battle-engine/{pom.xml,src} and battle-service/{pom.xml,src,seccomp,
+# scripts/fetch-battle-engine.sh and battle-service/{pom.xml,src,seccomp,
 # docker-entrypoint.sh}. Keep everything else (tests, fixtures, local
 # state) out of the build context and image layers (issue #159).
 .git
@@ -10,11 +10,8 @@ championship-service
 web
 cli
 contracts
-scripts
 smoke-test
 docs
-battle-engine/target
-battle-engine/build
 battle-service/target
 battle-service/src/test
 **/__pycache__
