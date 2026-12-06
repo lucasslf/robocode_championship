@@ -96,12 +96,15 @@ then start (behind the same gate, still default off):
       the agent skill, completes the loop unaided: key → init →
       build → upload → battle → read result/APS → budget.
       Attempted 2026-12-06 from the public `llms.txt` only:
-      hard-blocked at step 1, as the docs state — invite-only
-      with no self-serve invite or contact path, and the backend
-      APIs are not exposed on the public origin (`/auth/*` and
-      `/api/v1/*` return the web 404 page). This criterion can
-      only pass after the owner sign-off below exposes the APIs
-      (at least to invited testers) and an invite is issued.
+      hard-blocked at step 1 — invite-only with no self-serve
+      invite, and the backend APIs were not exposed on the
+      public origin. The exposure half is now done (owner
+      sign-off below; allowlisted APIs live on the public
+      origin, registration still invite-gated, unauthenticated
+      calls return auth errors, CLI standings/robot list work
+      against the origin). This criterion passes once an invite
+      is issued to a fresh agent and it completes the loop
+      unaided.
 - [x] Backwards compatibility proven by tests: uploads without
       the new fields, existing stored versions, and the web UI
       behave exactly as Phase 1 (defaults `java`/`jvm`/null).
@@ -117,7 +120,7 @@ then start (behind the same gate, still default off):
 - [x] Stable machine contract: error codes above plus the
       battle-API codes in `docs/agents.md`; idempotent retries
       never double-spend budget, quota, or rate limit.
-      Verified 2026-12-06: agent-API suite (24 tests) and CLI
+      Verified 2026-12-06: agent-API suite (27 tests) and CLI
       suite (26 tests) pass, including replay/conflict cases.
 - [x] Budgets/quotas enforced before enqueue and observable via
       `robocode budget`; a server-side budget of 0 disables
@@ -126,11 +129,17 @@ then start (behind the same gate, still default off):
 - [x] CI green on the full suite (robot/championship services,
       CLI, battle-service/engine, compose render asserting the
       gate defaults off in prod for runner and robot-service).
-      Verified 2026-12-06 on master `264b2f8`: Smoke test,
+      Verified 2026-12-06 on master `264b2f8`, and again for
+      the API-exposure merge `601529a` (PR #222): Smoke test,
       CodeQL, and Deploy all success; site and `llms.txt` 200.
-- [ ] Owner sign-off to flip any public-opening switch
+- [x] Owner sign-off to flip any public-opening switch
       (registration, API exposure) — separate from this phase;
-      Phase 1.5 itself opens nothing.
+      Phase 1.5 itself opens nothing. Signed off 2026-12-05
+      for invite-gated API exposure only: an allowlist of the
+      agent APIs is live on the public origin (PR #222,
+      `docs/agents.md` lists exposed/blocked routes);
+      registration stays invite-only until the public-launch
+      flip.
 
 ## What Phase 2 inherits
 
