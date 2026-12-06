@@ -24,12 +24,13 @@
                  JVM spawned by this service; the old
                  robocode-battle-runner process and the vendored
                  Robocode jars are gone.
-                 Installed into the local repo first (see the
-                 Dockerfile and the CI workflow): battle-engine has
-                 zero dependencies, so this is a plain `mvn install`. -->
+                 Extracted to lucasslf/battle-engine; the pinned
+                 release jar is fetched + checksum-verified by
+                 scripts/fetch-battle-engine.sh and installed into
+                 the local repo first (Dockerfile / CI workflow). -->
             <groupId>lucasslf</groupId>
             <artifactId>battle-engine</artifactId>
-            <version>1.0-SNAPSHOT</version>
+            <version>1.0.0</version>
         </dependency>
         <dependency>
             <groupId>org.springframework.boot</groupId>

@@ -201,10 +201,14 @@ jobs:
           java-version: "21"
           distribution: temurin
 
-      - name: Build and self-test battle-engine
-        # Plain javac/java, no Maven downloads: the engine has zero
-        # dependencies by design.
-        run: sh battle-engine/build.sh
+      - name: Fetch and verify pinned battle-engine
+        # Engine extracted to lucasslf/battle-engine; its own CI runs
+        # the self-test. Here we verify the pinned release jar this
+        # ladder consumes: checksum + expected API/engine classes.
+        run: |
+          sh scripts/fetch-battle-engine.sh build/battle-engine.jar
+          jar tf build/battle-engine.jar | grep -qx 'robocode/Robot.class'
+          jar tf build/battle-engine.jar | grep -qx 'lucasslf/battle_engine/DemoBattle.class'
 
   battle-service-tests:
     name: Battle-service tests
@@ -221,10 +225,13 @@ jobs:
           cache: maven
 
       - name: Install battle-engine
-        # battle-service depends on the lucasslf:battle-engine
-        # 1.0-SNAPSHOT artifact, which is never published: install it
-        # into the local repo first (zero dependencies, no downloads).
-        run: mvn -B -f battle-engine/pom.xml install -DskipTests
+        # Pinned lucasslf:battle-engine release jar, checksum-verified,
+        # installed into the local repo for battle-service.
+        run: |
+          sh scripts/fetch-battle-engine.sh build/battle-engine.jar
+          mvn -B install:install-file -Dfile=build/battle-engine.jar \
+            -DgroupId=lucasslf -DartifactId=battle-engine \
+            -Dversion=1.0.0 -Dpackaging=jar -DgeneratePom=true
 
       - name: Test battle-service
         # Cannot run locally on this project's dev VM: Maven cannot reach
@@ -265,19 +272,16 @@ jobs:
 
       # No separate battle-service build step: its Dockerfile is
       # multi-stage and builds the jar itself with Maven on JDK 21.
-      - name: Build and self-test battle-engine
-        # Also runs as its own job; repeated here so a broken engine fails
-        # this job before the (slow) Docker stack starts.
-        run: sh battle-engine/build.sh
+      - name: Fetch pinned battle-engine
+        run: sh scripts/fetch-battle-engine.sh build/battle-engine.jar
 
       - name: Build smoke robot jars
-        # Compiled against the engine's robocode.* API (battle-engine
-        # classes from the build.sh step above): the vendored Robocode
-        # jar is gone since slice 9. The engine's RobotLoader also
-        # needs the .properties file in the jar, exactly like Robocode.
+        # Compiled against the pinned engine jar's robocode.* API.
+        # The engine's RobotLoader also needs the .properties file
+        # in the jar, exactly like Robocode.
         run: |
           mkdir -p smoke-test/build
-          javac -cp battle-engine/build/classes -d smoke-test/build smoke-test/SmokeBotA.java smoke-test/SmokeBotB.java smoke-test/SmokeBotC.java smoke-test/MaliciousBot.java smoke-test/HostileBot.java
+          javac -cp build/battle-engine.jar -d smoke-test/build smoke-test/SmokeBotA.java smoke-test/SmokeBotB.java smoke-test/SmokeBotC.java smoke-test/MaliciousBot.java smoke-test/HostileBot.java
           # The engine only recognises a robot jar that contains its
           # .properties file alongside the class; a jar with the class
           # alone is rejected as having no robot.classname.

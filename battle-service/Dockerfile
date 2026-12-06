@@ -4,17 +4,19 @@
 # (The repo's mvnw wrapper is broken — it was committed without its .mvn
 # files — so the build uses the Maven from the base image instead.)
 #
-# The build context is the REPO ROOT (see docker-compose.yml): the
-# engine lives in battle-engine/ and must be installed into the local
-# Maven repo first, because battle-service depends on the
-# lucasslf:battle-engine:1.0-SNAPSHOT artifact and it is never
-# published anywhere. The engine has zero dependencies, so this is
-# fast and needs no network beyond the base image.
+# The build context is the REPO ROOT (see docker-compose.yml).
+# The engine lives in lucasslf/battle-engine; the pinned release
+# jar is fetched and SHA-256-verified by
+# scripts/fetch-battle-engine.sh, then installed into the local
+# Maven repo because battle-service depends on
+# lucasslf:battle-engine:1.0.0.
 FROM maven:3.10-eclipse-temurin-25@sha256:b4410cb65ff3657c711920266bb61a6aa66604e844a60de1524410bf90c30a3e AS build
 WORKDIR /build
-COPY battle-engine/pom.xml battle-engine/
-COPY battle-engine/src battle-engine/src
-RUN mvn -q -f battle-engine/pom.xml install -DskipTests
+COPY scripts/fetch-battle-engine.sh scripts/
+RUN sh scripts/fetch-battle-engine.sh /build/battle-engine.jar \
+    && mvn -q install:install-file -Dfile=/build/battle-engine.jar \
+        -DgroupId=lucasslf -DartifactId=battle-engine \
+        -Dversion=1.0.0 -Dpackaging=jar -DgeneratePom=true
 COPY battle-service/pom.xml ./
 COPY battle-service/src ./src
 RUN mvn -q package -DskipTests
@@ -56,7 +58,7 @@ COPY --from=build /seccomp-probe /usr/local/bin/seccomp-probe
 # environment; BATTLE_ENGINE_JAR points at it. World-readable so
 # the sandbox UID can read it; robot jars stay in the
 # supervisor-only cache, battles get private copies (#85).
-COPY --from=build /build/battle-engine/target/battle-engine-1.0-SNAPSHOT.jar /battle-engine.jar
+COPY --from=build /build/battle-engine.jar /battle-engine.jar
 RUN chmod 644 /battle-engine.jar
 ENV BATTLE_ENGINE_JAR=/battle-engine.jar
 ENV BATTLE_SANDBOX_UID=10001

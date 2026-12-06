@@ -13,7 +13,7 @@ __pycache__/
 target/
 .idea/
 
-/battle-engine/build/
+/build/
 
 # Local-only reference corpora (third-party robot jars; never
 # redistribute or commit) and Python virtualenvs.

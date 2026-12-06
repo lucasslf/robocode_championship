@@ -5,14 +5,11 @@
 # Run from this directory.
 set -euo pipefail
 
-# The fixture sources compile against the engine's robocode.* API.
-# The engine jar is not published anywhere, so compile its main
-# sources into a scratch dir first (plain javac, no Maven downloads:
-# the engine has zero dependencies).
-ENGINE_SRC=../../../battle-engine/src/main/java
-ENGINE_CLASSES=$(mktemp -d)
-trap 'rm -rf "$ENGINE_CLASSES"' EXIT
-javac --release 21 -d "$ENGINE_CLASSES" $(find "$ENGINE_SRC" -name '*.java')
+# The fixture sources compile against the engine's robocode.* API:
+# fetch the pinned battle-engine release jar (checksum-verified).
+ENGINE_JAR=$(mktemp -d)/battle-engine.jar
+sh ../../../scripts/fetch-battle-engine.sh "$ENGINE_JAR" >/dev/null
+ENGINE_CLASSES="$ENGINE_JAR"
 
 mkdir -p build jars
 javac -cp "$ENGINE_CLASSES" -d build src/*.java

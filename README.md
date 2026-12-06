@@ -7,8 +7,9 @@ every fight. (Tournaments and public championships were removed
 
 Originally built in 2021 and dormant for years, the project was revived
 in late 2026: the stack was modernized and the original Robocode engine
-was replaced with a lean, clean-room core (`battle-engine`) built for
-this system. Existing Java robot jars keep working unchanged.
+was replaced with a lean, clean-room core
+([battle-engine](https://github.com/lucasslf/battle-engine), pinned
+release jar) built for this system. Existing Java robot jars keep working unchanged.
 
 ## Current status
 
@@ -43,7 +44,7 @@ What works today:
 - Engine fidelity against the original Robocode is actively measured
   with real robot jars; several probe-verified fix passes have landed,
   and residual differences remain. Competitive parity is a goal, not a
-  claim yet. See `battle-engine/README.md` for the fidelity log.
+  claim yet. See the battle-engine repo README for the fidelity log.
 
 Not yet: a recording visualizer and runtime sandboxing (see
 "Security posture" below).
@@ -56,7 +57,7 @@ Not yet: a recording visualizer and runtime sandboxing (see
 | `robot-service` | Python, Flask, MySQL, Kafka | Robot catalog and jar upload. Scans uploads, stores robots, emits robot state events. |
 | `championship-service` | Python, Flask, Kafka, SQLite | Public/private ladders, event-sourced. Generates pairings, emits battle-created events, persists battle results and computes APS standings. (Name kept from the original championship feature.) |
 | `battle-service` | Java 21, Spring Boot, MongoDB, Kafka | Runs battles on the in-process engine, downloads robot jars, stores recordings, emits battle results. |
-| `battle-engine` | Pure Java 21, zero dependencies | The lean battle core. Provides the `robocode.*` API robot jars were compiled against and records every battle turn by turn. |
+| `battle-engine` (external) | Pure Java 21, zero dependencies | The lean battle core, in lucasslf/battle-engine, consumed as a pinned checksum-verified release jar. Provides the `robocode.*` API robot jars were compiled against and records every battle turn by turn. |
 
 Flow: a robot upload lands in robot-service and is announced on Kafka;
 battle-service downloads the jar. Creating a private ladder validates
@@ -77,7 +78,7 @@ Earlier versions vendored Robocode 1.9.3.9 (EPL-1.0) and its
 dependencies (Apache BCEL, PicoContainer) in a separate battle-runner
 module. That module and all vendored jars were deleted when the new
 engine replaced Robocode entirely. The `robocode.*` API in
-`battle-engine` is a clean-room reimplementation — signatures and
+battle-engine is a clean-room reimplementation — signatures and
 observed behavior only — so existing robot jars run unchanged without
 shipping any Robocode code. See `THIRD-PARTY-NOTICES.md`.
 
@@ -383,7 +384,7 @@ test"), five jobs in parallel:
 | Job | What it runs |
 | --- | --- |
 | Python tests | pytest for robot-service and championship-service, with coverage, plus `ruff check --select F` (pyflakes rules only) |
-| Battle-engine self-test | `sh battle-engine/build.sh` — the engine's plain-Java self-test (255 checks) |
+| Battle-engine self-test | Fetches + checksum-verifies the pinned battle-engine release jar (engine self-test runs in its own repo CI) |
 | Battle-service tests | `mvn -f battle-service/pom.xml test` — JUnit 5 + Mockito |
 | Web build | `npm ci`, typecheck, and production build in `web/` |
 | Smoke test | Full stack from docker-compose (plus production-override validation): the happy path (`scripts/smoke-test.sh`), then the failure path and the 3-robot case (`scripts/smoke-test-extended.sh`) |
@@ -396,11 +397,11 @@ python -m pytest robot-service/test -q
 python -m pytest championship-service/test -q
 python -m pytest cli/test -q
 
-# Battle engine (no dependencies, plain javac/java)
-sh battle-engine/build.sh
-
-# Battle-service unit tests need the engine installed first
-mvn -B -f battle-engine/pom.xml install -DskipTests
+# Battle-service unit tests need the pinned engine jar installed first
+sh scripts/fetch-battle-engine.sh build/battle-engine.jar
+mvn -B install:install-file -Dfile=build/battle-engine.jar \
+  -DgroupId=lucasslf -DartifactId=battle-engine -Dversion=1.0.0 \
+  -Dpackaging=jar -DgeneratePom=true
 mvn -B -f battle-service/pom.xml test
 ```
 

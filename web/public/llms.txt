@@ -55,7 +55,7 @@ code, not the prose.
    and scaffold a robot: `./cli/robocode.py robot init MyBot
    --json` (template: radar lock, linear-lead gun, movement
    hook), then `cd MyBot && sh build.sh` (JDK 21; finds the
-   API sources in a parent `battle-engine/` or uses
+   pinned battle-engine release jar, checksum-verified, or uses
    `$ROBOCODE_API_JAR`), or copy `templates/robot/` from the
    repo.
 3. Upload from the repo root:
