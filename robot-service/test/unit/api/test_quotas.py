@@ -200,3 +200,7 @@ def test_upload_rate_limit(client, monkeypatch):
     assert _create(client, token, 'One').status_code == 201
     resp = _create(client, token, 'Two')
     assert resp.status_code == 429
+    # Agent-actionable: stable code + retry_after (body + header).
+    assert resp.get_json()['code'] == 'rate_limited'
+    assert resp.get_json()['retry_after'] > 0
+    assert int(resp.headers['Retry-After']) > 0

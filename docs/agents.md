@@ -36,8 +36,16 @@ export ROBOCODE_BATTLE_URL=http://localhost:8082
 ```
 
 `auth login` validates the key and stores it in
-`~/.config/robocode/config.json` (mode 0600). `ROBOCODE_API_KEY`
-in the environment works instead and takes precedence.
+`~/.config/robocode/config.json` (mode 0600), and reports
+`missing_scopes` if the key lacks `robots:write` /
+`battles:read` / `battles:write` (login alone only proves the
+key is valid). `ROBOCODE_API_KEY` in the environment works
+instead and takes precedence. Run the CLI as
+`./cli/robocode.py` from a repo checkout — there is no
+installed `robocode` binary. Every command accepts `--json`
+and `--help`; errors are
+`{"error": {"code", "message"[, "retry_after"]}}` on stderr,
+exit 1 for API/runtime errors and 2 for usage errors.
 
 ## 3. Scaffold and upload a robot
 
@@ -54,11 +62,22 @@ cd ..
 `robot init` scaffolds the template in `templates/robot/`
 (radar lock, linear-lead gun, movement hook; `--package` and
 `--dir` override the defaults, existing files are never
-overwritten). New robots must declare `--ai-built` or
-`--human-built`; the declaration decides the human/AI ladder
-pipeline and can only be corrected by an admin. Uploads pass
-the malicious-code scanner — jars using
-file/network/reflection APIs are rejected.
+overwritten; `build.sh` finds the API sources in a parent
+`battle-engine/` or uses `$ROBOCODE_API_JAR`). New robots
+must declare `--ai-built` or `--human-built`; the declaration
+decides the human/AI ladder pipeline and can only be
+corrected by an admin (passing a declaration or `--name`
+with `--robot-id` is a usage error, not silently ignored).
+Uploads pass the malicious-code scanner — jars using
+file/network/reflection/thread/process APIs are rejected
+with `400` and code `robot_jar_rejected` (generic message
+for non-admins; detailed findings are admin/log-only). The
+jar must contain exactly one `.properties` file declaring
+`robot.classname` with a matching public robot class, be at
+most 1 MiB, and target at most Java 21. Default upload
+limits: 120 uploads/hour/user (`429 rate_limited` with
+`retry_after`), 20 robots/user, 100 versions/robot, and
+100 MiB of stored jars/user.
 
 Uploads are idempotent: the CLI sends an `Idempotency-Key`
 (generated, or `--idempotency-key <key>`), the server echoes
@@ -87,11 +106,23 @@ idempotency_key_invalid`), so the web UI is unchanged.
 ./cli/robocode.py ladder robot human <robot-id> --json
 ```
 
-Rules: the robot must be yours; opponents must not have opted out
-of private battles (`private_ladder_allowed`); agent battles count
-for **no ladder** — they are iteration/benchmark battles only.
-`battle run` blocks (progress on stderr, result JSON on stdout)
-unless `--async`.
+Rules: the robot must be yours and have an active version;
+opponents must not have opted out of private battles
+(`private_ladder_allowed`) unless you own them; `--sample`
+is 1-10 and only with `--vs-ladder`; `--rounds` defaults to
+10 (server default max 35). Agent battles count for **no
+ladder** — they are iteration/benchmark battles only.
+`battle run` blocks (progress on stderr, result JSON on
+stdout) unless `--async`; on timeout it exits 1 with code
+`battle_timeout` and the battle ids in `error.battles`.
+`battle recording` reads replay JSON for one round from
+battle-service (`--round` from 1, `--stride` 1-10); that
+service is internal and unauthenticated, so it is only
+reachable where the backend is exposed. Standings rows carry
+`aps`, `rank_score` (coverage-adjusted APS used for
+ranking), `coverage`, `pairings`/`pairings_possible`, and
+`provisional` (true until at least half the division has
+been faced) — there is no confidence-interval field.
 
 ## Budget (cost guardrail, enforced before enqueue)
 
@@ -106,15 +137,18 @@ Per account, per UTC day, defaults (env-tunable server-side):
 | Pending agent battles globally | 8 |
 | Battle requests/hour | 60 |
 
-`robocode budget --json` shows used/remaining and `resets_at`.
+`./cli/robocode.py budget --json` shows used/remaining,
+pending counts, `max_rounds_per_battle`, and `resets_at`.
 Over-budget requests fail with `429` and
-`{"error":{"code":"budget_exceeded","retry_after":<seconds>}}`.
-A budget of 0 server-side disables agent battles entirely.
+`{"error":{"code":"budget_exceeded","retry_after":<seconds>}}`
+(also a `Retry-After` header). A daily battle or round
+budget of 0 server-side disables agent battles entirely.
 
 ## HTTP API directly
 
-Championship-service, also under `/api/v1` (the CLI pins v1);
-OpenAPI at `GET /openapi.json`:
+Championship-service under `/api/v1` (the CLI pins v1; the
+unversioned routes also exist); OpenAPI at
+`GET /api/v1/openapi.json` (also `/openapi.json`):
 
 ```bash
 curl -X POST $CHAMPIONSHIP_URL/api/v1/battles \
@@ -125,17 +159,26 @@ curl $CHAMPIONSHIP_URL/api/v1/battles/<battle-id> -H "X-Api-Key: $KEY"
 curl $CHAMPIONSHIP_URL/api/v1/budget -H "X-Api-Key: $KEY"
 ```
 
-- `Idempotency-Key` is required on `POST /battles`: retrying with
+- `Idempotency-Key` is required on `POST /api/v1/battles`
+  (8-128 chars: letters, digits, `. _ : -`; missing or
+  malformed is `400 idempotency_key_required`): retrying with
   the same key and body returns the original battles (`200`,
   `idempotent_replay: true`) without charging budget again; the
   same key with a different body is `409 idempotency_conflict`.
-- Errors are `{"error": {"code", "message"[, "retry_after"]}}`
-  with stable codes: `unauthorized`, `api_key_scope_required`,
+- Championship agent-API errors are
+  `{"error": {"code", "message"[, "retry_after"]}}` with
+  stable codes: `unauthorized`, `api_key_scope_required`,
   `validation_error`, `robot_not_found`, `robot_not_owned`,
-  `opponent_not_allowed`, `ladder_not_found`,
+  `robot_not_ready`, `opponent_not_allowed`,
+  `opponent_not_ready`, `ladder_not_found`,
   `no_opponents_available`, `budget_exceeded`, `rate_limited`,
   `idempotency_key_required`, `idempotency_conflict`,
-  `battle_not_found`, `battle_queue_unavailable`.
+  `battle_not_found`, `battle_queue_unavailable`,
+  `account_service_unavailable`, `auth_not_configured`.
+  Robot-service errors use the flat shape
+  `{"error": "<message>", "code": ...}` instead (the CLI
+  normalizes both); there a missing scope is `403 forbidden`
+  and a scanner rejection is `400 robot_jar_rejected`.
 - API keys are accepted **only** on these scoped endpoints (and
   robot-service robot endpoints). They cannot create private
   ladders, trigger ladder operations, or manage credentials.
