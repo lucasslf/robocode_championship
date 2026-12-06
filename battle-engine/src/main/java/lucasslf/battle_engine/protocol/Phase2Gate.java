@@ -31,12 +31,14 @@ import java.util.Set;
  * cannot set the supervisor's environment) can never flip it.
  *
  * <p>Enabling the flag today only unblocks this codec/gate surface
- * (slice 1); it does not wire Phase 2 into battles, uploads, or
- * scheduling, and it changes no Phase 1 behaviour either way.
- * Later slices must check this same flag in their own service
- * before adding a Phase 2 path there (upload acceptance in
- * robot-service, scheduling in championship-service, supervisor
- * spawn in battle-runner), and the supervisor must pass
+ * (slice 1) and, in robot-service, storing a protocol_version
+ * declaration on a Java jar (Phase 1.5,
+ * docs/phase-1.5-agentic.md); it does not wire Phase 2 into
+ * battles or scheduling, and it changes no Phase 1 behaviour
+ * either way. Later slices must check this same flag in their
+ * own service before adding a Phase 2 path there (scheduling
+ * in championship-service, supervisor spawn in battle-runner),
+ * and the supervisor must pass
  * {@code PHASE2_ROBOTS_ENABLED=true} explicitly into a robot
  * sandbox only when enabled — the scrubbed sandbox environment
  * otherwise keeps the protocol blocked inside the sandbox too.

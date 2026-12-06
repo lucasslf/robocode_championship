@@ -11,6 +11,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Stream;
 
@@ -25,7 +26,9 @@ class RecordingRetentionServiceTest {
     /** In-memory store recording list/delete calls. */
     private static class FakeStore implements RecordingStore {
         List<RecordingInfo> recordings = new ArrayList<>();
+        List<RecordingInfo> quarantined = new ArrayList<>();
         List<UUID> deleted = new ArrayList<>();
+        List<UUID> deletedQuarantine = new ArrayList<>();
 
         @Override
         public void write(UUID battleId, List<String> events) {
@@ -49,6 +52,16 @@ class RecordingRetentionServiceTest {
         @Override
         public List<RecordingInfo> list() {
             return recordings;
+        }
+
+        @Override
+        public List<RecordingInfo> listQuarantine() {
+            return quarantined;
+        }
+
+        @Override
+        public void deleteQuarantine(UUID battleId) {
+            deletedQuarantine.add(battleId);
         }
     }
 
@@ -152,5 +165,93 @@ class RecordingRetentionServiceTest {
         assertEquals(1, store.listQuarantine().size());
         assertEquals(newBattle.toString(),
                 store.listQuarantine().get(0).battleId());
+    }
+
+    /** Ladder-linked recordings survive both the age rule and
+     * the count cap, and do not consume the count budget. */
+    @Test
+    void selectExpiredProtectsLinkedRecordings() {
+        List<RecordingInfo> recordings = List.of(
+                daysAgo("linked-old", 90),
+                daysAgo("plain-old", 80),
+                daysAgo("plain-new", 1));
+        assertEquals(List.of("plain-old"),
+                RecordingRetentionService.selectExpired(
+                        recordings, NOW, 30, 1, Set.of("linked-old")));
+    }
+
+    /** Protection budget keeps the newest links; older linked
+     * recordings beyond it prune normally (their Watch links are
+     * hidden by championship-service). */
+    @Test
+    void pruneProtectsOnlyNewestLinkedWithinBudget() {
+        UUID newestLinked = UUID.randomUUID();
+        UUID olderLinked = UUID.randomUUID();
+        FakeStore store = new FakeStore();
+        store.recordings = List.of(
+                new RecordingInfo(olderLinked.toString(),
+                        Instant.now().minus(Duration.ofDays(90))),
+                new RecordingInfo(newestLinked.toString(),
+                        Instant.now().minus(Duration.ofDays(80))));
+        RecordingRetentionService service =
+                new RecordingRetentionService(
+                        store, 30, 500, 90, 100, 1,
+                        () -> List.of(newestLinked.toString(),
+                                olderLinked.toString()));
+        assertEquals(1, service.prune());
+        assertEquals(List.of(olderLinked), store.deleted);
+    }
+
+    @Test
+    void boundedProtectedIdsDedupesCapsAndDropsMalformed() {
+        UUID a = UUID.randomUUID();
+        UUID b = UUID.randomUUID();
+        assertEquals(Set.of(a.toString()),
+                RecordingRetentionService.boundedProtectedIds(
+                        List.of(a.toString(), "not-a-uuid",
+                                a.toString(), b.toString()), 1));
+    }
+
+    /** Fail closed: if the linked set cannot be fetched, the
+     * regular prune is skipped (never purge a possibly-linked
+     * recording blind); quarantine still prunes. */
+    @Test
+    void pruneSkipsRegularWhenLinkedLookupFails() {
+        UUID oldBattle = UUID.randomUUID();
+        UUID oldQuarantine = UUID.randomUUID();
+        FakeStore store = new FakeStore();
+        store.recordings = List.of(new RecordingInfo(
+                oldBattle.toString(),
+                Instant.now().minus(Duration.ofDays(90))));
+        store.quarantined = List.of(new RecordingInfo(
+                oldQuarantine.toString(),
+                Instant.now().minus(Duration.ofDays(120))));
+        RecordingRetentionService service =
+                new RecordingRetentionService(
+                        store, 30, 500, 90, 100, 2000,
+                        () -> {
+                            throw new IllegalStateException("down");
+                        });
+        assertEquals(0, service.prune());
+        assertTrue(store.deleted.isEmpty());
+        assertEquals(List.of(oldQuarantine), store.deletedQuarantine);
+    }
+
+    /** Budget 0 disables protection (and the lookup entirely). */
+    @Test
+    void pruneWithProtectionDisabledNeverLooksUp() {
+        UUID oldBattle = UUID.randomUUID();
+        FakeStore store = new FakeStore();
+        store.recordings = List.of(new RecordingInfo(
+                oldBattle.toString(),
+                Instant.now().minus(Duration.ofDays(90))));
+        RecordingRetentionService service =
+                new RecordingRetentionService(
+                        store, 30, 500, 90, 100, 0,
+                        () -> {
+                            throw new AssertionError("no lookup");
+                        });
+        assertEquals(1, service.prune());
+        assertEquals(List.of(oldBattle), store.deleted);
     }
 }

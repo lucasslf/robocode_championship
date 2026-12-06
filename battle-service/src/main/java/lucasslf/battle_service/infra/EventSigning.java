@@ -41,6 +41,7 @@ final class EventSigning {
     private static final Map<String, String> EVENT_PRODUCERS = Map.of(
             "BattleCreated", "championship-service",
             "BattleFinished", "battle-service",
+            "BattleFailed", "battle-service",
             "RobotCreated", "robot-service",
             "ChampionshipCreated", "championship-service",
             "ChampionshipStarted", "championship-service",

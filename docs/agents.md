@@ -4,26 +4,55 @@ For AI agents (and scripts) iterating on a robot: upload, battle,
 read results, repeat. Design and sequencing: `docs/agentic-cli.md`.
 API + CLI with budget guardrails, plus upload idempotency, a
 robot template/`robot init`, `llms.txt` at the site root, and a
-draft agent skill (`docs/agent-skill/SKILL.md`). Not yet opened
+draft agent skill (`docs/agent-skill/SKILL.md`), and the Phase
+1.5 extensible runtime declaration below
+(`docs/phase-1.5-agentic.md`). Not yet opened
 publicly (the public site does not expose the backend APIs;
 point the CLI at a deployment that does, or run the stack locally).
 
-## 1. Get an API key with battle scopes
+## 1. Register (invite) and get an API key with battle scopes
 
 Accounts are invite-only while testing
 (`REGISTRATION_INVITE_REQUIRED` on robot-service, default `true`;
-open registration at public launch). With a JWT from
-`POST /auth/login`
-(robot-service), create a key that explicitly asks for battle
-scopes — they are never in the default scope set:
+open registration at public launch; `GET
+/auth/registration-config` says which mode a deployment is in).
+There is no self-serve invite: an admin issues single-use invite
+codes (default expiry 7 days), so get one from the operator.
+Registering returns a JWT directly (username 3–32 chars of
+letters/digits/`_.-`, password 10–256 chars):
+
+```bash
+export ROBOT_URL=http://localhost:8080
+# New account (omit invite_code once registration is open):
+curl -X POST $ROBOT_URL/auth/register \
+  -H 'Content-Type: application/json' \
+  -d '{"username":"myagent","password":"…","invite_code":"inv_…"}'
+# -> 201 {"user": {...}, "token": "<JWT>"}
+# Existing account instead:
+curl -X POST $ROBOT_URL/auth/login \
+  -H 'Content-Type: application/json' \
+  -d '{"username":"myagent","password":"…"}'
+```
+
+JWTs expire (24h default) and only manage credentials here; the
+agent loop runs on an API key. Easiest path: sign in on the web
+site and create the key under **Account → API keys**, ticking
+the battle scopes explicitly — they are never in the default
+scope set (`robots:read`/`robots:write` only), and a key
+without them cannot battle. Or, with the JWT:
 
 ```bash
 curl -X POST $ROBOT_URL/auth/api-keys \
   -H "Authorization: Bearer $JWT" -H 'Content-Type: application/json' \
   -d '{"name":"agent","scopes":["robots:read","robots:write","battles:read","battles:write"]}'
+# -> 201 {..., "api_key": "rck_…"}
 ```
 
-The plaintext key (`rck_…`) is shown once; only its hash is stored.
+The plaintext key (`rck_…`, in the `api_key` field) is shown
+once; only its hash is stored. Keys expire (365 days default);
+`GET /auth/api-keys` lists metadata, `DELETE
+/auth/api-keys/<id>` revokes (both JWT-only — a leaked key cannot
+mint or revoke keys).
 
 ## 2. Log the CLI in
 
@@ -36,8 +65,18 @@ export ROBOCODE_BATTLE_URL=http://localhost:8082
 ```
 
 `auth login` validates the key and stores it in
-`~/.config/robocode/config.json` (mode 0600). `ROBOCODE_API_KEY`
-in the environment works instead and takes precedence.
+`~/.config/robocode/config.json` (mode 0600), and reports
+`missing_scopes` if the key lacks `robots:write` /
+`battles:read` / `battles:write` (login alone only proves the
+key is valid). `ROBOCODE_API_KEY` in the environment works
+instead and takes precedence. (Despite the name, `auth login`
+only stores an API key — account registration/login is the HTTP
+flow in section 1; there is no CLI register command.) Run the
+CLI as `./cli/robocode.py` from a repo checkout — there is no
+installed `robocode` binary. Every command accepts `--json`
+and `--help`; errors are
+`{"error": {"code", "message"[, "retry_after"]}}` on stderr,
+exit 1 for API/runtime errors and 2 for usage errors.
 
 ## 3. Scaffold and upload a robot
 
@@ -54,16 +93,26 @@ cd ..
 `robot init` scaffolds the template in `templates/robot/`
 (radar lock, linear-lead gun, movement hook; `--package` and
 `--dir` override the defaults, existing files are never
-overwritten). CLI/API-key robot creation is AI-built only:
-new robots must declare `--ai-built` (`--human-built` is
-rejected locally and by the server with `403
-human_built_requires_session`; human-built robots are created
-in the web UI with a session login, and an API key also cannot
-upload a new version of a human-built robot). The declaration
-decides the human/AI ladder pipeline and can only be corrected
-by an admin. Uploads pass
-the malicious-code scanner — jars using
-file/network/reflection APIs are rejected.
+overwritten; `build.sh` finds the API sources in a parent
+`battle-engine/` or uses `$ROBOCODE_API_JAR`). CLI/API-key
+robot creation is AI-built only: new robots must declare
+`--ai-built` (`--human-built` is rejected locally and by the
+server with `403 human_built_requires_session`; human-built
+robots are created in the web UI with a session login, and an
+API key also cannot upload a new version of a human-built
+robot). The declaration decides the human/AI ladder pipeline
+and can only be corrected by an admin (passing a declaration
+or `--name` with `--robot-id` is a usage error, not silently
+ignored). Uploads pass the malicious-code scanner — jars using
+file/network/reflection/thread/process APIs are rejected
+with `400` and code `robot_jar_rejected` (generic message
+for non-admins; detailed findings are admin/log-only). The
+jar must contain exactly one `.properties` file declaring
+`robot.classname` with a matching public robot class, be at
+most 1 MiB, and target at most Java 21. Default upload
+limits: 120 uploads/hour/user (`429 rate_limited` with
+`retry_after`), 20 robots/user, 100 versions/robot, and
+100 MiB of stored jars/user.
 
 Uploads are idempotent: the CLI sends an `Idempotency-Key`
 (generated, or `--idempotency-key <key>`), the server echoes
@@ -71,11 +120,29 @@ it in the response, and retrying the same upload with the
 same key returns the original robot/version (`200`,
 `idempotent_replay: true`) without a duplicate row, event,
 scan, quota, or rate-limit hit. The same key with a changed
-jar/form is `409 idempotency_conflict`. The header is
-optional on the HTTP API (`POST /robots/`,
+jar/form is `409 idempotency_conflict`. On a timeout/dropped
+connection the CLI retries once automatically with the same
+key; if that also fails, the error JSON carries
+`idempotency_key` — retry later with `--idempotency-key
+<that key>`, never a fresh key (that would duplicate the
+robot). The header is optional on the HTTP API (`POST /robots/`,
 `POST /robots/<id>/versions` on robot-service; 8–128 chars:
 letters, digits, `. _ : -`, else `400
 idempotency_key_invalid`), so the web UI is unchanged.
+
+Runtime declaration (Phase 1.5, `docs/phase-1.5-agentic.md`):
+uploads may declare `--language` / `--runtime` /
+`--protocol-version` (form fields `language`, `runtime`,
+`protocol_version`); absent means the Phase 1 robot
+(`java`/`jvm`, no protocol) and responses echo the stored
+declaration on the robot and its active version. Anything
+beyond `java`/`jvm` is a Phase 2 declaration and is rejected
+while `PHASE2_ROBOTS_ENABLED` is off (the default) with `403
+phase2_robots_disabled`; malformed values are `400
+invalid_robot_runtime`. Do not declare a language/runtime you
+are not actually uploading — non-Java artifacts do not exist
+yet and are rejected (`unsupported_robot_language`) even with
+the gate on.
 
 ## 4. Battle
 
@@ -83,20 +150,45 @@ idempotency_key_invalid`), so the web UI is unchanged.
 # against one opponent (id or exact name), wait for the result:
 ./cli/robocode.py battle run --robot <id> --vs <opponent-id|name> \
   --rounds 10 --json
-# against a sample of a public ladder, return immediately:
+# against a sample of a public ladder, return immediately
+# (sample <= free pending slots, default cap 4 — see Budget):
 ./cli/robocode.py battle run --robot <id> --vs-ladder human \
-  --sample 5 --rounds 10 --async --json
+  --sample 4 --rounds 10 --async --json
 ./cli/robocode.py battle show <battle-id> --json
 ./cli/robocode.py battle recording <battle-id> --round 1 --json
 ./cli/robocode.py ladder standings human --division access --json
 ./cli/robocode.py ladder robot human <robot-id> --json
 ```
 
-Rules: the robot must be yours; opponents must not have opted out
-of private battles (`private_ladder_allowed`); agent battles count
+Rules: the robot must be yours and have an active version;
+opponents must not have opted out of private battles
+(`private_ladder_allowed`) unless you own them; `--sample`
+is 1-10 and only with `--vs-ladder` (default 4); `--rounds`
+defaults to 10 (server default max 35). Agent battles count
 for **no ladder** — they are iteration/benchmark battles only.
-`battle run` blocks (progress on stderr, result JSON on stdout)
-unless `--async`.
+`battle run` blocks (progress on stderr, result JSON on
+stdout) unless `--async`; polling survives transient
+5xx/rate-limit/connection failures until `--timeout`, and
+timeout/abort errors carry the battle ids plus the
+`idempotency_key` (timeout exits 1 with code `battle_timeout`
+and the ids in `error.battles`). `battle recording` reads
+replay JSON for one round from battle-service (`--round` from
+1, `--stride` 1-10); that service is internal and
+unauthenticated, so it is only reachable where the backend is
+exposed. Standings rows carry `aps`, `rank_score`
+(coverage-adjusted APS used for ranking), `coverage`,
+`pairings`/`pairings_possible`, and `provisional` (true until
+at least half the division has been faced) — there is no
+confidence-interval field.
+
+Fewer battles than requested is signalled, never silent: the
+response carries `requested`, `enqueued`, `partial`, and (on a
+fresh request) `failed_to_enqueue`. Partial happens when sampled
+opponents turn out ineligible (opted out / no active version) or
+a queue emit fails mid-batch; only enqueued battles are charged.
+A battle stuck `pending` past the stale window (60 minutes
+default) is marked `failed` on read — polling it is enough, no
+budget call needed — which also frees its pending slot.
 
 ## Budget (cost guardrail, enforced before enqueue)
 
@@ -111,15 +203,25 @@ Per account, per UTC day, defaults (env-tunable server-side):
 | Pending agent battles globally | 8 |
 | Battle requests/hour | 60 |
 
-`robocode budget --json` shows used/remaining and `resets_at`.
+`./cli/robocode.py budget --json` shows used/remaining,
+pending counts, `max_rounds_per_battle`, and `resets_at`.
 Over-budget requests fail with `429` and
-`{"error":{"code":"budget_exceeded","retry_after":<seconds>}}`.
-A budget of 0 server-side disables agent battles entirely.
+`{"error":{"code":"budget_exceeded","retry_after":<seconds>}}`
+(also a `Retry-After` header). Requests are all-or-nothing
+against the budget: a `--sample 10` batch needs 10 free pending
+slots, so with the default pending cap of 4 it always fails —
+sample at most `pending.remaining` from
+`./cli/robocode.py budget` (CLI default sample is 4). A daily
+battle or round budget of 0 server-side disables agent battles
+entirely. Uploads are likewise rate-limited (120/hour/user,
+`429 rate_limited` with `retry_after`) and quota-capped
+(robots/versions/stored bytes, `403`).
 
 ## HTTP API directly
 
-Championship-service, also under `/api/v1` (the CLI pins v1);
-OpenAPI at `GET /openapi.json`:
+Championship-service under `/api/v1` (the CLI pins v1; the
+unversioned routes also exist); OpenAPI at
+`GET /api/v1/openapi.json` (also `/openapi.json`):
 
 ```bash
 curl -X POST $CHAMPIONSHIP_URL/api/v1/battles \
@@ -130,17 +232,26 @@ curl $CHAMPIONSHIP_URL/api/v1/battles/<battle-id> -H "X-Api-Key: $KEY"
 curl $CHAMPIONSHIP_URL/api/v1/budget -H "X-Api-Key: $KEY"
 ```
 
-- `Idempotency-Key` is required on `POST /battles`: retrying with
+- `Idempotency-Key` is required on `POST /api/v1/battles`
+  (8-128 chars: letters, digits, `. _ : -`; missing or
+  malformed is `400 idempotency_key_required`): retrying with
   the same key and body returns the original battles (`200`,
   `idempotent_replay: true`) without charging budget again; the
   same key with a different body is `409 idempotency_conflict`.
-- Errors are `{"error": {"code", "message"[, "retry_after"]}}`
-  with stable codes: `unauthorized`, `api_key_scope_required`,
+- Championship agent-API errors are
+  `{"error": {"code", "message"[, "retry_after"]}}` with
+  stable codes: `unauthorized`, `api_key_scope_required`,
   `validation_error`, `robot_not_found`, `robot_not_owned`,
-  `opponent_not_allowed`, `ladder_not_found`,
+  `robot_not_ready`, `opponent_not_allowed`,
+  `opponent_not_ready`, `ladder_not_found`,
   `no_opponents_available`, `budget_exceeded`, `rate_limited`,
   `idempotency_key_required`, `idempotency_conflict`,
-  `battle_not_found`, `battle_queue_unavailable`.
+  `battle_not_found`, `battle_queue_unavailable`,
+  `account_service_unavailable`, `auth_not_configured`.
+  Robot-service errors use the flat shape
+  `{"error": "<message>", "code": ...}` instead (the CLI
+  normalizes both); there a missing scope is `403 forbidden`
+  and a scanner rejection is `400 robot_jar_rejected`.
 - API keys are accepted **only** on these scoped endpoints (and
   robot-service robot endpoints). They cannot create private
   ladders, trigger ladder operations, or manage credentials.

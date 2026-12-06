@@ -92,6 +92,11 @@ services:
             # .env to open registration (public launch). The web UI
             # reads the gate from GET /auth/registration-config.
             - REGISTRATION_INVITE_REQUIRED=${REGISTRATION_INVITE_REQUIRED:-true}
+            # Phase 2 kill-switch (default false): robot-service
+            # rejects Phase 2 runtime declarations at upload
+            # while off (docs/phase-1.5-agentic.md). Same flag the
+            # battle-runner reads; keep them in sync via .env.
+            - PHASE2_ROBOTS_ENABLED=${PHASE2_ROBOTS_ENABLED:-false}
             - SUPPORT_CONTACT=${SUPPORT_CONTACT:-}
             # Kafka event signing (issue #83): dev-only default
             # keys; production requires real ones via .env.
@@ -129,6 +134,9 @@ services:
             # Private-ladder permission checks ask robot-service
             # directly (app slice 5).
             - ROBOT_SERVICE_URL=http://robot-service:8080
+            # Watch-link hiding asks battle-service which linked
+            # recordings still exist.
+            - BATTLE_SERVICE_URL=http://battle-service:8082
             # Public ladders (slice 6): hourly scheduler tick tops up
             # missing/low pairings; promotion cycle is weekly.
             - PUBLIC_LADDER_SCHEDULER_INTERVAL_SECONDS=${PUBLIC_LADDER_SCHEDULER_INTERVAL_SECONDS:-60}
@@ -208,6 +216,9 @@ services:
             # with the runner (prod override selects S3 instead).
             - RECORDING_STORE=${RECORDING_STORE:-fs}
             - RECORDING_FS_DIR=/recordings
+            # Retention protects recordings behind active ladder
+            # Watch links; the linked set comes from here.
+            - CHAMPIONSHIP_SERVICE_URL=http://championship-service:8081
         volumes:
             - recordings-data:/recordings
         depends_on:

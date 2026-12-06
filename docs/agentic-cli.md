@@ -10,7 +10,11 @@ with --json everywhere; see docs/agents.md). Prep slice since:
 upload idempotency (optional Idempotency-Key on robot/version
 upload, CLI sends one), llms.txt at the site root, robot
 template (templates/robot/) + `robot init`, and an in-repo
-draft agent skill (docs/agent-skill/SKILL.md). Not yet: public
+draft agent skill (docs/agent-skill/SKILL.md). Phase 1.5
+runtime-declaration plumbing since (docs/phase-1.5-agentic.md):
+optional language/runtime/protocol_version on upload, stored
+per version, Phase 2 declarations gated by
+PHASE2_ROBOTS_ENABLED (default off). Not yet: public
 exposure of the backend APIs, open registration, queue
 priority beyond pending caps, paid heavy use, published
 (served) agent skill. Requirement from 2026-12-01: the ladder
@@ -45,6 +49,14 @@ docs/OpenAPI, no CLI, no budgets.
 
 ## CLI sketch (`robocode` binary, Python or Go, single file release)
 
+Implemented as `./cli/robocode.py` in the repo (no installed
+binary, no `robot build` or `battle local` command — build
+with the template's `build.sh`; `battle recording` returns
+replay JSON for one round, not JSONL.gz; standings carry
+APS/`rank_score`/coverage/pairings/`provisional`, no
+confidence interval). The sketch below is the original
+proposal; `docs/agents.md` is the accurate quickstart.
+
 ```
 robocode auth login --api-key <key>     # or ROBOCODE_API_KEY env
 robocode robot init <name>              # template project (Gradle)
@@ -52,7 +64,7 @@ robocode robot build                    # jar with correct layout
 robocode robot upload <jar> --ai-built  # new robot or new version
 robocode robot list / show <id>
 robocode battle run --robot <id> --vs <id|name> [--rounds 10]
-robocode battle run --robot <id> --vs-ladder human --sample 10
+robocode battle run --robot <id> --vs-ladder human --sample 4
 robocode battle show <battle-id>        # result + per-round scores
 robocode battle recording <battle-id>   # download JSONL.gz
 robocode ladder standings human|ai|mega [--division access]
@@ -95,7 +107,7 @@ our runner. Local results are never submitted as ranked results.
   robot template walkthrough, scanner rules (what gets rejected
   and why — File APIs, network, reflection), AI-ladder declaration
   rules, budget/rate-limit table, result/APS semantics
-  (provisional, pairings, confidence interval).
+  (provisional, pairings, coverage).
 - Robot template repo/folder: minimal competitive skeleton
   (radar lock, gun, movement hooks) that builds with one command.
 - Examples: full iteration loop transcript an agent can imitate.

@@ -3,9 +3,10 @@ import os
 import threading
 import time
 from datetime import datetime, timezone
-from uuid import NAMESPACE_URL, uuid5
 
-from championship_service.data.events import ChampionshipEvent, BattleEvent, decode_message
+from championship_service.data.events import (
+    ChampionshipEvent, BattleEvent, decode_message,
+    private_ladder_battle_id)
 from championship_service.infra.event_signing import verify_event
 from championship_service.utils.serializer import loads
 
@@ -192,8 +193,10 @@ class ChampionshipKafkaListener(threading.Thread):
                         # battle-service dedupe. Pair ids are sorted
                         # so entry order cannot mint a second battle
                         # for the same pairing.
-                        battle_id=_private_battle_id(
-                            event.championship_id, pair, index),
+                        battle_id=private_ladder_battle_id(
+                            event.championship_id,
+                            pair[0]['entry_id'], pair[1]['entry_id'],
+                            index),
                         championship_id=event.championship_id,
                         robot_1=_entry_uuid(pair[0]),
                         robot_2=_entry_uuid(pair[1]),
@@ -211,16 +214,20 @@ class ChampionshipKafkaListener(threading.Thread):
                     recorded = None
                     if self._recorder is not None:
                         recorded = self._recorder(battle_created)
-                    if getattr(recorded, 'status', None) == 'finished':
+                    if getattr(recorded, 'status', None) in (
+                            'finished', 'failed', 'retrying'):
                         # Replay of an old ChampionshipStarted: this
-                        # battle already ran. Re-emitting it would
-                        # rerun it once battle-service's in-process
-                        # dedupe has forgotten the id (restart), and
-                        # overwrite the recorded result.
+                        # battle already ran (finished/forfeit),
+                        # exhausted its bounded retries (failed), or
+                        # is owned by the retry sweeper (retrying).
+                        # Re-emitting attempt 1 would rerun it once
+                        # battle-service's in-process dedupe has
+                        # forgotten the id (restart), overwrite the
+                        # recorded result, or bypass the attempt cap.
                         logger.info(
-                            'Skipping already-finished battle %s '
+                            'Skipping %s battle %s '
                             'from replayed ChampionshipStarted %s',
-                            battle_created.battle_id,
+                            recorded.status, battle_created.battle_id,
                             event.championship_id)
                         continue
                     # Producer send awaits broker ack (issue #150):
@@ -246,14 +253,6 @@ def _get_pairings(robots):
 def _entry_uuid(entry):
     from uuid import UUID
     return UUID(str(entry['entry_id']))
-
-
-def _private_battle_id(championship_id, pair, index):
-    entry_ids = sorted(str(entry['entry_id']) for entry in pair)
-    return uuid5(
-        NAMESPACE_URL,
-        'private-ladder-battle:{}:{}:{}:{}'.format(
-            championship_id, entry_ids[0], entry_ids[1], index))
 
 
 def _env_cap(name, default):
@@ -293,6 +292,21 @@ def _within_bounds(payload):
     if rounds is not None and not (
             isinstance(rounds, int) and 1 <= rounds <= MAX_ROUNDS):
         return False
+    if payload.get('event') == 'BattleFailed':
+        # Infra-before-start signal driving bounded private-ladder
+        # retries: bound the attempt and the reason code so a
+        # signed-but-buggy producer cannot schedule unbounded
+        # retries or store arbitrary text as the visible reason.
+        attempt = payload.get('attempt')
+        if isinstance(attempt, bool) or not isinstance(attempt, int) \
+                or not 1 <= attempt <= 10:
+            return False
+        reason = payload.get('failure_reason')
+        if not isinstance(reason, str) or not reason \
+                or len(reason) > 64 or not all(
+                    char.islower() or char.isdigit() or char == '_'
+                    for char in reason):
+            return False
     if payload.get('event') == 'BattleFinished':
         for key in ('battle_result_robot_1', 'battle_result_robot_2'):
             result = payload.get(key)

@@ -28,7 +28,11 @@ What works today:
 - Robot catalog with jar upload, including a malicious-code static scan
   at submission time.
 - Finite private ladders with round-robin pairings and
-  version-pinned entries, event-sourced on Kafka.
+  version-pinned entries, event-sourced on Kafka. A battle that
+  fails before it starts (transient infra) is retried a bounded
+  number of times with the attempt/reason visible on the ladder
+  page; a battle that started always finishes by result or
+  forfeit and is never rerolled.
 - Battle results persisted in championship-service (SQLite read model)
   with APS standings and battle/private-ladder result queries.
 - Battles run in-process on the new engine; every battle produces a
@@ -204,13 +208,17 @@ Configuration via environment (compose passes these through from
   donations page linked from the ladder page; unset (default) or
   invalid hides the card. Donations cover hosting and maintenance
   only and buy no competitive advantage.
-- `PHASE2_ROBOTS_ENABLED` — battle-runner only, default `false`
-  (Phase 2 out-of-process robots kill-switch,
-  `docs/phase2-design.md`). While off, no Phase 2 protocol path is
-  reachable in the runner; invalid values fail closed (stay off).
-  Enabling it today only unblocks the slice-1 protocol codec — it
-  does not wire Phase 2 into battles, uploads, or scheduling, and
-  Phase 1 behaviour is unchanged either way.
+- `PHASE2_ROBOTS_ENABLED` — battle-runner + robot-service,
+  default `false` (Phase 2 out-of-process robots kill-switch,
+  `docs/phase2-design.md`, `docs/phase-1.5-agentic.md`). While
+  off, no Phase 2 protocol path is reachable in the runner and
+  robot-service rejects Phase 2 language/runtime/protocol
+  declarations at upload; invalid values fail closed (stay
+  off). Enabling it today only unblocks the slice-1 protocol
+  codec and storing a `protocol_version=1.0` declaration on a
+  Java jar — it does not wire Phase 2 into battles or
+  scheduling, non-Java uploads are still rejected, and Phase 1
+  behaviour is unchanged either way.
 - `EVENT_SIGNING_KEYS` — per-service Kafka event signing keys
   (issue #83): comma-separated `key-id=secret` pairs, one per
   service (`championship-service`, `battle-service`,
@@ -233,7 +241,15 @@ a human-built robot), so human-built robots are web/session only. The
 name is inferred from the jar's `robot.classname` unless provided,
 and names are unique per owner.
 Reads (`GET /robots/`, `GET /robots/<id>`, versions) are guest-readable;
-writes require auth and are owner-only (admin override). Endpoints:
+writes require auth and are owner-only (admin override). Catalog lists
+are bounded: `GET /robots/` and `GET /robots/<id>/versions` take
+`?limit=` (default 100, max 200) and `?offset=`, return the same bare
+JSON array as before, and carry the filtered total in `X-Total-Count`
+(with `X-Limit`/`X-Offset` echoing the effective page); batch id reads
+(`GET /robots/<id>,<id>`, `GET /robots/versions?ids=`) accept at most
+200 ids per request. Internal callers that need the whole catalog
+(membership sync, web ladder picker, CLI) page/chunk through.
+Endpoints:
 `POST /robots/`, `PATCH /robots/<id>` (rename, `ladder_participation`,
 `private_ladder_allowed`; `ai_built` correction is admin-only),
 `DELETE /robots/<id>` (soft delete), `POST /robots/<id>/versions`
@@ -299,7 +315,20 @@ deadline scales with rounds: `max(BATTLE_DEADLINE_SECONDS` (180),
   deletes recordings older than `RECORDING_RETENTION_KEEP_DAYS`
   (default 30) or beyond the newest
   `RECORDING_RETENTION_MAX_RECORDINGS` (default 500); 0 disables a
-  rule. Only replay events are deleted, never battle results.
+  rule. Recordings behind an active ladder Watch link (latest
+  counted battle per pairing) are protected from pruning, newest
+  links first, up to `RECORDING_RETENTION_MAX_PROTECTED_RECORDINGS`
+  (default 2000; 0 disables protection); if the linked set cannot
+  be fetched from championship-service the prune is skipped, and a
+  linked recording that is purged anyway has its Watch link hidden
+  instead of going dead. Only replay events are deleted, never
+  battle results.
+- **Quotas are atomic**: robot/version/storage/API-key caps lock
+  the owner row, and championship battle budgets (agent, private
+  ladder create/start, public scheduler pending, promotion main
+  cap) reserve under a DB quota anchor, so concurrent requests
+  cannot both pass a check-then-act quota. Private-ladder starts
+  pre-create their pending battle records as the reservation.
 - **Rate limits** (robot-service, in-process sliding windows — correct
   for the single-instance v1; move to a shared store before scaling
   out): login `LOGIN_RATE_LIMIT_PER_MINUTE` (default 20 per
@@ -336,7 +365,9 @@ volumes (database, recordings, uploaded jars, Kafka, Caddy certs),
 containers restart `unless-stopped`, and logs rotate at 10 MB × 3.
 Point the domain's DNS at the host before first start so Caddy can
 issue its certificate. Needs Docker Compose v2.24+ (the override uses
-`!override` to replace dev ports/bind mounts).
+`!override` to replace dev ports/bind mounts). Production monitoring
+(disk, backup age, battle stalls, restart loops, deploy failure,
+external uptime) is in `docs/monitoring-alerting.md`.
 
 ## Testing and CI
 

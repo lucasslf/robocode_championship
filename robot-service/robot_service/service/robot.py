@@ -4,13 +4,15 @@ import hashlib
 import json
 import logging
 import os
+import re
+import threading
 from datetime import datetime, timezone
 from uuid import UUID
 
 from robot_service.domain.account import ROLE_ADMIN, User
 from robot_service.domain.repository import Repository
 from robot_service.domain.robot import Robot, RobotVersion
-from robot_service.infra.db import db
+from robot_service.infra.db import db, touch_lock
 from robot_service.infra.errors import ApiError
 from robot_service.infra.scanner import extract_robot_metadata
 from robot_service.infra.upload import (
@@ -37,6 +39,32 @@ def _env_int(name, default):
 # account looping uploads into disk/compute exhaustion.
 def _quota(name, default):
     return _env_int(name, default)
+
+
+# Unclaimed legacy imports have no owner row to anchor a DB lock
+# on, and their shared name namespace is the only check-then-act
+# left; serialize them in-process (admin-only, upload-rate-limited,
+# single gunicorn worker -- the same assumption as infra.rate_limit).
+_unclaimed_upload_lock = threading.Lock()
+
+
+def _lock_owner_row(owner_id):
+    """Serialize quota checks for one owner until commit.
+
+    Must be the transaction's first statement (caller rolls back
+    first) so the counts that follow see every upload that
+    committed while this request waited for the lock; see
+    infra.db.touch_lock.
+    """
+    if not touch_lock(User, owner_id, 'token_version'):
+        db.session.rollback()
+        raise RobotError('robot owner not found', status=404)
+
+
+def _lock_robot_row(robot_id):
+    if not touch_lock(Robot, robot_id, 'name'):
+        db.session.rollback()
+        raise RobotError('robot not found', status=404)
 
 
 def _check_robot_quota(owner_id):
@@ -143,6 +171,103 @@ def find_upload_replay(actor_id, idempotency_key, fingerprint):
             'Idempotency-Key was already used for a different '
             'upload', status=409, code='idempotency_conflict')
     return version
+
+
+# --- Phase 1.5 runtime declaration (docs/phase-1.5-agentic.md) ---
+#
+# Uploads may declare language/runtime/protocol_version so the
+# CLI/API shape does not change when Phase 2 adds runtimes.
+# Absent fields mean the Phase 1 robot (java/jvm, no per-turn
+# protocol), so existing clients are unchanged. A declaration
+# beyond that is a Phase 2 declaration: rejected while
+# PHASE2_ROBOTS_ENABLED is off, and even when it is on only the
+# declarations this service can actually ingest are accepted
+# (today: a Java jar, optionally declaring the current protocol
+# version) -- never a robot no runner can execute.
+DEFAULT_LANGUAGE = 'java'
+DEFAULT_RUNTIME = 'jvm'
+# Mirrors ProtocolVersion.CURRENT (battle-engine protocol pkg).
+SUPPORTED_PROTOCOL_VERSIONS = frozenset({'1.0'})
+_RUNTIME_TOKEN_RE = re.compile(r'^[a-z][a-z0-9+._-]{0,31}$')
+_PROTOCOL_VERSION_RE = re.compile(
+    r'^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$')
+
+
+def phase2_robots_enabled():
+    """Same parsing as battle-engine's Phase2Gate: only
+    true/1/yes/on enable; unset/invalid fails closed (off)."""
+    return os.environ.get(
+        'PHASE2_ROBOTS_ENABLED', '').strip().lower() in (
+            'true', '1', 'yes', 'on')
+
+
+def _runtime_token(data, field, default):
+    raw = data.get(field) if data is not None else None
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        return default
+    if not isinstance(raw, str) \
+            or not _RUNTIME_TOKEN_RE.match(raw.strip().lower()):
+        raise RobotError(
+            f'{field} must be a short lowercase token '
+            '(letters, digits, + . _ -)',
+            status=400, code='invalid_robot_runtime')
+    return raw.strip().lower()
+
+
+def parse_runtime_declaration(data):
+    """(language, runtime, protocol_version) for an upload form.
+
+    Raises RobotError with a stable code: invalid_robot_runtime
+    (malformed), phase2_robots_disabled (Phase 2 declaration
+    while the kill-switch is off), or unsupported_robot_language
+    / unsupported_robot_runtime / unsupported_protocol_version
+    (well-formed and the gate is on, but not ingestible yet).
+    """
+    language = _runtime_token(data, 'language', DEFAULT_LANGUAGE)
+    runtime = _runtime_token(data, 'runtime', DEFAULT_RUNTIME)
+    raw_protocol = data.get('protocol_version') \
+        if data is not None else None
+    protocol_version = None
+    if raw_protocol is not None and not (
+            isinstance(raw_protocol, str)
+            and not raw_protocol.strip()):
+        if not isinstance(raw_protocol, str) \
+                or len(raw_protocol.strip()) > 16 \
+                or not _PROTOCOL_VERSION_RE.match(
+                    raw_protocol.strip()):
+            raise RobotError(
+                'protocol_version must be "<major>.<minor>", '
+                'e.g. "1.0"',
+                status=400, code='invalid_robot_runtime')
+        protocol_version = raw_protocol.strip()
+    if language == DEFAULT_LANGUAGE \
+            and runtime == DEFAULT_RUNTIME \
+            and protocol_version is None:
+        return language, runtime, protocol_version
+    if not phase2_robots_enabled():
+        raise RobotError(
+            'Phase 2 robots are disabled '
+            '(PHASE2_ROBOTS_ENABLED is not true); only '
+            'language=java, runtime=jvm uploads without a '
+            'protocol_version are accepted',
+            status=403, code='phase2_robots_disabled')
+    if language != DEFAULT_LANGUAGE:
+        raise RobotError(
+            f'language {language!r} uploads are not supported '
+            'yet; only java jars can be ingested',
+            status=400, code='unsupported_robot_language')
+    if runtime != DEFAULT_RUNTIME:
+        raise RobotError(
+            f'runtime {runtime!r} uploads are not supported '
+            'yet; only jvm jars can be ingested',
+            status=400, code='unsupported_robot_runtime')
+    if protocol_version not in SUPPORTED_PROTOCOL_VERSIONS:
+        raise RobotError(
+            f'protocol_version {protocol_version!r} is not '
+            'supported; supported: '
+            + ', '.join(sorted(SUPPORTED_PROTOCOL_VERSIONS)),
+            status=400, code='unsupported_protocol_version')
+    return language, runtime, protocol_version
 
 
 def parse_bool(value, field):
@@ -280,6 +405,8 @@ def add_robot(owner, data, file, author_name=None,
     (docs/unclaimed-legacy.md); the API layer enforces who may do
     that."""
     ai_built = validate_ai_built_declaration(data, auth_method)
+    language, runtime, protocol_version = \
+        parse_runtime_declaration(data)
     if author_name is not None:
         author_name = validate_author_name(author_name)
     if owner is None and author_name is None:
@@ -298,9 +425,41 @@ def add_robot(owner, data, file, author_name=None,
         parse_bool(data['private_ladder_allowed'],
                    'private_ladder_allowed')
         if 'private_ladder_allowed' in data else True)
-    _check_name_available(owner_id, name)
-    _check_robot_quota(owner_id)
-    _check_storage_quota(owner_id, uploaded_file_size(file))
+    if owner_id is None:
+        with _unclaimed_upload_lock:
+            return _insert_robot(
+                owner_id, name, file, metadata, author_name,
+                ai_built, language, runtime, protocol_version,
+                ladder_participation, private_ladder_allowed,
+                upload_actor_id, idempotency_key, fingerprint)
+    return _insert_robot(
+        owner_id, name, file, metadata, author_name, ai_built,
+        language, runtime, protocol_version,
+        ladder_participation, private_ladder_allowed,
+        upload_actor_id, idempotency_key, fingerprint)
+
+
+def _insert_robot(owner_id, name, file, metadata, author_name,
+                  ai_built, language, runtime, protocol_version,
+                  ladder_participation, private_ladder_allowed,
+                  upload_actor_id, idempotency_key, fingerprint):
+    # Name/quota checks and the insert must be atomic against
+    # concurrent uploads by the same owner: lock the owner row
+    # first (fresh transaction, so the counts see uploads that
+    # committed while waiting), and the commit inside
+    # Repository.save both persists the robot and releases it.
+    # The Kafka emit after that commit needs no lock: the row is
+    # already counted.
+    db.session.rollback()
+    if owner_id is not None:
+        _lock_owner_row(owner_id)
+    try:
+        _check_name_available(owner_id, name)
+        _check_robot_quota(owner_id)
+        _check_storage_quota(owner_id, uploaded_file_size(file))
+    except Exception:
+        db.session.rollback()  # release the owner lock promptly
+        raise
 
     file_name = save_robot_file(file)
     try:
@@ -319,6 +478,9 @@ def add_robot(owner, data, file, author_name=None,
             classname=metadata['classname'],
             file_name=file_name,
             jar_sha256=robot_file_sha256(file_name),
+            language=language,
+            runtime=runtime,
+            protocol_version=protocol_version,
             is_active=True,
             upload_actor_id=upload_actor_id,
             upload_idempotency_key=idempotency_key,
@@ -339,13 +501,25 @@ def add_robot(owner, data, file, author_name=None,
     return robot
 
 
-def get_robots(owner_id=None, ai_built=None):
+def get_robots(owner_id=None, ai_built=None, limit=None, offset=0):
+    """One page of the guest robot catalog plus the filtered total.
+
+    Returns (robots, total). limit=None means unbounded and is
+    only for internal callers; the HTTP layer always passes a
+    bounded limit. An offset past the end short-circuits instead
+    of handing an arbitrarily large OFFSET to the database."""
     if owner_id is not None:
         try:
             owner_id = UUID(str(owner_id))
         except ValueError:
-            return []  # no robot has a malformed owner id
-    return Repository.list(owner_id=owner_id, ai_built=ai_built)
+            return [], 0  # no robot has a malformed owner id
+    total = Repository.count(owner_id=owner_id, ai_built=ai_built)
+    if offset >= total:
+        return [], total
+    robots = Repository.list(
+        owner_id=owner_id, ai_built=ai_built,
+        limit=limit, offset=offset)
+    return robots, total
 
 
 def get_robot(robot_id):
@@ -499,22 +673,50 @@ def _validated_owner_id(value):
 
 
 def add_version(user, robot_id, file, activate=True, auth_method=None,
-                idempotency_key=None, fingerprint=None):
+                idempotency_key=None, fingerprint=None, data=None):
+    # data is the upload form (Phase 1.5 runtime declaration);
+    # absent means the Phase 1 java/jvm default, as before.
+    language, runtime, protocol_version = \
+        parse_runtime_declaration(data or {})
     robot = get_robot(robot_id)
     _require_owner_or_admin(user, robot, auth_method)
-    # Same owner rule as creation: an API key cannot upload a
-    # new version into a human-built robot (that would put
-    # agent-written code on the human ladder); human robot
-    # versions are web/session only.
-    _require_session_for_human_robot(
-        bool(robot.ai_built), auth_method,
-        'new versions of a human-built robot can only be '
-        'uploaded with a web/session login; API-key (CLI/agent) '
-        'uploads are for AI-built robots only')
-    _check_version_quota(robot)
-    _check_storage_quota(robot.owner_id, uploaded_file_size(file))
-    metadata = extract_robot_metadata(file)
-    _validate_metadata(metadata)
+    user_id, robot_id, owner_id = user.id, robot.id, robot.owner_id
+    # Version/storage quota checks and the insert must be atomic
+    # against concurrent uploads: lock the owner row (storage and
+    # robot quotas are per owner; an admin uploading to someone
+    # else's robot serializes with that owner's uploads), then the
+    # robot row (version quota, and the is_active flip below).
+    # Fresh transaction first so the counts see uploads that
+    # committed while waiting; ownership is re-checked on the
+    # fresh rows in case it changed in the meantime.
+    db.session.rollback()
+    if owner_id is not None:
+        _lock_owner_row(owner_id)
+    _lock_robot_row(robot_id)
+    robot = get_robot(robot_id)
+    user = db.session.get(User, user_id)
+    if user is None:
+        db.session.rollback()
+        raise RobotError('robot not found', status=404)
+    try:
+        _require_owner_or_admin(user, robot, auth_method)
+        # Same owner rule as creation, on the fresh locked row:
+        # an API key cannot upload a new version into a
+        # human-built robot (that would put agent-written code
+        # on the human ladder); human robot versions are
+        # web/session only.
+        _require_session_for_human_robot(
+            bool(robot.ai_built), auth_method,
+            'new versions of a human-built robot can only be '
+            'uploaded with a web/session login; API-key '
+            '(CLI/agent) uploads are for AI-built robots only')
+        _check_version_quota(robot)
+        _check_storage_quota(robot.owner_id, uploaded_file_size(file))
+        metadata = extract_robot_metadata(file)
+        _validate_metadata(metadata)
+    except Exception:
+        db.session.rollback()  # release the locks promptly
+        raise
     file_name = save_robot_file(file)
     try:
         version = RobotVersion(
@@ -523,6 +725,9 @@ def add_version(user, robot_id, file, activate=True, auth_method=None,
             classname=metadata['classname'],
             file_name=file_name,
             jar_sha256=robot_file_sha256(file_name),
+            language=language,
+            runtime=runtime,
+            protocol_version=protocol_version,
             is_active=False,
             upload_actor_id=user.id,
             upload_idempotency_key=idempotency_key,
@@ -551,9 +756,24 @@ def activate_version(user, robot_id, version_id, auth_method=None):
         version_id = UUID(str(version_id))
     except ValueError:
         raise RobotError('version not found', status=404)
+    user_id, robot_id = user.id, robot.id
+    # The is_active flip must not interleave with a concurrent
+    # version upload/activation leaving two active versions:
+    # same robot-row lock add_version takes.
+    db.session.rollback()
+    _lock_robot_row(robot_id)
+    robot = get_robot(robot_id)
+    user = db.session.get(User, user_id)
     version = db.session.get(RobotVersion, version_id)
-    if version is None or version.robot_id != robot.id:
+    if user is None or version is None \
+            or version.robot_id != robot.id:
+        db.session.rollback()
         raise RobotError('version not found', status=404)
+    try:
+        _require_owner_or_admin(user, robot, auth_method)
+    except Exception:
+        db.session.rollback()
+        raise
     _activate(robot, version)
     Repository.save(robot)
     return version
@@ -593,9 +813,28 @@ def _activate(robot, version):
     robot.file_name = version.file_name
 
 
-def list_versions(robot_id):
+def list_versions(robot_id, limit=None, offset=0):
+    """One page of a robot's versions plus the total.
+
+    Returns (versions, total), ordered (created_at, id) so page
+    boundaries are stable. limit=None is internal-only; the HTTP
+    layer always passes a bounded limit."""
     robot = get_robot(robot_id)
-    return list(robot.versions)
+    total = db.session.execute(
+        db.select(db.func.count(RobotVersion.id)).where(
+            RobotVersion.robot_id == robot.id)).scalar_one()
+    if offset >= total:
+        return [], total
+    query = (
+        db.select(RobotVersion)
+        .where(RobotVersion.robot_id == robot.id)
+        .order_by(RobotVersion.created_at, RobotVersion.id))
+    if limit is not None:
+        query = query.limit(limit).offset(offset)
+    elif offset:
+        query = query.offset(offset)
+    versions = db.session.execute(query).scalars().all()
+    return versions, total
 
 
 def list_versions_for_robots(robot_ids):
@@ -615,7 +854,7 @@ def list_versions_for_robots(robot_ids):
     versions = db.session.execute(
         db.select(RobotVersion)
         .where(RobotVersion.robot_id.in_(live))
-        .order_by(RobotVersion.created_at)
+        .order_by(RobotVersion.created_at, RobotVersion.id)
     ).scalars().all()
     for version in versions:
         grouped.setdefault(str(version.robot_id), []).append(version)

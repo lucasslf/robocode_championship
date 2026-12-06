@@ -28,7 +28,9 @@ def _upgrade_old_schema(engine):
         'championship_projection')}
     assert {'entries', 'kind', 'winner_robot_name'} <= proj
     battle = {c['name'] for c in inspect(engine).get_columns('battle_result')}
-    assert {'ladder_contexts', 'rounds'} <= battle
+    assert {'ladder_contexts', 'rounds', 'attempts',
+            'failure_reason', 'next_retry_at',
+            'last_attempt_at'} <= battle
     entry = {c['name'] for c in inspect(engine).get_columns(
         'public_ladder_entry')}
     assert {'jar_sha256', 'author_name'} <= entry
@@ -50,7 +52,7 @@ def _upgrade_old_schema(engine):
             "SELECT status FROM championship_projection "
             "WHERE id='old-1'")).scalar() == 'finished'
         assert conn.execute(text(
-            'SELECT version_num FROM alembic_version')).scalar() == '0003'
+            'SELECT version_num FROM alembic_version')).scalar() == '0004'
 
 def test_upgrade_old_schema_sqlite(tmp_path):
     _upgrade_old_schema(create_engine('sqlite:///' + str(tmp_path / 'old.db')))

@@ -195,6 +195,11 @@ def create_battles():
             payload['sample'] = _int_field(
                 data, 'sample', 10, 1, MAX_SAMPLE)
         request_fingerprint = agent_battles.fingerprint(payload)
+        # Battles the caller asked for: 1 for a named opponent,
+        # `sample` for a ladder. Enqueued can be fewer (ineligible
+        # sampled opponents filtered, or a partial enqueue failure);
+        # that is signalled, never silent.
+        requested = payload.get('sample', 1)
         existing = agent_battles.find_idempotent(
             g.current_user_id, idempotency_key)
         if existing:
@@ -203,11 +208,15 @@ def create_battles():
                 _fail('idempotency_conflict',
                       'Idempotency-Key was already used for a '
                       'different request', status=409)
+            agent_battles.expire_stale_pending()
             return jsonify(
                 battles=[row.to_dict(
                     status=agent_battles.battle_status(row.battle_id))
                     for row in existing],
                 budget=agent_battles.budget_snapshot(g.current_user_id),
+                requested=requested,
+                enqueued=len(existing),
+                partial=len(existing) < requested,
                 idempotent_replay=True), 200
 
         _check_request_rate_limit()
@@ -222,7 +231,7 @@ def create_battles():
                   'agent battles can only be requested for your '
                   'own robot', status=403)
         opponents, _ = _resolve_opponents(data, robot_id)
-        rows, replayed = agent_battles.create_agent_battles(
+        rows, replayed, failed = agent_battles.create_agent_battles(
             owner_id=g.current_user_id,
             robot=robot,
             opponents=opponents,
@@ -236,6 +245,10 @@ def create_battles():
                 status=agent_battles.battle_status(row.battle_id))
                 for row in rows],
             budget=agent_battles.budget_snapshot(g.current_user_id),
+            requested=requested,
+            enqueued=len(rows),
+            partial=len(rows) < requested,
+            failed_to_enqueue=failed,
             idempotent_replay=replayed), 200 if replayed else 201
     except AgentBattleError as error:
         return _error(error)
@@ -250,6 +263,9 @@ def get_battle(battle_id):
     except AgentBattleError:
         return _error(AgentBattleError(
             'battle_not_found', 'battle not found', status=404))
+    # Expire on read: polling a lost battle flips it to failed
+    # after the expiry window instead of pending forever.
+    agent_battles.expire_stale_pending()
     row = agent_battles.get_agent_battle(battle_id)
     if row is None or (row.owner_id != str(g.current_user_id)
                        and g.current_role != 'admin'):
@@ -282,31 +298,102 @@ def openapi():
 
 
 def _openapi_spec():
+    # Canonical paths are the /api/v1 aliases the CLI pins (the
+    # unversioned routes exist too, but agents should pin v1).
     error = {
         'type': 'object',
         'properties': {
             'error': {
                 'type': 'object',
                 'properties': {
-                    'code': {'type': 'string'},
+                    'code': {
+                        'type': 'string',
+                        'description': (
+                            'Stable machine-readable code; parse '
+                            'this, not the message. One of: '
+                            'unauthorized, api_key_scope_required, '
+                            'validation_error, '
+                            'idempotency_key_required, '
+                            'idempotency_conflict, robot_not_found, '
+                            'robot_not_owned, robot_not_ready, '
+                            'opponent_not_allowed, '
+                            'opponent_not_ready, ladder_not_found, '
+                            'no_opponents_available, '
+                            'battle_not_found, budget_exceeded, '
+                            'rate_limited, battle_queue_unavailable, '
+                            'account_service_unavailable, '
+                            'auth_not_configured.')},
                     'message': {'type': 'string'},
-                    'retry_after': {'type': 'integer'},
+                    'retry_after': {
+                        'type': 'integer',
+                        'description': (
+                            'Seconds to wait before retrying '
+                            '(budget/rate/queue errors); also sent '
+                            'as the Retry-After header.')},
                 },
                 'required': ['code', 'message'],
             },
         },
+        'required': ['error'],
+    }
+    error_response = {
+        'description': 'Error with a stable code (see code enum)',
+        'content': {'application/json': {'schema': error}},
     }
     battle = {
         'type': 'object',
         'properties': {
             'battle_id': {'type': 'string', 'format': 'uuid'},
+            'owner_id': {'type': 'string', 'format': 'uuid'},
             'robot_id': {'type': 'string', 'format': 'uuid'},
             'opponent_id': {'type': 'string', 'format': 'uuid'},
             'rounds': {'type': 'integer'},
             'status': {
                 'type': 'string',
-                'enum': ['pending', 'finished', 'failed']},
+                'nullable': True,
+                'enum': ['pending', 'finished', 'failed', None]},
+            'created_at': {'type': 'string', 'nullable': True},
+            'robot_name': {'type': 'string', 'nullable': True},
+            'opponent_name': {'type': 'string', 'nullable': True},
+            'score': {'type': 'number', 'nullable': True},
+            'opponent_score': {'type': 'number', 'nullable': True},
+            'result': {'type': 'string', 'nullable': True},
+            'opponent_result': {'type': 'string', 'nullable': True},
+            'finished_at': {'type': 'string', 'nullable': True},
         },
+        'required': ['battle_id', 'robot_id', 'opponent_id',
+                     'rounds', 'status'],
+    }
+    meter = {
+        'type': 'object',
+        'properties': {
+            'limit': {'type': 'integer'},
+            'used': {'type': 'integer'},
+            'remaining': {'type': 'integer'},
+        },
+        'required': ['limit', 'used', 'remaining'],
+    }
+    budget = {
+        'type': 'object',
+        'properties': {
+            'date': {'type': 'string', 'format': 'date'},
+            'resets_at': {'type': 'string', 'format': 'date-time'},
+            'battles': meter,
+            'rounds': meter,
+            'pending': {
+                'type': 'object',
+                'properties': {
+                    'limit': {'type': 'integer'},
+                    'used': {'type': 'integer'},
+                    'remaining': {'type': 'integer'},
+                    'global_limit': {'type': 'integer'},
+                    'global_used': {'type': 'integer'},
+                },
+            },
+            'max_rounds_per_battle': {'type': 'integer'},
+        },
+        'required': ['date', 'resets_at', 'battles', 'rounds',
+                     'pending', 'max_rounds_per_battle'],
     }
     return {
         'openapi': '3.0.3',
@@ -316,34 +403,51 @@ def _openapi_spec():
             'description': (
                 'Request battles for your own robot against a named '
                 'opponent or a public-ladder sample, charged to a '
-                'per-account daily budget. Authenticate with a '
-                'Bearer JWT or an X-Api-Key carrying battles:read / '
-                'battles:write scope. Robot upload/list and public '
-                'ladder standings live on robot-service and '
+                'per-account daily budget. Agent battles count for '
+                'no ladder. Authenticate with a Bearer JWT or an '
+                'X-Api-Key carrying battles:read / battles:write '
+                'scope (battle scopes are never in the default key '
+                'set). Robot upload/list and public ladder '
+                'standings live on robot-service and '
                 '/public-ladders; see docs/agents.md.'),
         },
         'paths': {
-            '/battles': {
+            '/api/v1/battles': {
                 'post': {
                     'summary': 'Request agent battle(s)',
                     'parameters': [{
                         'name': 'Idempotency-Key',
                         'in': 'header',
                         'required': True,
-                        'schema': {'type': 'string'},
+                        'schema': {
+                            'type': 'string',
+                            'pattern': r'^[A-Za-z0-9._:-]{8,128}$'},
                         'description': (
                             'Retries with the same key and body '
-                            'return the original battles without '
-                            'charging budget again.'),
+                            'return the original battles (200, '
+                            'idempotent_replay: true) without '
+                            'charging budget again; the same key '
+                            'with a different body is 409 '
+                            'idempotency_conflict.'),
                     }],
                     'requestBody': {
                         'required': True,
                         'content': {'application/json': {'schema': {
                             'type': 'object',
                             'required': ['robot_id'],
+                            'description': (
+                                'Exactly one of opponent_id or '
+                                'ladder. The robot must be yours '
+                                'with an active version; opponents '
+                                'who opted out of private battles '
+                                'are refused unless you own them.'),
                             'properties': {
-                                'robot_id': {'type': 'string'},
-                                'opponent_id': {'type': 'string'},
+                                'robot_id': {
+                                    'type': 'string',
+                                    'format': 'uuid'},
+                                'opponent_id': {
+                                    'type': 'string',
+                                    'format': 'uuid'},
                                 'ladder': {
                                     'type': 'string',
                                     'enum': list(
@@ -356,48 +460,97 @@ def _openapi_spec():
                                 'rounds': {
                                     'type': 'integer',
                                     'minimum': 1,
+                                    'maximum':
+                                        agent_battles.max_rounds(),
                                     'default': 10},
                             },
                         }}},
                     },
                     'responses': {
-                        '201': {'description': 'Battles enqueued'},
-                        '200': {'description': 'Idempotent replay'},
-                        '400': {'description': 'Validation error',
-                                'content': {'application/json': {
-                                    'schema': error}}},
-                        '403': {'description': 'Not your robot / '
-                                'missing scope'},
-                        '404': {'description': 'Robot/ladder '
-                                'not found'},
-                        '409': {'description': 'Idempotency '
-                                'conflict / no opponents'},
-                        '429': {'description': 'Budget or rate '
-                                'limit exceeded; see retry_after'},
+                        '201': {
+                            'description': (
+                                'Battles enqueued. requested/'
+                                'enqueued/partial signal when '
+                                'fewer battles than asked for '
+                                'were enqueued (ineligible '
+                                'sampled opponents or '
+                                'failed_to_enqueue queue emit '
+                                'failures, uncharged).'),
+                            'content': {'application/json': {
+                                'schema': {
+                                    'type': 'object',
+                                    'properties': {
+                                        'battles': {
+                                            'type': 'array',
+                                            'items': battle},
+                                        'budget': budget,
+                                        'requested': {
+                                            'type': 'integer'},
+                                        'enqueued': {
+                                            'type': 'integer'},
+                                        'partial': {
+                                            'type': 'boolean'},
+                                        'failed_to_enqueue': {
+                                            'type': 'integer',
+                                            'description': (
+                                                'Fresh requests '
+                                                'only; absent on '
+                                                'idempotent '
+                                                'replay.')},
+                                        'idempotent_replay': {
+                                            'type': 'boolean'},
+                                    },
+                                    'required': [
+                                        'battles', 'budget',
+                                        'requested', 'enqueued',
+                                        'partial',
+                                        'idempotent_replay'],
+                                }}}},
+                        '200': {'description':
+                                'Idempotent replay of the original '
+                                'request (same body shape as 201, '
+                                'without failed_to_enqueue)'},
+                        '400': error_response,
+                        '401': error_response,
+                        '403': error_response,
+                        '404': error_response,
+                        '409': error_response,
+                        '429': error_response,
+                        '503': error_response,
                     },
                 },
             },
-            '/battles/{battle_id}': {
+            '/api/v1/battles/{battle_id}': {
                 'get': {
-                    'summary': 'Agent battle status/result (owner)',
+                    'summary': 'Agent battle status/result (owner '
+                               'only; others get 404)',
                     'parameters': [{
                         'name': 'battle_id', 'in': 'path',
                         'required': True,
-                        'schema': {'type': 'string'},
+                        'schema': {'type': 'string',
+                                   'format': 'uuid'},
                     }],
                     'responses': {
                         '200': {'description': 'Battle',
                                 'content': {'application/json': {
                                     'schema': battle}}},
-                        '404': {'description': 'Battle not found'},
+                        '401': error_response,
+                        '403': error_response,
+                        '404': error_response,
+                        '503': error_response,
                     },
                 },
             },
-            '/budget': {
+            '/api/v1/budget': {
                 'get': {
                     'summary': 'Remaining daily battle budget',
                     'responses': {
-                        '200': {'description': 'Budget snapshot'},
+                        '200': {'description': 'Budget snapshot',
+                                'content': {'application/json': {
+                                    'schema': budget}}},
+                        '401': error_response,
+                        '403': error_response,
+                        '503': error_response,
                     },
                 },
             },
@@ -406,7 +559,10 @@ def _openapi_spec():
             'securitySchemes': {
                 'ApiKeyAuth': {
                     'type': 'apiKey', 'in': 'header',
-                    'name': 'X-Api-Key'},
+                    'name': 'X-Api-Key',
+                    'description': 'Per-user API key with '
+                                   'battles:read/battles:write '
+                                   'scope'},
                 'BearerAuth': {
                     'type': 'http', 'scheme': 'bearer'},
             },

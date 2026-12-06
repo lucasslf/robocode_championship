@@ -68,13 +68,18 @@ jobs:
         # import order and style; the pyflakes subset (unused imports,
         # undefined names, ...) is clean and is the gate. Widen the rule
         # set only after a dedicated formatting pass.
-        run: .venv-robot/bin/ruff check --select F robot-service championship-service cli
+        run: .venv-robot/bin/ruff check --select F robot-service championship-service cli scripts/monitor-host.py scripts/test-monitor-host.py
 
       - name: Test deploy backup/restore drill (issue #151)
         # Stubbed-docker drill: backup all state, mutate it, roll
         # back, assert the snapshots are restored (and that a
         # no-migration rollback preserves live data).
         run: bash scripts/test-deploy-host.sh
+
+      - name: Test host monitor checks
+        # Stdlib unittest for scripts/monitor-host.py: disk/backup/
+        # battle-stall/container evaluators, alert dedupe, webhook.
+        run: python3 scripts/test-monitor-host.py
 
       # Coverage gates near actual (issue #158): 86.3% / 86.6% on
       # master at the time of raising, so 84 leaves ~2 points of
@@ -358,8 +363,10 @@ jobs:
           assert env['battle-runner']['BATTLE_SANDBOX_ISOLATION'] == 'required'
           assert env['battle-runner']['BATTLE_SANDBOX_FIREWALL'] == 'required'
           assert env['battle-runner']['BATTLE_ALLOW_IN_PROCESS_BATTLES'] == 'false'
-          # Phase 2 kill-switch defaults off in prod render.
+          # Phase 2 kill-switch defaults off in prod render,
+          # on both the runner and the upload gate.
           assert env['battle-runner']['PHASE2_ROBOTS_ENABLED'] == 'false'
+          assert env['robot-service']['PHASE2_ROBOTS_ENABLED'] == 'false'
           print('prod compose ok:', published)
           PYEOF
 

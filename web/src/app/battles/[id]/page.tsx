@@ -10,6 +10,7 @@ import {
   type BattleReplay,
   type BattleResult,
 } from "@/lib/api";
+import { formatUtc } from "@/lib/format-time";
 import { sessionToken } from "@/lib/session";
 
 export const metadata: Metadata = { title: "Battle replay" };
@@ -77,6 +78,9 @@ export default async function BattlePage({
         <p className="muted">
           {battle.score_1 ?? "—"} – {battle.score_2 ?? "—"} ·{" "}
           {battle.status.replace(/_/g, " ")}
+          {formatUtc(battle.finished_at)
+            ? ` · finished ${formatUtc(battle.finished_at)}`
+            : ""}
         </p>
         {replay ? (
           <>

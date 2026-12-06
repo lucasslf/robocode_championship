@@ -61,6 +61,8 @@ class TestUploadScanAtTheRoute:
         assert resp.get_json()['error'] == (
             "We couldn't accept this robot jar. "
             'Please contact support for help.')
+        # Stable code for agents; findings stay out of the body.
+        assert resp.get_json()['code'] == 'robot_jar_rejected'
         mocked_repo.save.assert_not_called()
 
     @patch('robot_service.service.robot.Repository', autospec=Repository)

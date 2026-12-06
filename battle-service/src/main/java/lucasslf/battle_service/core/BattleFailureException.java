@@ -11,8 +11,9 @@ import java.io.IOException;
  *   <li>{@link Kind#INFRA_BEFORE_START} — supervisor/host failure
  *       before the sandbox process started (netns unavailable in
  *       required mode, temp dir, spawn failure). No robot code ran,
- *       so no result is recorded; the battle stays pending and is
- *       retryable (scheduler pending-expiry re-emits it).</li>
+ *       so no result is recorded; the failure is reported as
+ *       BattleFailed and the battle is retryable (bounded
+ *       private-ladder retry re-emits it with attempt+1).</li>
  *   <li>{@link Kind#ROBOT_FAULT} — attributable to one robot
  *       (unloadable jar, load/re-instantiation failure, death
  *       inside its constructor/static initializer, its

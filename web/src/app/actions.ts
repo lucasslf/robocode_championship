@@ -6,6 +6,7 @@ import { redirect } from "next/navigation";
 import {
   activateVersion,
   changePassword,
+  createApiKey,
   createPasswordReset,
   createInvite,
   createPrivateLadder,
@@ -20,10 +21,12 @@ import {
   reactivateUser,
   register,
   resetPassword,
+  revokeApiKey,
   revokeInvite,
   startChampionship,
   updateRobot,
 } from "@/lib/api";
+import { parseApiKeyScopes } from "@/lib/api-keys";
 import {
   ladderValues,
   loginValues,
@@ -318,7 +321,7 @@ export async function deactivateUserAction(
     redirect(withError("/admin", error));
   }
   revalidatePath("/admin");
-  redirect("/admin?saved=1");
+  redirect("/admin?saved=user-deactivated");
 }
 
 export async function reactivateUserAction(userId: string): Promise<void> {
@@ -329,7 +332,7 @@ export async function reactivateUserAction(userId: string): Promise<void> {
     redirect(withError("/admin", error));
   }
   revalidatePath("/admin");
-  redirect("/admin?saved=1");
+  redirect("/admin?saved=user-reactivated");
 }
 
 export async function deleteAdminRobotAction(
@@ -344,7 +347,7 @@ export async function deleteAdminRobotAction(
     redirect(withError("/admin", error));
   }
   revalidatePath("/admin");
-  redirect("/admin?saved=1");
+  redirect("/admin?saved=robot-deleted");
 }
 
 export async function purgeAdminRobotAction(
@@ -365,7 +368,7 @@ export async function purgeAdminRobotAction(
     redirect(withError("/admin", error));
   }
   revalidatePath("/admin");
-  redirect("/admin?saved=1");
+  redirect("/admin?saved=robot-purged");
 }
 
 export async function deleteChampionshipAction(
@@ -380,7 +383,7 @@ export async function deleteChampionshipAction(
     redirect(withError("/admin", error));
   }
   revalidatePath("/admin");
-  redirect("/admin?saved=1");
+  redirect("/admin?saved=ladder-deleted");
 }
 
 export async function revokeInviteAction(
@@ -395,7 +398,7 @@ export async function revokeInviteAction(
     redirect(withError("/admin", error));
   }
   revalidatePath("/admin");
-  redirect("/admin?saved=1");
+  redirect("/admin?saved=invite-revoked");
 }
 
 export type InviteFormState = {
@@ -491,4 +494,58 @@ export async function createPasswordResetAction(
   } catch (error) {
     return { error: errorMessage(error) };
   }
+}
+
+export type ApiKeyFormState = {
+  apiKey?: string;
+  error?: string;
+  name?: string;
+};
+
+/** Create an API key for the signed-in user (Account page). The
+ * plaintext is returned to form state only — never a URL — because
+ * it is shown exactly once; only its hash is stored server-side. */
+export async function createApiKeyAction(
+  _previous: ApiKeyFormState,
+  formData: FormData,
+): Promise<ApiKeyFormState> {
+  const { token } = await requireUser("/account");
+  const name = field(formData, "name");
+  const scopes = parseApiKeyScopes(formData.getAll("scopes"));
+  const rawDays = field(formData, "expires_in_days");
+  const expiresInDays = rawDays ? Number(rawDays) : undefined;
+  if (!name) {
+    return { error: "Give the key a name so you can recognise it later." };
+  }
+  if (scopes.length === 0) {
+    return { error: "Pick at least one scope for the key.", name };
+  }
+  if (
+    expiresInDays !== undefined &&
+    (!Number.isInteger(expiresInDays) || expiresInDays <= 0 || expiresInDays > 3650)
+  ) {
+    return { error: "Expiry must be a positive number of days (max 3650).", name };
+  }
+  try {
+    const created = await createApiKey(token, name, scopes, expiresInDays);
+    revalidatePath("/account");
+    return { apiKey: created.api_key, name };
+  } catch (error) {
+    return { error: errorMessage(error), name };
+  }
+}
+
+export async function revokeApiKeyAction(
+  apiKeyId: string,
+  formData: FormData,
+): Promise<void> {
+  const { token } = await requireUser("/account");
+  try {
+    requireConfirmed(formData);
+    await revokeApiKey(token, apiKeyId);
+  } catch (error) {
+    redirect(withError("/account", error));
+  }
+  revalidatePath("/account");
+  redirect("/account?saved=key-revoked");
 }

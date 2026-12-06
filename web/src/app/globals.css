@@ -168,16 +168,35 @@ code {
   color: #fff;
 }
 
-nav {
+/* The nav fills the header beside the brand so the primary menus sit
+   left (public first, then logged-in-only) while the utility group
+   (Help + Register / Log in / Log out) stays separate at the right. */
+.site-nav {
+  display: flex;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 1rem;
+  min-width: 0;
+}
+
+.nav-group {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 0.25rem 0.35rem;
 }
 
+.nav-group-utility {
+  margin-left: auto;
+  justify-content: flex-end;
+  padding-left: 0.85rem;
+  border-left: 1px solid var(--border);
+}
+
 .nav-link {
   border-radius: 0.45rem;
-  padding: 0.5rem 0.65rem;
+  padding: 0.5rem 0.55rem;
   text-decoration: none;
 }
 
@@ -940,6 +959,14 @@ tbody tr.own-robot {
 
 /* --- Responsive layer ------------------------------------------- */
 
+/* Too narrow for brand + both nav groups on one row: the nav takes
+   its own full-width row, primary menus left, utility group right. */
+@media (max-width: 56rem) {
+  .site-nav {
+    width: 100%;
+  }
+}
+
 @media (max-width: 40rem) {
   .site-header {
     gap: 0.4rem 0.5rem;
@@ -950,9 +977,24 @@ tbody tr.own-robot {
     font-size: 1rem;
   }
 
-  nav {
-    width: 100%;
+  /* Stack the groups so the utility group stays last instead of
+     pinning itself beside a multi-row primary group; it remains
+     right-aligned, separated by a rule above it. */
+  .site-nav {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.35rem;
+  }
+
+  .nav-group {
     gap: 0.15rem 0.25rem;
+  }
+
+  .nav-group-utility {
+    margin-left: 0;
+    padding: 0.35rem 0 0;
+    border-top: 1px solid var(--border);
+    border-left: none;
   }
 
   .nav-link {

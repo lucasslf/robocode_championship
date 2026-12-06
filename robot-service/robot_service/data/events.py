@@ -23,6 +23,13 @@ class RobotEvent:
     # jar against it before running. Null only for pre-slice-3
     # versions whose stored jar could not be re-hashed.
     jar_sha256: Optional[str] = field(default=None)
+    # Phase 1.5 runtime declaration of the active version
+    # (docs/phase-1.5-agentic.md). Additive: consumers that do
+    # not know them ignore them; Phase 2 scheduling/runner
+    # slices will read them instead of assuming java/jvm.
+    language: Optional[str] = field(default=None)
+    runtime: Optional[str] = field(default=None)
+    protocol_version: Optional[str] = field(default=None)
 
     @classmethod
     def robot_created(cls, robot):
@@ -41,6 +48,9 @@ class RobotEvent:
             version_id=active.get('id'),
             version_label=active.get('version_label'),
             jar_sha256=active.get('jar_sha256'),
+            language=active.get('language'),
+            runtime=active.get('runtime'),
+            protocol_version=active.get('protocol_version'),
         )
 
 

@@ -217,3 +217,22 @@ class TestCreateVersionIdempotency:
         resp = _version(test_client, token,
                         created.get_json()['id'], key='same-key-001')
         assert resp.status_code == 409, resp.data
+
+
+class TestUploadRateLimitShape:
+    def test_rate_limited_carries_code_and_retry_after(
+            self, client, monkeypatch):
+        # Agents parse the stable code + retry_after, not prose:
+        # an upload 429 must carry both (body and header).
+        monkeypatch.setenv('ROBOT_UPLOAD_RATE_LIMIT_PER_HOUR', '1')
+        test_client, _ = client
+        token = _player_token(test_client)
+        assert _create(test_client, token,
+                       key='rate-key-001').status_code == 201
+        resp = _create(test_client, token, key='rate-key-002',
+                       name='Second')
+        assert resp.status_code == 429, resp.data
+        body = resp.get_json()
+        assert body['code'] == 'rate_limited'
+        assert body['retry_after'] > 0
+        assert resp.headers['Retry-After'] == str(body['retry_after'])
