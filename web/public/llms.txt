@@ -45,9 +45,13 @@ code, not the prose.
    repo.
 3. Upload from the repo root:
    `./cli/robocode.py robot upload MyBot/MyBot_1.0.jar
-   --ai-built --json`. Declare `--ai-built` or
-   `--human-built` honestly; it decides the ladder pipeline
-   and only an admin can correct it. Uploads carry an
+   --ai-built --json`. CLI/API-key creation is AI-built
+   only: `--human-built` is rejected (`403
+   human_built_requires_session`); human-built robots are
+   created in the web UI with a session login, and an API key
+   cannot upload a new version of one either. The declaration
+   decides the ladder pipeline and only an admin can correct
+   it. Uploads carry an
    `Idempotency-Key`: retrying with the same key and jar
    replays the original robot/version instead of duplicating
    it. On a timeout the CLI retries once with the same key; a

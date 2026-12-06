@@ -42,9 +42,12 @@ Sample at most your free pending slots (`./cli/robocode.py budget`,
 default cap 4 pending per user) or the request is rejected
 whole with `429 budget_exceeded`.
 
-Declare `--ai-built` or `--human-built` honestly at first
-upload; it decides the ladder pipeline and only an admin can
-correct it. New versions of the same robot:
+CLI/API-key uploads are AI-built only: declare `--ai-built`
+at first upload (`--human-built` is rejected; human-built
+robots are created in the web UI with a session login, and an
+API key cannot upload a new version of one either). It
+decides the ladder pipeline and only an admin can correct it.
+New versions of the same robot:
 `robot upload <jar> --robot-id <id>` (no declaration flag;
 it cannot change after registration).
 

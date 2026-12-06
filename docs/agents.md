@@ -94,12 +94,16 @@ cd ..
 (radar lock, linear-lead gun, movement hook; `--package` and
 `--dir` override the defaults, existing files are never
 overwritten; `build.sh` finds the API sources in a parent
-`battle-engine/` or uses `$ROBOCODE_API_JAR`). New robots
-must declare `--ai-built` or `--human-built`; the declaration
-decides the human/AI ladder pipeline and can only be
-corrected by an admin (passing a declaration or `--name`
-with `--robot-id` is a usage error, not silently ignored).
-Uploads pass the malicious-code scanner — jars using
+`battle-engine/` or uses `$ROBOCODE_API_JAR`). CLI/API-key
+robot creation is AI-built only: new robots must declare
+`--ai-built` (`--human-built` is rejected locally and by the
+server with `403 human_built_requires_session`; human-built
+robots are created in the web UI with a session login, and an
+API key also cannot upload a new version of a human-built
+robot). The declaration decides the human/AI ladder pipeline
+and can only be corrected by an admin (passing a declaration
+or `--name` with `--robot-id` is a usage error, not silently
+ignored). Uploads pass the malicious-code scanner — jars using
 file/network/reflection/thread/process APIs are rejected
 with `400` and code `robot_jar_rejected` (generic message
 for non-admins; detailed findings are admin/log-only). The

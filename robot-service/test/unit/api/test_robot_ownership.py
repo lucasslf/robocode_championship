@@ -288,7 +288,9 @@ def _api_key_headers(client, token):
 
 
 def _upload(client, headers, jar_name='BenignUtilRobot.jar', **fields):
-    data = {'ai_built': 'false',
+    # API-key creation is AI-built only; session callers may
+    # override ai_built='false' for a human-built robot.
+    data = {'ai_built': 'true',
             'file': (io.BytesIO(_jar(jar_name)), jar_name)}
     data.update(fields)
     return client.post('/robots/', data=data,
@@ -336,12 +338,13 @@ class TestAdminApiKeySessionGate:
         # The admin session can still legacy-import for an owner
         # (author_name is required: attribution always clear).
         resp = _upload(test_client, _headers(admin),
-                       'FileAccessRobot.jar',
+                       'FileAccessRobot.jar', ai_built='false',
                        legacy_import='true', owner_id=player_id,
                        author_name='Original Author')
         assert resp.status_code == 201, resp.data
         assert resp.get_json()['owner_id'] == player_id
         assert resp.get_json()['author_name'] == 'Original Author'
+        assert resp.get_json()['ai_built'] is False
 
     def test_admin_key_cannot_mutate_another_users_robot(self, client):
         test_client, _ = client
@@ -389,7 +392,10 @@ class TestAdminApiKeySessionGate:
         test_client, _ = client
         admin = _admin_token(test_client)
         key = _api_key_headers(test_client, admin)
-        resp = _upload(test_client, key)
+        # Human-built, so created with the session login (an API
+        # key could only create it AI-built).
+        resp = _upload(test_client, _headers(admin),
+                       ai_built='false')
         assert resp.status_code == 201, resp.data
         path = '/robots/' + resp.get_json()['id']
 
@@ -414,6 +420,7 @@ class TestAdminApiKeySessionGate:
         key = _api_key_headers(test_client, player)
         resp = _upload(test_client, key)
         assert resp.status_code == 201, resp.data
+        assert resp.get_json()['ai_built'] is True
         path = '/robots/' + resp.get_json()['id']
         resp = test_client.patch(
             path, json={'name': 'Renamed'}, headers=key)
@@ -422,6 +429,90 @@ class TestAdminApiKeySessionGate:
             path, json={'ai_built': True}, headers=key)
         assert resp.status_code == 403, resp.data
         assert test_client.delete(path, headers=key).status_code == 204
+
+
+class TestApiKeyAiBuiltOnly:
+    """Owner rule: CLI/API-key robot creation is AI-made only
+    (ai_built=true enforced server-side); human-built robots
+    are web/session only, including new-version uploads."""
+
+    def test_api_key_human_declaration_rejected(self, client):
+        test_client, sender = client
+        player = _player_token(test_client)
+        key = _api_key_headers(test_client, player)
+        resp = _upload(test_client, key, ai_built='false')
+        assert resp.status_code == 403, resp.data
+        assert resp.get_json()['code'] == \
+            'human_built_requires_session'
+        assert test_client.get('/robots/').get_json() == []
+        sender.send.assert_not_called()
+
+        # No admin bypass: an admin key is still an API key.
+        admin_key = _api_key_headers(
+            test_client, _admin_token(test_client))
+        resp = _upload(test_client, admin_key, ai_built='false')
+        assert resp.status_code == 403, resp.data
+        assert resp.get_json()['code'] == \
+            'human_built_requires_session'
+        assert test_client.get('/robots/').get_json() == []
+
+    def test_api_key_ai_declaration_accepted(self, client):
+        test_client, _ = client
+        key = _api_key_headers(
+            test_client, _player_token(test_client))
+        resp = _upload(test_client, key, ai_built='true')
+        assert resp.status_code == 201, resp.data
+        assert resp.get_json()['ai_built'] is True
+
+    def test_api_key_declaration_still_required(self, client):
+        test_client, _ = client
+        key = _api_key_headers(
+            test_client, _player_token(test_client))
+        resp = test_client.post('/robots/', data={
+            'file': (io.BytesIO(_jar()), 'benign.jar')},
+            content_type='multipart/form-data', headers=key)
+        assert resp.status_code == 400, resp.data
+        assert b'ai_built' in resp.data
+        assert test_client.get('/robots/').get_json() == []
+
+    def test_session_human_declaration_accepted(self, client):
+        test_client, _ = client
+        token = _player_token(test_client)
+        resp = _create(test_client, token, ai_built='false')
+        assert resp.status_code == 201, resp.data
+        assert resp.get_json()['ai_built'] is False
+
+    def test_api_key_cannot_upload_version_to_human_robot(
+            self, client):
+        test_client, sender = client
+        player = _player_token(test_client)
+        key = _api_key_headers(test_client, player)
+        human = _create(test_client, player,
+                        ai_built='false').get_json()
+        path = '/robots/' + human['id'] + '/versions'
+        resp = test_client.post(
+            path, data={'file': (io.BytesIO(_jar()), 'benign.jar')},
+            content_type='multipart/form-data', headers=key)
+        assert resp.status_code == 403, resp.data
+        assert resp.get_json()['code'] == \
+            'human_built_requires_session'
+        assert len(test_client.get(path).get_json()) == 1
+        assert sender.send.call_count == 1
+
+        # The session login can still upload its new version,
+        # and the API key can version an AI-built robot.
+        resp = test_client.post(
+            path, data={'file': (io.BytesIO(_jar()), 'benign.jar')},
+            content_type='multipart/form-data',
+            headers=_headers(player))
+        assert resp.status_code == 201, resp.data
+        ai_robot = _upload(test_client, key, name='AiBot')
+        assert ai_robot.status_code == 201, ai_robot.data
+        resp = test_client.post(
+            '/robots/' + ai_robot.get_json()['id'] + '/versions',
+            data={'file': (io.BytesIO(_jar()), 'benign.jar')},
+            content_type='multipart/form-data', headers=key)
+        assert resp.status_code == 201, resp.data
 
 
 class TestBatchVersionsAndPagination:

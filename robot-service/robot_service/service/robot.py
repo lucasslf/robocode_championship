@@ -361,20 +361,50 @@ def sweep_orphan_robot_files():
     return sweep_orphan_files(known)
 
 
-def add_robot(owner, data, file, author_name=None,
-              upload_actor_id=None, idempotency_key=None,
-              fingerprint=None):
-    """Create a robot from an uploaded jar. The jar is required and
-    has already passed the malicious-code scan in the API layer.
-    Name is inferred from the jar unless explicitly provided;
-    ai_built must be declared explicitly. owner is None only for an
-    unclaimed legacy import, which must carry author_name
-    (docs/unclaimed-legacy.md); the API layer enforces who may do
-    that."""
+def _require_session_for_human_robot(ai_built, auth_method, message):
+    # Owner rule: human-built robots are web/session only. An
+    # API key (the CLI/agent channel) may only create AI-built
+    # robots and upload versions of AI-built robots, so agent
+    # code cannot enter the human ladder through a human shell.
+    # auth_method=None (caller did not state how the user
+    # authenticated) fails closed for human robots, like the
+    # admin-session gate below; only an explicit session (JWT)
+    # login may declare ai_built=false.
+    if not ai_built and auth_method != 'jwt':
+        raise RobotError(
+            message, status=403,
+            code='human_built_requires_session')
+
+
+def validate_ai_built_declaration(data, auth_method):
+    """Parse the required ai_built declaration for a new robot
+    and enforce the API-key rule (see
+    _require_session_for_human_robot). Returns the bool."""
     if 'ai_built' not in data:
         raise RobotError(
             'ai_built declaration is required (true or false)')
     ai_built = parse_bool(data.get('ai_built'), 'ai_built')
+    _require_session_for_human_robot(
+        ai_built, auth_method,
+        'human-built robots can only be created with a '
+        'web/session login; API-key (CLI/agent) robot creation '
+        'is AI-built only (ai_built=true)')
+    return ai_built
+
+
+def add_robot(owner, data, file, author_name=None,
+              upload_actor_id=None, idempotency_key=None,
+              fingerprint=None, auth_method=None):
+    """Create a robot from an uploaded jar. The jar is required and
+    has already passed the malicious-code scan in the API layer.
+    Name is inferred from the jar unless explicitly provided;
+    ai_built must be declared explicitly, and ai_built=false
+    requires a session (JWT) login -- API-key creation is
+    AI-built only. owner is None only for an unclaimed legacy
+    import, which must carry author_name
+    (docs/unclaimed-legacy.md); the API layer enforces who may do
+    that."""
+    ai_built = validate_ai_built_declaration(data, auth_method)
     language, runtime, protocol_version = \
         parse_runtime_declaration(data)
     if author_name is not None:
@@ -670,6 +700,16 @@ def add_version(user, robot_id, file, activate=True, auth_method=None,
         raise RobotError('robot not found', status=404)
     try:
         _require_owner_or_admin(user, robot, auth_method)
+        # Same owner rule as creation, on the fresh locked row:
+        # an API key cannot upload a new version into a
+        # human-built robot (that would put agent-written code
+        # on the human ladder); human robot versions are
+        # web/session only.
+        _require_session_for_human_robot(
+            bool(robot.ai_built), auth_method,
+            'new versions of a human-built robot can only be '
+            'uploaded with a web/session login; API-key '
+            '(CLI/agent) uploads are for AI-built robots only')
         _check_version_quota(robot)
         _check_storage_quota(robot.owner_id, uploaded_file_size(file))
         metadata = extract_robot_metadata(file)
