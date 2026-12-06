@@ -658,6 +658,7 @@ def compute_standings(championship, battles):
         return per_robot.setdefault(robot_id, {
             'robot_id': robot_id,
             'battles': 0,
+            'no_score_battles': 0,
             'total_score': 0,
             'vs': {},  # opponent_id -> [own_score, opponent_score]
         })
@@ -684,6 +685,8 @@ def compute_standings(championship, battles):
         ):
             row = entry(robot_id)
             row['battles'] += 1
+            if not (own or 0) and not (opponent or 0):
+                row['no_score_battles'] += 1
             row['total_score'] += own or 0
             versus = row['vs'].setdefault(opponent_id, [0, 0])
             versus[0] += own or 0
@@ -702,7 +705,8 @@ def compute_standings(championship, battles):
             'robot_name': names.get(row['robot_id']) or meta.get('robot_name'),
             **aps_module.standing_fields(
                 row['vs'], row['battles'], row['total_score'],
-                possible=len(per_robot) - 1),
+                possible=len(per_robot) - 1,
+                no_score_battles=row['no_score_battles']),
         })
 
     standings.sort(key=aps_module.sort_key)

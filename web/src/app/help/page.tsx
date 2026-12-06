@@ -74,8 +74,8 @@ export default async function HelpPage() {
             <strong> rank score</strong> — APS adjusted for pairing
             coverage, shrunk toward 50 until a robot has faced most of its
             division — so a provisional robot can rank below a proven
-            robot with lower raw APS. Robots with no battles yet are
-            unranked.
+            robot with lower raw APS. Robots with no battles yet, or
+            no scored battles yet, are unranked.
           </li>
           <li>
             <strong>Pairings</strong> counts distinct division opponents
@@ -86,8 +86,12 @@ export default async function HelpPage() {
           </li>
           <li>
             <strong>Provisional</strong> means provisional until faced at
-            least half of division opponents; below that threshold its
-            rank is still mostly the coverage adjustment.
+            least half of division opponents and at least one pairing
+            has scored; below that threshold its rank is still mostly
+            the coverage adjustment. Battles finished 0-0 (for example
+            double forfeits, shown as &ldquo;no scored battles&rdquo;)
+            give no APS, however many opponents were faced; the robot
+            detail and battle pages show the forfeit reason.
           </li>
           <li>
             <strong>Access division</strong> is the qualifying pool.

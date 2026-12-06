@@ -60,7 +60,12 @@ function DivisionTable({
                   <td className="rank-cell">
                     {row.rank_score === null ? (
                       <>
-                        —<span className="visually-hidden"> unranked, no battles yet</span>
+                        —
+                        <span className="visually-hidden">
+                          {row.battles === 0
+                            ? " unranked, no battles yet"
+                            : " unranked, no scored battles yet"}
+                        </span>
                       </>
                     ) : row.rank <= 3 ? (
                       <span className={`rank-pill rank-${row.rank}`}>
@@ -89,12 +94,29 @@ function DivisionTable({
                         {" "}
                         <span
                           className="badge provisional-badge"
-                          title={`Provisional until faced at least half of division opponents (${row.pairings}/${row.pairings_possible})`}
+                          title={
+                            row.aps === null && row.battles > 0
+                              ? `Provisional: no scored pairing yet (${row.no_score_battles ?? row.battles} battle(s) finished 0-0, e.g. double forfeit), so APS is undefined despite facing ${row.pairings}/${row.pairings_possible} division opponents`
+                              : `Provisional until faced at least half of division opponents (${row.pairings}/${row.pairings_possible})`
+                          }
                         >
                           provisional
                           <span className="visually-hidden">
-                            {`: provisional until faced at least half of division opponents (${row.pairings}/${row.pairings_possible}); rank uses coverage-adjusted APS until coverage grows`}
+                            {row.aps === null && row.battles > 0
+                              ? `: provisional, no scored pairing yet (${row.no_score_battles ?? row.battles} battle(s) finished 0-0, e.g. double forfeit); APS is undefined until a battle scores`
+                              : `: provisional until faced at least half of division opponents (${row.pairings}/${row.pairings_possible}); rank uses coverage-adjusted APS until coverage grows`}
                           </span>
+                        </span>
+                      </>
+                    ) : null}
+                    {row.aps === null && row.battles > 0 ? (
+                      <>
+                        {" "}
+                        <span
+                          className="badge"
+                          title="Every counted battle finished 0-0 (for example a double forfeit), so there is no score to rank yet. See the robot detail page for forfeit reasons."
+                        >
+                          no scored battles
                         </span>
                       </>
                     ) : null}
@@ -134,7 +156,8 @@ export function PublicLadderView({
         Ranked by rank score: APS adjusted for pairing coverage (shrunk
         toward 50 until a robot has faced most of its division), so a
         provisional robot can rank below a proven robot with lower raw APS.
-        Robots with no battles yet are unranked.
+        Robots with no battles yet, or no scored battles yet (every
+        battle finished 0-0, e.g. double forfeits), are unranked.
       </p>
       <details className="standings-definitions">
         <summary>What APS, pairings, and battles mean</summary>
@@ -159,8 +182,10 @@ export function PublicLadderView({
           <dt>Provisional</dt>
           <dd>
             Provisional until faced at least half of division
-            opponents; rank uses coverage-adjusted APS until coverage
-            grows.
+            opponents and at least one pairing has scored; rank uses
+            coverage-adjusted APS until coverage grows. A robot whose
+            battles all finished 0-0 (e.g. double forfeits) has no
+            APS yet, however many opponents it has faced.
           </dd>
           <dt>Battles</dt>
           <dd>Individual counted battles fought in this ladder.</dd>

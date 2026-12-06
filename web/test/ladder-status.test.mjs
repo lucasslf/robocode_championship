@@ -50,6 +50,21 @@ test("no rank score yet is unranked, not numbered", () => {
   assert.doesNotMatch(describeStatus(status), /#3/);
 });
 
+test("all 0-0 battles read as no scored battles, not no battles", () => {
+  const noScore = {
+    ...data,
+    ladders: [{ ladder: "mega", name: "Mega", divisions: {
+      main: [], access: [row("mine", 13, {
+        aps: null, rank_score: null, battles: 11, pairings: 11,
+        pairings_possible: 12, scored_pairings: 0,
+        no_score_battles: 11 })] } }],
+  };
+  const [status] = robotLadderStatuses(noScore, "mine");
+  assert.match(describeStatus(status),
+    /unranked · rank score — · APS — · 11 battles, faced 11\/12 opponents · provisional · no scored battles yet \(11 finished 0-0, e\.g\. double forfeit\)/);
+  assert.doesNotMatch(describeStatus(status), /no battles yet/);
+});
+
 test("unknown robot has no statuses", () => {
   assert.deepEqual(robotLadderStatuses(data, "nope"), []);
 });

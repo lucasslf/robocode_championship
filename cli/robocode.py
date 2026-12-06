@@ -841,7 +841,8 @@ def build_parser(argv=None):
     standings = ladder_sub.add_parser(
         'standings', parents=[json_parent],
         help='standings for one ladder (aps, rank_score, coverage, '
-             'pairings, provisional per robot)')
+             'pairings, scored/no-score pairings, provisional '
+             'per robot)')
     standings.add_argument('ladder',
                            choices=('human', 'ai', 'mega'),
                            help='which public ladder')

@@ -184,9 +184,14 @@ unauthenticated, so it is deliberately not exposed on the
 public origin and the command only works against a local
 stack (watch ladder replays in the web UI instead). Standings rows carry `aps`, `rank_score`
 (coverage-adjusted APS used for ranking), `coverage`,
-`pairings`/`pairings_possible`, and `provisional` (true until
-at least half the division has been faced) — there is no
-confidence-interval field.
+`pairings`/`pairings_possible`, `scored_pairings`/
+`no_score_pairings`/`no_score_battles`, and `provisional`
+(true until at least half the division has been faced and a
+pairing has scored) — there is no confidence-interval field.
+`aps`/`rank_score` are null when `scored_pairings` is 0, even
+at full pairing coverage: every counted battle finished 0-0
+(e.g. double forfeits; per-opponent forfeit reasons are on
+the robot-detail endpoint), which is not "no battles yet".
 
 Fewer battles than requested is signalled, never silent: the
 response carries `requested`, `enqueued`, `partial`, and (on a

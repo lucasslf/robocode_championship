@@ -79,7 +79,19 @@ def _robot(name, ai=False, participation=True, version_id=None):
     }
 
 
-def _finish(battle, score_1=600, score_2=400):
+def _finish(battle, score_1=600, score_2=400, forfeit_reason=None):
+    result_1 = {'robot_name': 'A', 'score': str(score_1),
+                'survival': '80', 'survival_bonus': '20',
+                'bullet_damage': '300'}
+    result_2 = {'robot_name': 'B', 'score': str(score_2),
+                'survival': '20', 'survival_bonus': '0',
+                'bullet_damage': '100'}
+    if forfeit_reason:
+        # Double forfeit shape from battle-service: both sides
+        # forfeit with the same reason, both score 0.
+        for result in (result_1, result_2):
+            result.update(forfeit=True,
+                          forfeit_reason=forfeit_reason)
     event = BattleEvent(
         id=uuid4(), battle_id=battle['battle_id'] if isinstance(
             battle, dict) else battle.battle_id,
@@ -88,12 +100,8 @@ def _finish(battle, score_1=600, score_2=400):
         else battle.robot_1,
         robot_2=battle['robot_2'] if isinstance(battle, dict)
         else battle.robot_2,
-        battle_result_robot_1={'robot_name': 'A', 'score': str(score_1),
-                              'survival': '80', 'survival_bonus': '20',
-                              'bullet_damage': '300'},
-        battle_result_robot_2={'robot_name': 'B', 'score': str(score_2),
-                              'survival': '20', 'survival_bonus': '0',
-                              'bullet_damage': '100'},
+        battle_result_robot_1=result_1,
+        battle_result_robot_2=result_2,
         created_at=public_ladders._utcnow().replace(
             tzinfo=timezone.utc),
         event='BattleFinished')
@@ -566,6 +574,50 @@ class TestScheduler:
                         for o in details['opponents']}
         assert opponent_aps[c] is None
         assert opponent_aps[b] == expected
+
+    def test_all_double_forfeits_read_as_no_score_not_no_battles(
+            self, app):
+        # Bud 1.1 regression: every counted battle finished 0-0
+        # (double forfeit), so APS/rank_score are None at full
+        # pairing coverage. Standings must say no-score explicitly
+        # and detail must surface the forfeit attribution/reason
+        # stored in the result payloads.
+        robots = [_robot('A'), _robot('B'), _robot('C')]
+        public_ladders.sync_memberships(robots)
+        producer = FakeProducer()
+        summary = public_ladders.schedule_battles(
+            producer, config=LadderConfig(battles_per_pairing=1),
+            sync=False)
+        by_pair = {frozenset((b['robot_1'], b['robot_2'])): b
+                   for b in summary['battles']}
+        a, b, c = (r['id'] for r in robots)
+        _finish(by_pair[frozenset((a, b))], 0, 0,
+                forfeit_reason='redelivered_after_start')
+        _finish(by_pair[frozenset((a, c))], 0, 0,
+                forfeit_reason='redelivered_after_start')
+        _finish(by_pair[frozenset((b, c))], 750, 250)
+        rows = public_ladders.ladder_standings(
+            'human')['divisions']['access']
+        row_a = next(r for r in rows if r['robot_id'] == a)
+        assert row_a['battles'] == 2
+        assert row_a['pairings'] == 2
+        assert row_a['pairings_possible'] == 2
+        assert row_a['aps'] is None and row_a['rank_score'] is None
+        assert row_a['total_score'] == 0
+        assert row_a['scored_pairings'] == 0
+        assert row_a['no_score_pairings'] == 2
+        assert row_a['no_score_battles'] == 2
+        # Provisional for lack of a scored pairing, not coverage.
+        assert row_a['provisional'] is True
+        details = public_ladders.robot_details('human', a)
+        assert details['robot']['no_score_battles'] == 2
+        for opponent in details['opponents']:
+            assert opponent['aps'] is None
+            assert opponent['no_score_battles'] == 1
+            assert opponent['forfeits'] == 1
+            assert opponent['opponent_forfeits'] == 1
+            assert opponent['forfeit_reasons'] == [
+                'redelivered_after_start']
 
 
 class TestPromotion:

@@ -50,7 +50,9 @@ export default async function PublicLadderRobotPage({
         <p className="muted">
           {details.ladder_name} · {robot.division} division ·{" "}
           {robot.rank_score === null
-            ? "unranked (no battles yet)"
+            ? robot.battles === 0
+              ? "unranked (no battles yet)"
+              : `unranked (no scored battles yet: ${robot.no_score_battles ?? robot.battles} finished 0-0, e.g. double forfeit)`
             : `rank #${robot.rank} by rank score ${robot.rank_score.toFixed(1)} (coverage-adjusted APS)`}{" "}
           · owner / author {attributionLabel(robot)}
           {robot.provisional && robot.rank_score !== null ? ` · provisional until faced at least half of division opponents (${robot.pairings}/${robot.pairings_possible})` : ""}
@@ -101,6 +103,15 @@ export default async function PublicLadderRobotPage({
               <th scope="row">Battles</th>
               <td>{robot.battles}</td>
             </tr>
+            {(robot.no_score_battles ?? 0) > 0 ? (
+              <tr>
+                <th scope="row">No-score battles (0-0)</th>
+                <td>
+                  {robot.no_score_battles} — excluded from APS; see
+                  opponent forfeit notes below
+                </td>
+              </tr>
+            ) : null}
             <tr>
               <th scope="row">Total score</th>
               <td>{robot.total_score}</td>
@@ -156,7 +167,9 @@ export default async function PublicLadderRobotPage({
               Distinct division opponents faced, out of the other robots
               in the division. Battles against the other division do
               not count toward pairings. Provisional until faced at
-              least half of division opponents.
+              least half of division opponents and at least one
+              pairing has scored; battles finished 0-0 (e.g. double
+              forfeits) give no APS.
             </dd>
             <dt>Battles</dt>
             <dd>Individual counted battles fought in this ladder.</dd>
@@ -217,6 +230,28 @@ export default async function PublicLadderRobotPage({
                         ? ` ${opponent.version_label}`
                         : ""}
                     </Link>
+                    {(opponent.no_score_battles ?? 0) > 0 ||
+                    (opponent.forfeits ?? 0) > 0 ||
+                    (opponent.opponent_forfeits ?? 0) > 0 ? (
+                      <div className="muted">
+                        {(opponent.forfeits ?? 0) > 0 &&
+                        (opponent.opponent_forfeits ?? 0) > 0
+                          ? "double forfeit"
+                          : (opponent.forfeits ?? 0) > 0
+                            ? "forfeited"
+                            : (opponent.opponent_forfeits ?? 0) > 0
+                              ? "opponent forfeited"
+                              : "no-score battle"}
+                        {opponent.forfeit_reasons?.length
+                          ? `: ${opponent.forfeit_reasons
+                              .map((reason) => reason.replace(/_/g, " "))
+                              .join(", ")}`
+                          : ""}
+                        {(opponent.no_score_battles ?? 0) > 0
+                          ? ` (${opponent.no_score_battles} finished 0-0)`
+                          : ""}
+                      </div>
+                    ) : null}
                   </td>
                   <td>{percent(opponent.aps)}</td>
                   <td>{percent(opponent.survival)}</td>

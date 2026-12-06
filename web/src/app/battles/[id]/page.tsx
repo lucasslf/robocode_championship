@@ -66,6 +66,17 @@ export default async function BattlePage({
 
   const name1 = battle.robot_1_name ?? battle.robot_1.slice(0, 8);
   const name2 = battle.robot_2_name ?? battle.robot_2.slice(0, 8);
+  const forfeit1 = battle.result_1?.forfeit;
+  const forfeit2 = battle.result_2?.forfeit;
+  const forfeitReason = (
+    battle.result_1?.forfeit_reason ?? battle.result_2?.forfeit_reason
+  )?.replace(/_/g, " ");
+  const forfeitNote =
+    forfeit1 && forfeit2
+      ? `double forfeit${forfeitReason ? `: ${forfeitReason}` : ""}`
+      : forfeit1 || forfeit2
+        ? `${forfeit1 ? name1 : name2} forfeited${forfeitReason ? `: ${forfeitReason}` : ""}`
+        : null;
   return (
     <div className="stack">
       <p>
@@ -78,6 +89,7 @@ export default async function BattlePage({
         <p className="muted">
           {battle.score_1 ?? "—"} – {battle.score_2 ?? "—"} ·{" "}
           {battle.status.replace(/_/g, " ")}
+          {forfeitNote ? ` · ${forfeitNote}` : ""}
           {formatUtc(battle.finished_at)
             ? ` · finished ${formatUtc(battle.finished_at)}`
             : ""}
@@ -98,8 +110,9 @@ export default async function BattlePage({
           </>
         ) : (
           <p className="muted">
-            No recording for this battle — recordings are kept for a
-            limited time, then pruned. The result above stays.
+            {forfeitNote
+              ? "No recording for this battle — it ended by forfeit, so there is no fight to replay. The result above stays."
+              : "No recording for this battle — recordings are kept for a limited time, then pruned. The result above stays."}
           </p>
         )}
       </section>
