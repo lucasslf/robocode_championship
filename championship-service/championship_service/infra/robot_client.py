@@ -15,10 +15,11 @@ import urllib.request
 
 
 class RobotServiceError(Exception):
-    def __init__(self, message, status=502):
+    def __init__(self, message, status=502, retry_after=None):
         super().__init__(message)
         self.message = message
         self.status = status
+        self.retry_after = retry_after
 
 
 def _base_url():
@@ -52,9 +53,17 @@ def _get_json_with_headers(path, headers=None):
     except urllib.error.HTTPError as error:
         if error.code == 404:
             return None, error.headers
+        retry_after = None
+        raw_retry_after = (error.headers.get('Retry-After')
+                           if error.headers else None)
+        if raw_retry_after:
+            try:
+                retry_after = int(raw_retry_after)
+            except ValueError:
+                retry_after = None
         raise RobotServiceError(
             f'robot-service returned {error.code}',
-            status=error.code) from error
+            status=error.code, retry_after=retry_after) from error
     except (OSError, http.client.HTTPException, ValueError) as error:
         # OSError covers URLError and connection resets
         # (RemoteDisconnected); callers fail closed on
@@ -168,16 +177,26 @@ def get_current_user(token):
     return user
 
 
-def get_api_key_user(api_key):
+def get_api_key_user(api_key, client_ip=None):
     """(user, scopes) behind an API key, validated by robot-service.
 
     Key hashes live in robot-service's database, so championship-
     service cannot check a key locally; it forwards the key to
     GET /auth/me over the internal network (agentic CLI slice).
+    The validated client IP rides along as X-Forwarded-For so
+    robot-service buckets invalid-key probing per client instead
+    of per championship-service container (it trusts the header
+    only from internal callers; see infra/auth._client_ip for how
+    the value is derived so clients cannot spoof it).
     Raises RobotServiceError with status 401 for an invalid,
-    expired, or revoked key, 502 when robot-service is unreachable.
+    expired, or revoked key, 429 (with retry_after) when the
+    client's invalid-key bucket is exhausted, 502 when
+    robot-service is unreachable.
     """
-    data = _get_json('/auth/me', headers={'X-Api-Key': api_key})
+    headers = {'X-Api-Key': api_key}
+    if client_ip:
+        headers['X-Forwarded-For'] = client_ip
+    data = _get_json('/auth/me', headers=headers)
     user = data.get('user') if isinstance(data, dict) else None
     if not user or data.get('auth_method') != 'api_key':
         raise RobotServiceError(

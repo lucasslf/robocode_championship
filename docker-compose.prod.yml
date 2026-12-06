@@ -6,7 +6,11 @@
 #
 # Differences from local dev: only Caddy publishes ports (80/443,
 # automatic HTTPS for $DOMAIN); web and every backend/data service
-# stay on the internal compose network. No source bind mounts, named
+# stay on internal compose networks. Caddy proxies the web app
+# plus an allowlist of agent-API routes to robot-service /
+# championship-service over the dedicated internal agent-api
+# network (see Caddyfile); battle-service and every admin/internal
+# endpoint stay unproxied. No source bind mounts, named
 # volumes for all state, restart unless-stopped, rotated logs, and
 # secrets required from .env (compose fails fast when one is missing
 # instead of starting with a dev default).
@@ -33,7 +37,11 @@ services:
         # Issue #103 container hardening (see docs/security-hardening.md).
         # frontend is internal (#155); caddy-egress is caddy's
         # only way out (ACME) and in (published 80/443).
-        networks: [frontend, caddy-egress]
+        # agent-api (internal) reaches only robot-service and
+        # championship-service for the Caddyfile allowlist --
+        # deliberately not backend, so caddy cannot reach
+        # battle-service.
+        networks: [frontend, caddy-egress, agent-api]
         cap_drop: [ALL]
         cap_add: [NET_BIND_SERVICE]
         security_opt: ["no-new-privileges:true"]
@@ -54,6 +62,8 @@ services:
             - caddy-config:/config
         depends_on:
             - web
+            - robot-service
+            - championship-service
 
     web:
         networks: !override [frontend, backend]
@@ -76,7 +86,7 @@ services:
         ports: !override []
 
     robot-service:
-        networks: !override [backend, events, db, jars]
+        networks: !override [backend, events, db, jars, agent-api]
         # Issue #103 container hardening (see docs/security-hardening.md).
         cap_drop: [ALL]
         cap_add: [CHOWN, SETUID, SETGID]
@@ -93,8 +103,10 @@ services:
             - AUTH_SIGNING_PRIVATE_KEY=${AUTH_SIGNING_PRIVATE_KEY:-}
             - EVENT_SIGNING_KEYS=${EVENT_SIGNING_KEYS:?set EVENT_SIGNING_KEYS in .env}
             - DATABASE_URL=mysql+pymysql://${MYSQL_USER:?set MYSQL_USER in .env}:${MYSQL_PASSWORD:?set MYSQL_PASSWORD in .env}@robot-service-db:3306/${MYSQL_DATABASE:?set MYSQL_DATABASE in .env}
-            # Web forwards the browser IP; this service is internal
-            # only, so the header cannot be spoofed by clients.
+            # Caddy overwrites X-Forwarded-For with the real
+            # client IP on allowlisted agent-API routes and web
+            # forwards that hop server-side; this service is
+            # internal only, so clients cannot spoof the header.
             - TRUST_PROXY_HEADERS=true
             # Invite-only while testing (default); flip to false in
             # the host .env at public launch to open registration
@@ -125,7 +137,7 @@ services:
             - robot-files:/var/files
 
     championship-service:
-        networks: !override [backend, events]
+        networks: !override [backend, events, agent-api]
         # Issue #103 container hardening (see docs/security-hardening.md).
         cap_drop: [ALL]
         cap_add: [CHOWN, SETUID, SETGID]
@@ -140,6 +152,12 @@ services:
             # Verify-only public key (#94); never the signing secret.
             - AUTH_VERIFY_PUBLIC_KEY=${AUTH_VERIFY_PUBLIC_KEY:?set AUTH_VERIFY_PUBLIC_KEY in .env, see scripts/auth-keys.py}
             - EVENT_SIGNING_KEYS=${EVENT_SIGNING_KEYS:?set EVENT_SIGNING_KEYS in .env}
+            # Same trust model as robot-service: Caddy overwrites
+            # X-Forwarded-For with the real client IP on the
+            # allowlisted agent-API routes, so the API-key
+            # forwarding rate limit buckets per client instead of
+            # per Caddy container. Internal only; see Caddyfile.
+            - TRUST_PROXY_HEADERS=true
             # Private-ladder quotas (defaults match the code; 0
             # disables the battle/active-ladder caps). See
             # docs/public-launch-checklist.md section 4.
@@ -303,6 +321,13 @@ services:
         ports: !override []
         volumes:
             - kafka-data:/var/lib/kafka/data
+
+networks:
+    # Caddy <-> robot/championship agent-API allowlist only
+    # (Caddyfile). Internal: no egress for any member via this
+    # network, and battle-service is not a member.
+    agent-api:
+        internal: true
 
 volumes:
     caddy-data:

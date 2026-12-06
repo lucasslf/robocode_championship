@@ -23,6 +23,7 @@ compute through those paths. JWT sessions are unscoped.
 """
 
 import functools
+import ipaddress
 import os
 
 from flask import g, jsonify, request
@@ -89,14 +90,44 @@ def _set_current_user(user, method, scopes=None):
     g.api_key_scopes = scopes
 
 
+def _client_ip():
+    """Client address for rate-limit buckets.
+
+    Mirror of robot-service's helper: in production Caddy
+    overwrites X-Forwarded-For with the real client address on
+    the allowlisted agent-API routes (and web forwards that hop
+    server-side), so taking the last entry (validated as an IP)
+    means a spoofed client-supplied prefix can never choose its
+    own bucket. The header is ignored unless
+    TRUST_PROXY_HEADERS=true (prod compose sets it; local dev,
+    where the port is published directly, does not).
+    """
+    try:
+        remote_addr = request.remote_addr
+    except RuntimeError:
+        return 'unknown'  # no request context (service-level call)
+    if os.environ.get('TRUST_PROXY_HEADERS', '').lower() == 'true':
+        forwarded = request.headers.get('X-Forwarded-For', '')
+        if forwarded.strip():
+            candidate = forwarded.split(',')[-1].strip()
+            try:
+                return str(ipaddress.ip_address(candidate))
+            except ValueError:
+                pass
+    return remote_addr or 'unknown'
+
+
 def _api_key_forwarding_retry_after():
     """Retry-after seconds if this client IP is over the API-key
     forwarding cap, else None.
 
     Bound key-probing before forwarding: robot-service buckets
-    invalid keys by caller IP, and every forwarded attempt shares
-    this service's IP there, so unthrottled probing here could
-    exhaust that shared bucket. Per-client-IP cap, 0 disables.
+    invalid keys by the client IP forwarded with the key (see
+    robot_client.get_api_key_user), and this per-client-IP cap
+    (0 disables) keeps probing from spending robot-service
+    capacity at full speed. Behind Caddy the bucket is the real
+    client (_client_ip), not the proxy container, so legitimate
+    agents do not share one cap.
     Every path that forwards an X-Api-Key to robot-service must
     check this first -- require_auth and optional_scoped_claims
     alike, or the optional path is an unthrottled probing oracle.
@@ -108,7 +139,7 @@ def _api_key_forwarding_retry_after():
         limit = 300
     try:
         check_rate_limit(
-            'agent-api-key', request.remote_addr or '?', limit, 60)
+            'agent-api-key', _client_ip(), limit, 60)
     except RateLimitExceeded as error:
         return error.retry_after_seconds
     return None
@@ -139,8 +170,23 @@ def require_auth(view=None, *, scope=None):
                     response.headers['Retry-After'] = str(retry_after)
                     return response, 429
                 try:
-                    user, scopes = robot_client.get_api_key_user(api_key)
+                    user, scopes = robot_client.get_api_key_user(
+                        api_key, client_ip=_client_ip())
                 except robot_client.RobotServiceError as error:
+                    if error.status == 429:
+                        # robot-service's invalid-key bucket for
+                        # this client is exhausted; surface the
+                        # rate limit instead of a misleading 503.
+                        body = {'code': 'rate_limited',
+                                'message': 'too many requests, '
+                                           'try again later'}
+                        if error.retry_after:
+                            body['retry_after'] = error.retry_after
+                        response = jsonify(error=body)
+                        if error.retry_after:
+                            response.headers['Retry-After'] = str(
+                                error.retry_after)
+                        return response, 429
                     if error.status in (401, 403):
                         return _error(
                             'authentication required', 401,
@@ -224,7 +270,8 @@ def optional_scoped_claims(scope):
         # the key is not forwarded (see helper).
         return None
     try:
-        user, scopes = robot_client.get_api_key_user(api_key)
+        user, scopes = robot_client.get_api_key_user(
+            api_key, client_ip=_client_ip())
     except robot_client.RobotServiceError:
         return None
     if scope not in scopes:

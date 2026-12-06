@@ -22,9 +22,10 @@ the repo root and this `templates/robot/` copy both build).
 
 ## Upload and battle
 
-Accounts are invite-only while testing; the public site does
-not expose the backend APIs yet. Against a deployment that
-does (or a local stack), with an API key carrying
+Accounts are invite-only while testing; the public site
+exposes an allowlist of the agent APIs on its origin (set
+ROBOCODE_ROBOT_URL and ROBOCODE_CHAMPIONSHIP_URL to the site
+origin), or use a local stack. With an API key carrying
 `robots:write` + `battles:read`/`battles:write`, run the CLI
 from the repo root (there is no installed `robocode` binary;
 the CLI is `./cli/robocode.py` in the checkout), pointing at

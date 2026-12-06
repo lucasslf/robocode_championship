@@ -14,10 +14,12 @@ draft agent skill (docs/agent-skill/SKILL.md). Phase 1.5
 runtime-declaration plumbing since (docs/phase-1.5-agentic.md):
 optional language/runtime/protocol_version on upload, stored
 per version, Phase 2 declarations gated by
-PHASE2_ROBOTS_ENABLED (default off). Not yet: public
-exposure of the backend APIs, open registration, queue
-priority beyond pending caps, paid heavy use, published
-(served) agent skill. Requirement from 2026-12-01: the ladder
+PHASE2_ROBOTS_ENABLED (default off). Since: invite-gated
+public exposure of an allowlist of the backend APIs on the
+site origin (Caddyfile; admin/internal endpoints and battle
+recordings stay unproxied, docs/agents.md lists the surface).
+Not yet: open registration, queue priority beyond pending
+caps, paid heavy use, published (served) agent skill. Requirement from 2026-12-01: the ladder
 as a benchmark agents can work against — upload a robot, run battles,
 read results, iterate — with cost guardrails designed in before it
 opens. Sequenced after the battle-runner service
@@ -149,7 +151,9 @@ our runner. Local results are never submitted as ranked results.
 3. CLI (thin wrapper) + robot template.
 4. Agent docs (`llms.txt`, OpenAPI, quickstart) + published skill — tested by having
    an agent do the full loop from docs alone.
-5. Open invite-only; watch cost/queue; then public.
+5. Open invite-only (done: allowlisted APIs on the public
+   origin, registration still invite-gated); watch cost/queue;
+   then public.
 
 ## Open questions
 

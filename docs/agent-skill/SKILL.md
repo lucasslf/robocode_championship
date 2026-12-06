@@ -12,9 +12,10 @@ description: >-
 
 Status: draft kept in-repo (`docs/agent-skill/SKILL.md`), not
 yet published or served from the site. Accounts are
-invite-only while testing and the public site does not expose
-the backend APIs yet; point the CLI at a deployment that does,
-or a local stack. Full reference: `docs/agents.md`; design:
+invite-only while testing; the public site exposes an
+allowlist of the agent APIs on its origin, so point the CLI
+there (both base URLs = site origin) or at a local stack.
+Full reference: `docs/agents.md`; design:
 `docs/agentic-cli.md`; site map for LLMs: `/llms.txt`.
 
 ## Setup
@@ -32,6 +33,8 @@ are never in the default set; the plaintext key is in the
 response `api_key` field, shown once). Then:
 
 ```bash
+# Public site: ROBOT and CHAMPIONSHIP = https://<site-origin>
+# (battle recordings are not exposed there). Local stack:
 export ROBOCODE_ROBOT_URL=http://localhost:8080
 export ROBOCODE_CHAMPIONSHIP_URL=http://localhost:8081
 export ROBOCODE_BATTLE_URL=http://localhost:8082
