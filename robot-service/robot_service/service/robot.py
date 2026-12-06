@@ -399,19 +399,20 @@ def add_robot(owner, data, file, author_name=None,
         with _unclaimed_upload_lock:
             return _insert_robot(
                 owner_id, name, file, metadata, author_name,
-                ai_built, ladder_participation,
-                private_ladder_allowed, upload_actor_id,
-                idempotency_key, fingerprint)
+                ai_built, language, runtime, protocol_version,
+                ladder_participation, private_ladder_allowed,
+                upload_actor_id, idempotency_key, fingerprint)
     return _insert_robot(
         owner_id, name, file, metadata, author_name, ai_built,
+        language, runtime, protocol_version,
         ladder_participation, private_ladder_allowed,
         upload_actor_id, idempotency_key, fingerprint)
 
 
 def _insert_robot(owner_id, name, file, metadata, author_name,
-                  ai_built, ladder_participation,
-                  private_ladder_allowed, upload_actor_id,
-                  idempotency_key, fingerprint):
+                  ai_built, language, runtime, protocol_version,
+                  ladder_participation, private_ladder_allowed,
+                  upload_actor_id, idempotency_key, fingerprint):
     # Name/quota checks and the insert must be atomic against
     # concurrent uploads by the same owner: lock the owner row
     # first (fresh transaction, so the counts see uploads that
