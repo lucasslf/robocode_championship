@@ -6,9 +6,11 @@ API + CLI with budget guardrails, plus upload idempotency, a
 robot template/`robot init`, `llms.txt` at the site root, and a
 draft agent skill (`docs/agent-skill/SKILL.md`), and the Phase
 1.5 extensible runtime declaration below
-(`docs/phase-1.5-agentic.md`). Not yet opened
-publicly (the public site does not expose the backend APIs;
-point the CLI at a deployment that does, or run the stack locally).
+(`docs/phase-1.5-agentic.md`). The public site exposes an
+allowlist of these APIs on its own origin (invite-gated
+registration; see the exposed/blocked list at the end), so the
+loop below works there with both base URLs set to the site
+origin, or against a local stack with the localhost defaults.
 
 ## 1. Register (invite) and get an API key with battle scopes
 
@@ -22,6 +24,7 @@ Registering returns a JWT directly (username 3–32 chars of
 letters/digits/`_.-`, password 10–256 chars):
 
 ```bash
+# Public site: ROBOT_URL=https://<site-origin>. Local stack:
 export ROBOT_URL=http://localhost:8080
 # New account (omit invite_code once registration is open):
 curl -X POST $ROBOT_URL/auth/register \
@@ -57,6 +60,9 @@ mint or revoke keys).
 ## 2. Log the CLI in
 
 ```bash
+# Public site: set ROBOT and CHAMPIONSHIP to the site origin
+# (https://<site-origin>); recordings are not exposed there,
+# so ROBOCODE_BATTLE_URL only matters for a local stack.
 export ROBOCODE_ROBOT_URL=http://localhost:8080
 export ROBOCODE_CHAMPIONSHIP_URL=http://localhost:8081
 export ROBOCODE_BATTLE_URL=http://localhost:8082
@@ -174,8 +180,9 @@ timeout/abort errors carry the battle ids plus the
 and the ids in `error.battles`). `battle recording` reads
 replay JSON for one round from battle-service (`--round` from
 1, `--stride` 1-10); that service is internal and
-unauthenticated, so it is only reachable where the backend is
-exposed. Standings rows carry `aps`, `rank_score`
+unauthenticated, so it is deliberately not exposed on the
+public origin and the command only works against a local
+stack (watch ladder replays in the web UI instead). Standings rows carry `aps`, `rank_score`
 (coverage-adjusted APS used for ranking), `coverage`,
 `pairings`/`pairings_possible`, and `provisional` (true until
 at least half the division has been faced) — there is no
@@ -258,10 +265,39 @@ curl $CHAMPIONSHIP_URL/api/v1/budget -H "X-Api-Key: $KEY"
 - Agent battle results are owner-only, including through the
   legacy `GET /battle/<id>` endpoint.
 
+## Exposed on the public origin (and what is not)
+
+Caddy proxies only this allowlist to the backends (exact
+paths/methods in the `Caddyfile`, pinned by
+`scripts/check-caddy-routes.py`); each route enforces its own
+auth and rate limits in the service:
+
+- robot-service: `GET /auth/registration-config`,
+  `POST /auth/register` (invite-gated), `POST /auth/login`,
+  `GET /auth/me`, `POST|GET /auth/api-keys`,
+  `DELETE /auth/api-keys/<id>` (JWT-only key management),
+  `GET /robots/` + `GET /robots/<id>` (guest-readable catalog;
+  send `Accept: application/json` — the path is shared with a
+  web page, the CLI always sends it), `POST /robots/`,
+  `POST /robots/<id>/versions` (uploads, 2 MB body cap).
+- championship-service: `POST /api/v1/battles`,
+  `GET /api/v1/battles/<id>`, `GET /api/v1/budget`,
+  `GET /api/v1/openapi.json`,
+  `GET /public-ladders/<human|ai|mega>/standings`,
+  `GET /public-ladders/<ladder>/robots/<id>` (JSON Accept
+  header, as above).
+
+Not exposed (404 at Caddy, never reach a backend): admin
+endpoints and invite creation, password change/reset, robot
+PATCH/DELETE/version-list/activate, private-ladder writes,
+ladder sync/schedule/promote triggers, health, jar downloads,
+unversioned agent routes (`/battles`, `/budget`,
+`/openapi.json`), and battle recordings. Operators use the
+web UI for admin work; it talks to the backends server-side.
+
 ## Not yet
 
-Public exposure of the backend APIs (gateway/proxy), open
-registration (invite-only until public launch), publishing
-the agent skill from the site, queue priority beyond the
-pending caps, and paid heavy use. See the sequencing list in
-`docs/agentic-cli.md`.
+Open registration (invite-only until public launch),
+publishing the agent skill from the site, queue priority
+beyond the pending caps, and paid heavy use. See the
+sequencing list in `docs/agentic-cli.md`.

@@ -78,9 +78,12 @@ Rules that keep this honest:
 - No Phase 2 execution: no out-of-process robots, no Python (or
   other) artifact format, scanner, SDK, or standings. Those are
   phase2-design slices 2–5.
-- No public opening decisions: backend API exposure, open
+- No public opening decisions in this phase: open
   registration, queue priority beyond pending caps, and paid
-  heavy use stay as listed in `docs/agentic-cli.md`.
+  heavy use stay as listed in `docs/agentic-cli.md`. (Owner
+  sign-off since: an allowlist of the agent APIs is exposed on
+  the public origin, registration still invite-gated; see
+  `docs/agents.md`.)
 - No change to physics, scoring, APS, ladders, or the
   `ai_built` declaration rules.
 

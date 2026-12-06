@@ -58,6 +58,12 @@ jobs:
         # must stay byte-identical (#163).
         run: python3 scripts/check-shared-copies.py
 
+      - name: Check Caddy agent-API allowlist
+        # Pins the exact public routes/methods/upstreams/body caps
+        # in the Caddyfile; admin/internal endpoints must stay
+        # unproxied (scripts/check-caddy-routes.py).
+        run: python3 scripts/check-caddy-routes.py
+
       - name: Check battle-runner seccomp profile
         # Guards the custom profile's denied/required syscall sets;
         # the smoke job then proves it live in the runner container.
@@ -367,8 +373,37 @@ jobs:
           # on both the runner and the upload gate.
           assert env['battle-runner']['PHASE2_ROBOTS_ENABLED'] == 'false'
           assert env['robot-service']['PHASE2_ROBOTS_ENABLED'] == 'false'
+          # Agent-API exposure: caddy reaches robot/championship
+          # only over the dedicated internal agent-api network
+          # (never backend, so battle-service stays unreachable
+          # from caddy), and both services trust Caddy's
+          # overwritten X-Forwarded-For for rate-limit buckets.
+          rendered = json.load(open('/tmp/prod-compose.json'))
+          assert rendered['networks']['agent-api']['internal'] is True
+          def networks_of(name):
+              nets = services[name].get('networks', {})
+              return set(nets) if isinstance(nets, dict) else set(nets)
+          assert networks_of('caddy') == {
+              'frontend', 'caddy-egress', 'agent-api'}, networks_of('caddy')
+          assert 'agent-api' in networks_of('robot-service')
+          assert 'agent-api' in networks_of('championship-service')
+          assert 'agent-api' not in networks_of('battle-service')
+          assert 'agent-api' not in networks_of('web')
+          assert env['robot-service']['TRUST_PROXY_HEADERS'] == 'true'
+          assert env['championship-service']['TRUST_PROXY_HEADERS'] == 'true'
           print('prod compose ok:', published)
           PYEOF
+
+      - name: Validate Caddyfile with the pinned prod image
+        # Syntax + adapt check for the agent-API allowlist routes;
+        # the route set itself is pinned by
+        # scripts/check-caddy-routes.py in the Python job.
+        run: |
+          IMAGE=$(python3 -c "import json; print(json.load(open('/tmp/prod-compose.json'))['services']['caddy']['image'])")
+          docker run --rm -e DOMAIN=robocode.example.com \
+            -v "$PWD/Caddyfile:/etc/caddy/Caddyfile:ro" \
+            "$IMAGE" caddy validate \
+            --config /etc/caddy/Caddyfile --adapter caddyfile
 
       - name: Start the stack
         env:

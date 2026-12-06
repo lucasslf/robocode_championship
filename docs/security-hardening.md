@@ -20,6 +20,26 @@ Adversarial review 2026-12-04, security findings 12/13/15.
   `host-access` network keeps published ports reachable locally
   and is removed by the prod override (`!override`). A compromised container
   reaches only what it needs.
+- **Agent-API exposure** (prod override + `Caddyfile`): Caddy
+  proxies an exact allowlist of agent routes (invite-gated
+  register/login, JWT-only API-key management, robot
+  catalog/upload, `/api/v1` battles/budget/openapi, public-ladder
+  standings) to robot/championship over a dedicated internal
+  `agent-api` network joining only caddy + those two services —
+  caddy still cannot reach battle-service, and admin/internal
+  endpoints (invite creation, private-ladder writes, ladder
+  triggers, health, jar downloads, recordings) are answered 404
+  at Caddy and never proxied. The route set is pinned by
+  `scripts/check-caddy-routes.py` and syntax-validated in CI
+  with the pinned Caddy image. Body caps at Caddy (16 KB JSON,
+  2 MB uploads) sit in front of the services' own limits, and
+  Caddy overwrites `X-Forwarded-For` with the real client
+  address on every upstream; both Python services trust it only
+  under `TRUST_PROXY_HEADERS=true` (prod) and bucket rate limits
+  by its last hop, so clients cannot spoof their bucket. Two
+  API GETs share a path with web pages and require
+  `Accept: application/json` (the CLI sends it) to reach the
+  backend.
 - **Non-root app containers**: robot/championship entrypoints chown
   state volumes then `setpriv` to uid 10001; battle API role drops
   to uid 10002; web already ran as `nextjs`. Battle **runner

@@ -86,7 +86,10 @@ def env(monkeypatch, tmp_path):
     monkeypatch.setattr(
         public_ladders, 'try_sync_memberships', lambda: None)
 
-    def get_api_key_user(key):
+    api_key_client_ips = []
+
+    def get_api_key_user(key, client_ip=None):
+        api_key_client_ips.append(client_ip)
         keys = {
             'write-key': (OWNER_ID, ['battles:read', 'battles:write']),
             'read-key': (OWNER_ID, ['battles:read']),
@@ -109,6 +112,7 @@ def env(monkeypatch, tmp_path):
             'opponent': opponent,
             'robots': robots,
             'producer': producer,
+            'api_key_client_ips': api_key_client_ips,
         }
 
 
@@ -428,6 +432,75 @@ def test_api_key_probing_rate_limited(env, monkeypatch):
     resp = env['client'].get('/budget', headers=headers)
     assert resp.status_code == 429
     assert resp.get_json()['error']['code'] == 'rate_limited'
+
+
+def test_api_key_forwarding_buckets_per_forwarded_client(
+        env, monkeypatch):
+    # Behind Caddy every request arrives from the proxy container;
+    # with TRUST_PROXY_HEADERS the forwarding cap must bucket by
+    # the real client (last X-Forwarded-For hop, which Caddy
+    # overwrites), so agents do not share one cap and a spoofed
+    # prefix cannot mint a fresh bucket.
+    monkeypatch.setenv('AGENT_API_KEY_RATE_LIMIT_PER_MINUTE', '2')
+    monkeypatch.setenv('TRUST_PROXY_HEADERS', 'true')
+    client = env['client']
+
+    def budget(forwarded_for):
+        return client.get(
+            '/budget',
+            headers={'X-Api-Key': 'read-key',
+                     'X-Forwarded-For': forwarded_for})
+
+    assert budget('198.51.100.9, 203.0.113.7').status_code == 200
+    # Different spoofed prefix, same real client: same bucket.
+    assert budget('198.51.100.10, 203.0.113.7').status_code == 200
+    assert budget('203.0.113.7').status_code == 429
+    # A different real client has its own bucket.
+    assert budget('203.0.113.8').status_code == 200
+    # The validated client IP is forwarded to robot-service so
+    # its invalid-key bucket is per client too.
+    assert env['api_key_client_ips'] == [
+        '203.0.113.7', '203.0.113.7', '203.0.113.8']
+
+
+def test_api_key_forwarding_ignores_forwarded_for_without_trust(
+        env, monkeypatch):
+    # Local dev publishes the port directly: a client-supplied
+    # X-Forwarded-For must not choose its rate-limit bucket.
+    monkeypatch.setenv('AGENT_API_KEY_RATE_LIMIT_PER_MINUTE', '2')
+    monkeypatch.delenv('TRUST_PROXY_HEADERS', raising=False)
+    client = env['client']
+    for forwarded_for in ('203.0.113.7', '203.0.113.8'):
+        assert client.get(
+            '/budget',
+            headers={'X-Api-Key': 'read-key',
+                     'X-Forwarded-For': forwarded_for},
+        ).status_code == 200
+    assert client.get(
+        '/budget',
+        headers={'X-Api-Key': 'read-key',
+                 'X-Forwarded-For': '203.0.113.9'},
+    ).status_code == 429
+    # Only the direct peer address is forwarded upstream.
+    assert set(env['api_key_client_ips']) == {'127.0.0.1'}
+
+
+def test_api_key_robot_service_rate_limit_surfaces_as_429(
+        env, monkeypatch):
+    # robot-service's per-client invalid-key bucket exhausted:
+    # the agent API must say rate_limited, not 503 unavailable.
+    def rate_limited(key, client_ip=None):
+        raise robot_client.RobotServiceError(
+            'robot-service returned 429', status=429, retry_after=42)
+
+    monkeypatch.setattr(
+        robot_client, 'get_api_key_user', rate_limited)
+    resp = env['client'].get(
+        '/budget', headers={'X-Api-Key': 'bad-key'})
+    assert resp.status_code == 429
+    assert resp.get_json()['error']['code'] == 'rate_limited'
+    assert resp.get_json()['error']['retry_after'] == 42
+    assert resp.headers['Retry-After'] == '42'
 
 
 def test_optional_scoped_claims_forwarding_rate_limited(env, monkeypatch):
