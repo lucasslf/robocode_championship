@@ -27,30 +27,44 @@ export function SiteNav({ user }: { user: NavUser }) {
   );
 
   return (
-    <nav aria-label="Primary">
-      {link("/", "Standings")}
-      {link("/help", "Help")}
-      {user ? (
-        <>
-          {link("/robots", "My robots")}
-          {link("/ladders", "My ladders")}
-          {link("/account", "Account")}
-          {user.role === "admin" ? link("/admin", "Admin") : null}
-          <span className="muted nav-user">
-            {user.username} ({user.role})
-          </span>
-          <form action={logoutAction}>
-            <SubmitButton className="button secondary" pendingLabel="Logging out…">
-              Log out
-            </SubmitButton>
-          </form>
-        </>
-      ) : (
-        <>
-          {link("/login", "Log in")}
-          {link("/register", "Register")}
-        </>
-      )}
+    <nav aria-label="Primary" className="site-nav">
+      {/* Public menus first, then the logged-in-only menus. */}
+      <div className="nav-group nav-group-primary">
+        {link("/", "Standings")}
+        {user ? (
+          <>
+            {link("/robots", "My robots")}
+            {link("/ladders", "My ladders")}
+            {link("/account", "Account")}
+            {user.role === "admin" ? link("/admin", "Admin") : null}
+          </>
+        ) : null}
+      </div>
+      {/* Help and the auth actions always come last, in their own
+          group pinned to the right (see .nav-group-utility). */}
+      <div className="nav-group nav-group-utility">
+        {link("/help", "Help")}
+        {user ? (
+          <>
+            <span className="muted nav-user">
+              {user.username} ({user.role})
+            </span>
+            <form action={logoutAction}>
+              <SubmitButton
+                className="button secondary"
+                pendingLabel="Logging out…"
+              >
+                Log out
+              </SubmitButton>
+            </form>
+          </>
+        ) : (
+          <>
+            {link("/login", "Log in")}
+            {link("/register", "Register")}
+          </>
+        )}
+      </div>
     </nav>
   );
 }

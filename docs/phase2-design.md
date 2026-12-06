@@ -19,16 +19,21 @@ deferred to slice 2 rather than invented here. No implementation
 beyond slice 1 is authorized by this document alone.
 
 **Kill-switch:** `PHASE2_ROBOTS_ENABLED` (default `false`, wired
-to battle-runner in compose) gates every Phase 2 path. While off —
+to battle-runner and robot-service in compose) gates every
+Phase 2 path. Phase 1.5 (docs/phase-1.5-agentic.md) added the
+robot-service upload check: a language/runtime/protocol_version
+declaration beyond java/jvm/no-protocol is rejected with
+`403 phase2_robots_disabled` while off. While off —
 including unset or invalid values, which fail closed — every
 public entry point of the slice-1 protocol package (frame codec,
 message codec, intent gate, version negotiation) refuses with
 `IllegalStateException`, so no Phase 2 path is reachable and
 Phase 1 behaviour is unchanged. Enabling it today only unblocks
-that codec surface; it does not wire Phase 2 into battles,
-uploads, or scheduling. Each later slice must check this same
-flag in its own service before adding a Phase 2 path there
-(upload acceptance in robot-service, scheduling in
+that codec surface and storing a protocol_version declaration
+on a Java jar; it does not wire Phase 2 into battles or
+scheduling, and non-Java uploads stay rejected. Each later
+slice must check this same flag in its own service before
+adding a Phase 2 path there (scheduling in
 championship-service, supervisor spawn in battle-runner), the
 supervisor must pass `PHASE2_ROBOTS_ENABLED=true` explicitly into
 a robot sandbox only when enabled (the scrubbed sandbox

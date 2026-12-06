@@ -33,6 +33,11 @@ MAX_RESPONSE_BYTES = 8 * 1024 * 1024
 
 
 def _get_json(path, headers=None):
+    data, _headers = _get_json_with_headers(path, headers=headers)
+    return data
+
+
+def _get_json_with_headers(path, headers=None):
     request = urllib.request.Request(
         f'{_base_url()}{path}',
         headers={'Accept': 'application/json', **(headers or {})})
@@ -42,10 +47,11 @@ def _get_json(path, headers=None):
             if len(body) > MAX_RESPONSE_BYTES:
                 raise RobotServiceError(
                     'robot-service response too large')
-            return json.loads(body.decode('utf-8'))
+            return (json.loads(body.decode('utf-8')),
+                    response.headers)
     except urllib.error.HTTPError as error:
         if error.code == 404:
-            return None
+            return None, error.headers
         raise RobotServiceError(
             f'robot-service returned {error.code}',
             status=error.code) from error
@@ -56,34 +62,96 @@ def _get_json(path, headers=None):
         raise RobotServiceError('robot-service is unavailable') from error
 
 
+# Robot-service catalog pagination bounds: one page is at most
+# PAGE_LIMIT rows; callers that need the whole catalog page
+# through. MAX_PAGES is a runaway guard (100k rows), far above
+# any legitimate catalog, so a wedged peer cannot loop forever.
+PAGE_LIMIT = 200
+MAX_PAGES = 500
+MAX_BATCH_IDS = 200
+
+
+def _get_all_pages(path, missing_ok=False):
+    """Every row of a paginated robot-service list endpoint.
+
+    Fails closed: a malformed page, an empty page before the
+    advertised X-Total-Count is reached, or a page-fetch error
+    raises RobotServiceError instead of returning a partial
+    list (a partial membership sync would deactivate the
+    robots it failed to see)."""
+    rows = []
+    seen_ids = set()
+    offset = 0
+    for _page in range(MAX_PAGES):
+        separator = '&' if '?' in path else '?'
+        data, headers = _get_json_with_headers(
+            f'{path}{separator}limit={PAGE_LIMIT}&offset={offset}')
+        if data is None and missing_ok and offset == 0:
+            return []
+        if not isinstance(data, list):
+            raise RobotServiceError(
+                'robot-service returned a malformed list')
+        for row in data:
+            row_id = row.get('id') if isinstance(row, dict) else None
+            if row_id is not None:
+                if row_id in seen_ids:
+                    continue
+                seen_ids.add(row_id)
+            rows.append(row)
+        offset += len(data)
+        total = None
+        raw_total = headers.get('X-Total-Count') if headers else None
+        if raw_total is not None:
+            try:
+                total = int(raw_total)
+            except ValueError:
+                total = None
+        if total is not None:
+            if offset >= total:
+                return rows
+            if not data:
+                raise RobotServiceError(
+                    'robot-service returned an incomplete list')
+        elif len(data) < PAGE_LIMIT:
+            return rows
+    raise RobotServiceError(
+        'robot-service list exceeds the pagination bound')
+
+
 def get_robots(robot_ids):
-    """Live robots by id (soft-deleted robots are hidden upstream)."""
+    """Live robots by id (soft-deleted robots are hidden upstream).
+
+    Chunked at the server's batch bound so a large id list can
+    never be rejected (or silently truncated) upstream."""
     if not robot_ids:
         return []
-    joined = ','.join(str(robot_id) for robot_id in robot_ids)
-    data = _get_json(f'/robots/{joined}')
-    if data is None:
-        return []
-    return data if isinstance(data, list) else [data]
+    ids = [str(robot_id) for robot_id in robot_ids]
+    robots = []
+    for start in range(0, len(ids), MAX_BATCH_IDS):
+        chunk = ids[start:start + MAX_BATCH_IDS]
+        data = _get_json(f"/robots/{','.join(chunk)}")
+        if data is None:
+            continue
+        robots.extend(data if isinstance(data, list) else [data])
+    return robots
 
 
 def list_robots():
     """All live robots (public-ladder membership sync, slice 6).
 
-    A non-list 200 is a malformed upstream reply, not an empty
-    ladder: returning [] would deactivate every membership, so
-    raise and let callers keep the stored memberships instead.
+    Pages through the bounded catalog endpoint. A malformed or
+    partial reply raises instead of returning a short list:
+    returning [] (or a first page) would deactivate every
+    membership past it, so callers keep the stored memberships.
     """
-    data = _get_json('/robots/')
-    if not isinstance(data, list):
-        raise RobotServiceError(
-            'robot-service returned a malformed robot list')
-    return data
+    return _get_all_pages('/robots/')
 
 
 def get_versions(robot_id):
-    data = _get_json(f'/robots/{robot_id}/versions')
-    return data if isinstance(data, list) else []
+    """All versions of one robot, paging through the bounded
+    versions endpoint. A 404 (unknown/deleted robot) is []."""
+    return _get_all_pages(
+        f'/robots/{robot_id}/versions', missing_ok=True)
 
 
 def get_current_user(token):
@@ -114,5 +182,5 @@ def get_api_key_user(api_key):
     if not user or data.get('auth_method') != 'api_key':
         raise RobotServiceError(
             'robot-service returned no api-key user', status=401)
-    scopes = data.get('api_key_scopes')
+    scopes = data.get('scopes')
     return user, scopes if isinstance(scopes, list) else []

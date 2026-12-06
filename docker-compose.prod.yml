@@ -101,6 +101,10 @@ services:
             # (docs/public-launch-checklist.md section 3). Web UI
             # follows via GET /auth/registration-config.
             - REGISTRATION_INVITE_REQUIRED=${REGISTRATION_INVITE_REQUIRED:-true}
+            # Phase 2 kill-switch (default false): upload-side
+            # gate for Phase 2 runtime declarations, same flag
+            # as battle-runner (docs/phase-1.5-agentic.md).
+            - PHASE2_ROBOTS_ENABLED=${PHASE2_ROBOTS_ENABLED:-false}
             # Claim/correction/takedown contact (email or https
             # URL); empty = unpublished launch gate. Web UI reads
             # it via GET /auth/contact-config.
@@ -149,6 +153,14 @@ services:
             - PRIVATE_LADDER_MAX_PENDING_GLOBAL=${PRIVATE_LADDER_MAX_PENDING_GLOBAL:-512}
             - PRIVATE_LADDER_DAILY_ROUND_BUDGET_PER_USER=${PRIVATE_LADDER_DAILY_ROUND_BUDGET_PER_USER:-25000}
             - PRIVATE_LADDER_DAILY_ROUND_BUDGET_GLOBAL=${PRIVATE_LADDER_DAILY_ROUND_BUDGET_GLOBAL:-100000}
+            # Bounded retry for private-ladder battles that fail
+            # before starting (transient infra only; defaults
+            # match the code). Stale = no result/failure signal
+            # for that long, treated as a lost battle.
+            - PRIVATE_LADDER_BATTLE_MAX_ATTEMPTS=${PRIVATE_LADDER_BATTLE_MAX_ATTEMPTS:-3}
+            - PRIVATE_LADDER_BATTLE_RETRY_BACKOFF_SECONDS=${PRIVATE_LADDER_BATTLE_RETRY_BACKOFF_SECONDS:-60}
+            - PRIVATE_LADDER_BATTLE_RETRY_INTERVAL_SECONDS=${PRIVATE_LADDER_BATTLE_RETRY_INTERVAL_SECONDS:-60}
+            - PRIVATE_LADDER_BATTLE_STALE_MINUTES=${PRIVATE_LADDER_BATTLE_STALE_MINUTES:-720}
         ports: !override []
         volumes: !override
             - championship-data:/data
@@ -172,6 +184,7 @@ services:
             - JAVA_TOOL_OPTIONS=-Xms256m -Xmx1g
             - RECORDING_RETENTION_KEEP_DAYS=${RECORDING_RETENTION_KEEP_DAYS:-30}
             - RECORDING_RETENTION_MAX_RECORDINGS=${RECORDING_RETENTION_MAX_RECORDINGS:-500}
+            - RECORDING_RETENTION_MAX_PROTECTED_RECORDINGS=${RECORDING_RETENTION_MAX_PROTECTED_RECORDINGS:-2000}
             - RECORDING_QUARANTINE_KEEP_DAYS=${RECORDING_QUARANTINE_KEEP_DAYS:-90}
             - RECORDING_QUARANTINE_MAX_RECORDINGS=${RECORDING_QUARANTINE_MAX_RECORDINGS:-100}
             - RECORDING_CACHE_MAX_BYTES=${RECORDING_CACHE_MAX_BYTES:-67108864}

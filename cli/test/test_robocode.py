@@ -77,7 +77,7 @@ class FakeServices:
                         'user': {'id': USER_ID, 'username': 'agent',
                                  'role': 'player'},
                         'auth_method': 'api_key',
-                        'api_key_scopes': ['battles:read',
+                        'scopes': ['battles:read',
                                            'battles:write']})
                 if path == '/robots/' and method == 'GET':
                     return self._reply(200, [
@@ -364,6 +364,158 @@ def test_robot_init_rejects_invalid_names(capsys, tmp_path):
         '--dir', str(tmp_path / 'y'))
     assert code == 1
     assert json.loads(err)['error']['code'] == 'invalid_package_name'
+
+
+def test_robot_upload_runtime_declaration_forwarded_only_when_given(
+        services, capsys, tmp_path, monkeypatch):
+    monkeypatch.setenv('ROBOCODE_API_KEY', 'good-key')
+    jar = tmp_path / 'Mine.jar'
+    jar.write_bytes(b'PK\x03\x04 fake jar')
+
+    # Default upload: no declaration fields (Phase 1 request).
+    code, _, err = run(
+        capsys, 'robot', 'upload', str(jar), '--ai-built', '--json')
+    assert code == 0, err
+    post = [r for r in services.requests
+            if r['path'] == '/robots/' and r['method'] == 'POST'][0]
+    assert b'name="language"' not in post['body']
+    assert b'name="protocol_version"' not in post['body']
+
+    # Explicit declaration is forwarded verbatim; the server
+    # owns validation and the PHASE2_ROBOTS_ENABLED gate.
+    code, _, err = run(
+        capsys, 'robot', 'upload', str(jar), '--ai-built',
+        '--language', 'python', '--runtime', 'python',
+        '--protocol-version', '1.0', '--json')
+    assert code == 0, err
+    post = [r for r in services.requests
+            if r['path'] == '/robots/' and r['method'] == 'POST'][1]
+    assert b'name="language"' in post['body']
+    assert b'python' in post['body']
+    assert b'name="runtime"' in post['body']
+    assert b'name="protocol_version"' in post['body']
+    assert b'1.0' in post['body']
+
+    # Version uploads carry it too.
+    code, _, err = run(
+        capsys, 'robot', 'upload', str(jar),
+        '--robot-id', ROBOT_ID, '--language', 'java',
+        '--runtime', 'jvm', '--json')
+    assert code == 0, err
+    post = [r for r in services.requests
+            if r['path'] == f'/robots/{ROBOT_ID}/versions'][0]
+    assert b'name="language"' in post['body']
+
+
+def test_robot_init_language_flag(capsys, tmp_path):
+    target = tmp_path / 'PyBot'
+    code, _, err = run(
+        capsys, 'robot', 'init', 'PyBot', '--language', 'python',
+        '--dir', str(target), '--json')
+    assert code == 1
+    assert json.loads(err)['error']['code'] == \
+        'unsupported_robot_language'
+    assert not target.exists()
+
+    code, out, err = run(
+        capsys, 'robot', 'init', 'JavaBot', '--language', 'java',
+        '--dir', str(tmp_path / 'JavaBot'), '--json')
+    assert code == 0, err
+    body = json.loads(out)
+    assert body['language'] == 'java'
+    assert body['runtime'] == 'jvm'
+
+
+def test_usage_errors_are_json(capsys):
+    with pytest.raises(SystemExit) as excinfo:
+        cli.main(['bogus'])
+    assert excinfo.value.code == 2
+    captured = capsys.readouterr()
+    assert captured.out == ''
+    assert json.loads(captured.err)['error']['code'] == 'usage_error'
+
+
+def test_silently_ignored_flags_are_usage_errors(
+        services, capsys, tmp_path, monkeypatch):
+    monkeypatch.setenv('ROBOCODE_API_KEY', 'good-key')
+    jar = tmp_path / 'Mine.jar'
+    jar.write_bytes(b'PK\x03\x04 fake jar')
+    # Declaration/name with --robot-id would be ignored server-side.
+    code, _, err = run(
+        capsys, 'robot', 'upload', str(jar),
+        '--robot-id', ROBOT_ID, '--ai-built')
+    assert code == 2
+    assert json.loads(err)['error']['code'] == 'usage_error'
+    # --sample with --vs would be ignored.
+    code, _, err = run(
+        capsys, 'battle', 'run', '--robot', ROBOT_ID,
+        '--vs', OPPONENT_ID, '--sample', '3')
+    assert code == 2
+    assert json.loads(err)['error']['code'] == 'usage_error'
+    # Out-of-range values fail locally, not as a server round-trip.
+    code, _, err = run(
+        capsys, 'battle', 'run', '--robot', ROBOT_ID,
+        '--vs-ladder', 'human', '--sample', '99')
+    assert code == 2
+    assert 'between 1 and 10' in json.loads(err)['error']['message']
+
+
+def test_auth_login_reports_missing_scopes(services, capsys):
+    # Fake /auth/me grants battles:* only, so robots:write is missing.
+    code, out, _ = run(capsys, 'auth', 'login', '--api-key', 'good-key',
+                       '--json')
+    assert code == 0
+    body = json.loads(out)
+    assert body['missing_scopes'] == ['robots:write']
+    assert 'missing_scopes' not in body.get('warning', '')
+
+
+def test_robot_init_next_steps_point_at_built_jar(capsys, tmp_path):
+    target = tmp_path / 'MyBot'
+    code, out, err = run(
+        capsys, 'robot', 'init', 'MyBot', '--dir', str(target),
+        '--json')
+    assert code == 0, err
+    steps = json.loads(out)['next_steps']
+    assert steps[0] == f'cd {target} && sh build.sh'
+    assert f'{target}/MyBot_1.0.jar' in steps[1]
+    assert './cli/robocode.py' in steps[1]
+
+def test_usage_errors_are_json_with_json_flag(capsys):
+    # Agents parse stderr as {"error": {...}}; argparse prose for a
+    # typo'd command or a missing flag would break that contract.
+    for argv in (['nonsense', '--json'], ['battle', 'run', '--json']):
+        with pytest.raises(SystemExit) as excinfo:
+            cli.main(argv)
+        assert excinfo.value.code == 2
+        err = capsys.readouterr().err
+        assert json.loads(err)['error']['code'] == 'usage_error'
+
+
+def test_robot_list_pages_through_bounded_catalog():
+    """Catalog pages are bounded server-side; the CLI must walk
+    limit/offset instead of showing only the first page."""
+    all_robots = [{'id': str(i), 'name': f'Bot{i}'}
+                  for i in range(201)]
+    calls = []
+
+    class StubClient:
+        robot_url = 'http://robot-service'
+
+        def request(self, base_url, method, path, **kwargs):
+            calls.append(path)
+            query = dict(
+                pair.split('=', 1)
+                for pair in path.split('?', 1)[1].split('&'))
+            offset = int(query['offset'])
+            limit = int(query['limit'])
+            assert limit == 200
+            return all_robots[offset:offset + limit]
+
+    robots = cli._list_all_robots(StubClient())
+    assert robots == all_robots
+    assert len(calls) == 2
+    assert 'offset=200' in calls[1]
 
 
 def test_upload_timeout_retries_with_same_idempotency_key(

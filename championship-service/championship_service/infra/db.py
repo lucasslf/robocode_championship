@@ -22,6 +22,13 @@ def init_db(app):
     url = os.environ.get('CHAMPIONSHIP_DATABASE_URL', DEFAULT_DATABASE_URL)
     app.config['SQLALCHEMY_DATABASE_URI'] = url
     app.config.setdefault('SQLALCHEMY_TRACK_MODIFICATIONS', False)
+    if make_url(url).get_backend_name() == 'sqlite':
+        # Quota anchor locks (infra.leader_lock.lock_anchor) make
+        # writers queue on the SQLite write lock; give them time
+        # to wait out a locked section instead of failing with
+        # "database is locked" at the driver's 5s default.
+        app.config.setdefault('SQLALCHEMY_ENGINE_OPTIONS', {
+            'connect_args': {'timeout': 30}})
     _ensure_sqlite_directory(url)
     db.init_app(app)
     # Import models so create_all sees them.

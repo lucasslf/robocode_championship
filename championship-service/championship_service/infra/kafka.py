@@ -50,6 +50,22 @@ def _await_delivery(future, event_name):
         raise
 
 
+def _partition_key(value):
+    """Kafka key for an event, or None for the default partitioner.
+
+    BattleCreated is keyed by battle_id so every attempt of one
+    battle lands on the same battles-topic partition (and thus
+    the same runner replica): the runner's attempt fencing and
+    dedupe are per-process, and a retry delivered to a different
+    replica than a still-queued original could run the battle
+    twice. Lifecycle events stay unkeyed on their single-partition
+    topic.
+    """
+    if getattr(value, 'event', None) == 'BattleCreated':
+        return str(value.battle_id).encode('utf-8')
+    return None
+
+
 class ChampionshipKafkaProducer(KafkaProducer):
     def __init__(self):
         super().__init__(
@@ -70,7 +86,8 @@ class ChampionshipKafkaProducer(KafkaProducer):
         # Sign the exact payload bytes (issue #83); consumers
         # verify the headers before acting on the event.
         payload = dumps(value).encode('utf-8')
-        future = super().send(topic, value=payload,
+        future = super().send(topic, key=_partition_key(value),
+                              value=payload,
                               headers=sign_headers(payload))
         return _await_delivery(
             future, getattr(value, 'event', type(value).__name__))
@@ -107,3 +124,8 @@ def init_championship_event_listening(app):
     from championship_service.domain.public_ladders import (
         init_scheduler_loop)
     init_scheduler_loop(app, championship_message_sender)
+    # Private-ladder battle retry sweeper; leader-locked, period
+    # PRIVATE_LADDER_BATTLE_RETRY_INTERVAL_SECONDS (0 disables).
+    from championship_service.domain.private_ladder_retries import (
+        init_retry_loop)
+    init_retry_loop(app, championship_message_sender)

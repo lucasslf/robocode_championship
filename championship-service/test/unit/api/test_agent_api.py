@@ -2,6 +2,7 @@
 import base64
 import hashlib
 import json
+import threading
 import time
 from datetime import timezone
 from uuid import UUID, uuid4
@@ -61,8 +62,12 @@ def _robot(name, owner_id=OWNER_ID, allowed=True):
 
 
 @pytest.fixture()
-def env(monkeypatch):
-    monkeypatch.setenv('CHAMPIONSHIP_DATABASE_URL', 'sqlite://')
+def env(monkeypatch, tmp_path):
+    # File-backed like prod: in-memory SQLite is per-connection,
+    # so threaded requests would each see a different database.
+    monkeypatch.setenv(
+        'CHAMPIONSHIP_DATABASE_URL',
+        'sqlite:///' + str(tmp_path / 't.db'))
     monkeypatch.setenv('AUTH_VERIFY_PUBLIC_KEY', PUBLIC_KEY)
     flask_app = Flask(__name__)
     init_db(flask_app)
@@ -273,6 +278,37 @@ class TestBudget:
         assert resp.status_code == 429
         assert resp.get_json()['error']['code'] == 'budget_exceeded'
 
+    def test_concurrent_requests_cannot_both_pass_budget(
+            self, env, monkeypatch):
+        monkeypatch.setenv('AGENT_BATTLE_DAILY_BATTLE_BUDGET', '1')
+        barrier = threading.Barrier(2)
+        responses = [None, None]
+        errors = []
+
+        def run(index):
+            try:
+                barrier.wait(timeout=10)
+                responses[index] = env['app'].test_client().post(
+                    '/battles',
+                    json={'robot_id': env['mine']['id'],
+                          'opponent_id': env['opponent']['id']},
+                    headers={'X-Api-Key': 'write-key',
+                             'Idempotency-Key': f'race-key-{index}'})
+            except Exception as error:
+                errors.append(error)
+
+        threads = [threading.Thread(target=run, args=(i,))
+                   for i in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=30)
+        assert not errors, errors
+        assert sorted(r.status_code for r in responses) == [201, 429]
+        assert len(env['producer'].events) == 1
+        assert agent_battles.budget_snapshot(
+            OWNER_ID)['battles']['used'] == 1
+
     def test_pending_cap(self, env, monkeypatch):
         monkeypatch.setenv('AGENT_BATTLE_MAX_PENDING_PER_USER', '1')
         assert _post(env).status_code == 201
@@ -372,9 +408,16 @@ def test_openapi_spec(env):
     assert resp.status_code == 200
     spec = resp.get_json()
     assert spec['openapi'].startswith('3.')
-    assert {'/battles', '/battles/{battle_id}', '/budget'} <= \
-        set(spec['paths'])
+    # Canonical paths are the /api/v1 aliases the CLI pins.
+    assert {'/api/v1/battles', '/api/v1/battles/{battle_id}',
+            '/api/v1/budget'} <= set(spec['paths'])
     assert 'ApiKeyAuth' in spec['components']['securitySchemes']
+    post = spec['paths']['/api/v1/battles']['post']
+    rounds = post['requestBody']['content']['application/json'][
+        'schema']['properties']['rounds']
+    assert rounds['maximum'] == agent_battles.max_rounds()
+    assert {'400', '401', '403', '404', '409', '429', '503'} <= \
+        set(post['responses'])
 
 
 def test_api_key_probing_rate_limited(env, monkeypatch):

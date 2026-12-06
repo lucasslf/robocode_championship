@@ -71,6 +71,7 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
             <Link href="/help#claim-takedown">
               Legacy robot claim / takedown
             </Link>
+            <a href="/llms.txt">For agents (llms.txt)</a>
             {contact ? (
               <a href={supportContactHref(contact)}>{contact}</a>
             ) : null}

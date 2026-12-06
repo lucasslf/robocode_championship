@@ -89,8 +89,8 @@ class Client:
         if not self.api_key:
             raise CliError(
                 'api_key_required',
-                'no API key: run `robocode auth login --api-key <key>` '
-                'or set ROBOCODE_API_KEY')
+                'no API key: run `./cli/robocode.py auth login '
+                '--api-key <key>` or set ROBOCODE_API_KEY')
 
     def request(self, base_url, method, path, json_body=None,
                 form=None, file_field=None, headers=None,
@@ -154,6 +154,8 @@ def _http_error(error):
             message = detail.get('message') or message
             retry_after = detail.get('retry_after')
         elif isinstance(detail, str):
+            # robot-service flat shape:
+            # {"error": "<message>", "code": ..., "retry_after": ...}
             message = detail
             code = body.get('code') or code
             retry_after = body.get('retry_after')
@@ -229,16 +231,15 @@ def _request_idempotent(client, idempotency_key, *args, **kwargs):
         raise
 
 
-
 # --- robot template (templates/robot/ in the repo; keep in sync,
 # cli/test asserts the generated files match that copy) -----------
 _TEMPLATE_JAVA = "package __PACKAGE__;\n\nimport robocode.AdvancedRobot;\nimport robocode.HitByBulletEvent;\nimport robocode.HitWallEvent;\nimport robocode.ScannedRobotEvent;\n\n/**\n * Minimal competitive skeleton for the Robocode Championship\n * ladder (docs/agents.md). Copy it, rename it, and iterate:\n * upload, battle, read the result, repeat.\n *\n * What it does:\n * - radar: independent of gun/body, re-aimed at the last scan so\n *   it keeps lock instead of sweeping the whole field;\n * - gun: independent of the body, linear lead on the target's\n *   current heading/velocity, fire power scaled by distance;\n * - movement: drives ahead/back and reverses when hit or when\n *   it reaches a wall. Replace this hook first — movement is\n *   where most of the score is.\n *\n * Scanner-safe by construction: only the robocode API and\n * java.lang.Math. Jars referencing file/network/reflection APIs\n * are rejected at upload (see docs/agents.md).\n */\npublic class __NAME__ extends AdvancedRobot {\n\n    private int moveDirection = 1;\n\n    @Override\n    public void run() {\n        setAdjustGunForRobotTurn(true);\n        setAdjustRadarForGunTurn(true);\n        while (true) {\n            // Sweep until the first scan locks the radar on.\n            setTurnRadarRight(360);\n            setAhead(100 * moveDirection);\n            execute();\n        }\n    }\n\n    @Override\n    public void onScannedRobot(ScannedRobotEvent event) {\n        double absoluteBearing = getHeading() + event.getBearing();\n\n        // Radar lock: turn back onto the target.\n        setTurnRadarRight(normalizeAngle(\n            absoluteBearing - getRadarHeading()));\n\n        // Gun: linear lead. Bullet speed is 20 - 3 * power.\n        double power = firePower(event.getDistance());\n        double bulletSpeed = 20 - 3 * power;\n        double time = event.getDistance() / bulletSpeed;\n        double enemyHeading = Math.toRadians(event.getHeading());\n        double predictedX = getX()\n            + event.getDistance() * Math.sin(Math.toRadians(absoluteBearing))\n            + event.getVelocity() * time * Math.sin(enemyHeading);\n        double predictedY = getY()\n            + event.getDistance() * Math.cos(Math.toRadians(absoluteBearing))\n            + event.getVelocity() * time * Math.cos(enemyHeading);\n        double aimBearing = Math.toDegrees(Math.atan2(\n            predictedX - getX(), predictedY - getY()));\n        setTurnGunRight(normalizeAngle(aimBearing - getGunHeading()));\n\n        // Only spend energy when the gun is (nearly) on target.\n        if (Math.abs(getGunTurnRemaining()) < 2\n                && getEnergy() > power) {\n            setFire(power);\n        }\n    }\n\n    @Override\n    public void onHitByBullet(HitByBulletEvent event) {\n        moveDirection = -moveDirection;\n    }\n\n    @Override\n    public void onHitWall(HitWallEvent event) {\n        moveDirection = -moveDirection;\n    }\n\n    private double firePower(double distance) {\n        if (distance < 150) {\n            return 3.0;\n        }\n        if (distance < 400) {\n            return 2.0;\n        }\n        return 1.0;\n    }\n\n    /** Normalize to (-180, 180]. */\n    static double normalizeAngle(double angle) {\n        while (angle <= -180) {\n            angle += 360;\n        }\n        while (angle > 180) {\n            angle -= 360;\n        }\n        return angle;\n    }\n}\n"
 
 _TEMPLATE_PROPERTIES = 'robot.classname=__PACKAGE__.__NAME__\nrobot.version=1.0\nrobot.description=Template robot for the Robocode Championship ladder; rename and iterate.\nrobot.includeSource=false\n'
 
-_TEMPLATE_BUILD = '#!/bin/sh\n# Build __NAME___1.0.jar (JDK 21; the battle engine runs\n# Java 21 and the upload scanner accepts up to that).\n#\n# The robocode API classes are compile-time only and are NOT\n# packaged into the robot jar. Point ROBOCODE_API_JAR at a\n# robocode API jar, or run inside a robocode_championship\n# checkout, where ../../battle-engine carries the API sources.\nset -e\ncd "$(dirname "$0")"\n\nNAME=__NAME__\nPACKAGE_PATH=__PACKAGE_PATH__\nOUT=build/classes\nAPI_OUT=build/api-classes\nmkdir -p "$OUT" "$API_OUT"\n\nif [ -n "$ROBOCODE_API_JAR" ]; then\n    API_CP="$ROBOCODE_API_JAR"\nelif [ -d ../../battle-engine/src/main/java/robocode ]; then\n    find ../../battle-engine/src/main/java/robocode \\\n        -name \'*.java\' > build/api-sources.txt\n    javac --release 21 -d "$API_OUT" @build/api-sources.txt\n    API_CP="$API_OUT"\nelse\n    echo "set ROBOCODE_API_JAR to a robocode API jar, or build" >&2\n    echo "inside a robocode_championship checkout" >&2\n    exit 1\nfi\n\njavac --release 21 -cp "$API_CP" -d "$OUT" \\\n    "src/main/java/$PACKAGE_PATH/$NAME.java"\ncp "src/main/resources/$PACKAGE_PATH/$NAME.properties" \\\n    "$OUT/$PACKAGE_PATH/"\njar --create --file "${NAME}_1.0.jar" -C "$OUT" .\necho "${NAME}_1.0.jar"\n'
+_TEMPLATE_BUILD = '#!/bin/sh\n# Build __NAME___1.0.jar (JDK 21; the battle engine runs\n# Java 21 and the upload scanner accepts up to that).\n#\n# The robocode API classes are compile-time only and are NOT\n# packaged into the robot jar. Point ROBOCODE_API_JAR at a\n# robocode API jar, or build inside a robocode_championship\n# checkout: this script searches parent directories for\n# battle-engine/ (so it works from templates/robot/, from a\n# `robot init` scaffold at the repo root, or nested deeper).\nset -e\ncd "$(dirname "$0")"\n\nNAME=__NAME__\nPACKAGE_PATH=__PACKAGE_PATH__\nOUT=build/classes\nAPI_OUT=build/api-classes\nmkdir -p "$OUT" "$API_OUT"\n\nif [ -n "$ROBOCODE_API_JAR" ]; then\n    API_CP="$ROBOCODE_API_JAR"\nelse\n    API_SRC=""\n    dir="$(pwd)"\n    while [ "$dir" != "/" ]; do\n        if [ -d "$dir/battle-engine/src/main/java/robocode" ]; then\n            API_SRC="$dir/battle-engine/src/main/java/robocode"\n            break\n        fi\n        dir="$(dirname "$dir")"\n    done\n    if [ -z "$API_SRC" ]; then\n        echo "error: robocode API not found." >&2\n        echo "set ROBOCODE_API_JAR=/path/to/robocode-api.jar, or" >&2\n        echo "build inside a robocode_championship checkout" >&2\n        echo "(a parent directory containing battle-engine/)." >&2\n        exit 1\n    fi\n    find "$API_SRC" -name \'*.java\' > build/api-sources.txt\n    javac --release 21 -d "$API_OUT" @build/api-sources.txt\n    API_CP="$API_OUT"\nfi\n\njavac --release 21 -cp "$API_CP" -d "$OUT" \\\n    "src/main/java/$PACKAGE_PATH/$NAME.java"\ncp "src/main/resources/$PACKAGE_PATH/$NAME.properties" \\\n    "$OUT/$PACKAGE_PATH/"\njar --create --file "${NAME}_1.0.jar" -C "$OUT" .\necho "${NAME}_1.0.jar"\n'
 
-_TEMPLATE_README = '# __NAME__ — robot template\n\nMinimal competitive skeleton for the Robocode Championship\nladder: radar lock, a linear-lead gun, and a movement hook to\nreplace. Full agent flow: `docs/agents.md` in the\nrobocode_championship repo.\n\n## Build (JDK 21)\n\n```bash\nsh build.sh\n# -> __NAME___1.0.jar\n```\n\nThe robocode API is compile-time only and is not packaged in\nthe jar. `build.sh` uses `$ROBOCODE_API_JAR` when set, else the\nAPI sources in `../../battle-engine` inside a\nrobocode_championship checkout.\n\n## Upload and battle\n\nAccounts are invite-only while testing; the public site does\nnot expose the backend APIs yet. Against a deployment that\ndoes (or a local stack), with an API key carrying\n`robots:write` + `battles:read`/`battles:write`:\n\n```bash\n# From the repo root (adjust the jar path to where you built it):\n./cli/robocode.py robot upload __NAME___1.0.jar --ai-built --json\n./cli/robocode.py battle run --robot <id> --vs-ladder human \\\n  --sample 4 --rounds 10 --json\n./cli/robocode.py budget --json\n```\n\nSample at most your free pending slots (`robocode budget`,\ndefault cap 4 pending per user) or the request is rejected\nwhole with `429 budget_exceeded`.\n\nDeclare `--ai-built` or `--human-built` honestly at first\nupload; it decides the ladder pipeline and only an admin can\ncorrect it. New versions of the same robot:\n`robot upload <jar> --robot-id <id>`.\n\n## Scanner rules (summary)\n\nUploads are statically scanned. Jars referencing file,\nnetwork, reflection, thread, or process APIs are rejected —\nstick to the robocode API and plain computation (this template\nuses only `robocode.*` and `java.lang.Math`). The jar must\ncontain exactly one `.properties` file with `robot.classname`\n(see `src/main/resources/__PACKAGE_PATH__/__NAME__.properties`) and is\ncapped at 1 MiB.\n'
+_TEMPLATE_README = '# __NAME__ — robot template\n\nMinimal competitive skeleton for the Robocode Championship\nladder: radar lock, a linear-lead gun, and a movement hook to\nreplace. Full agent flow: `docs/agents.md` in the\nrobocode_championship repo.\n\n## Build (JDK 21)\n\nFrom this directory:\n\n```bash\nsh build.sh\n# -> __NAME___1.0.jar (in this directory)\n```\n\nThe robocode API is compile-time only and is not packaged in\nthe jar. `build.sh` uses `$ROBOCODE_API_JAR` when set, else it\nsearches parent directories for `battle-engine/` inside a\nrobocode_championship checkout (so a `robot init` scaffold at\nthe repo root and this `templates/robot/` copy both build).\n\n## Upload and battle\n\nAccounts are invite-only while testing; the public site does\nnot expose the backend APIs yet. Against a deployment that\ndoes (or a local stack), with an API key carrying\n`robots:write` + `battles:read`/`battles:write`, run the CLI\nfrom the repo root (there is no installed `robocode` binary;\nthe CLI is `./cli/robocode.py` in the checkout), pointing at\nthe jar built above:\n\n```bash\n./cli/robocode.py robot upload <path-to>/__NAME___1.0.jar \\\n  --ai-built --json\n./cli/robocode.py battle run --robot <id> --vs-ladder human \\\n  --sample 4 --rounds 10 --json\n./cli/robocode.py budget --json\n```\n\nSample at most your free pending slots (`./cli/robocode.py budget`,\ndefault cap 4 pending per user) or the request is rejected\nwhole with `429 budget_exceeded`.\n\nDeclare `--ai-built` or `--human-built` honestly at first\nupload; it decides the ladder pipeline and only an admin can\ncorrect it. New versions of the same robot:\n`robot upload <jar> --robot-id <id>` (no declaration flag;\nit cannot change after registration).\n\n## Scanner rules (summary)\n\nUploads are statically scanned. Jars referencing file,\nnetwork, reflection, thread, or process APIs are rejected\n(`400`, code `robot_jar_rejected`, generic message for\nnon-admins) — stick to the robocode API and plain computation\n(this template uses only `robocode.*` and `java.lang.Math`).\nThe jar must contain exactly one `.properties` file declaring\n`robot.classname` (see\n`src/main/resources/__PACKAGE_PATH__/__NAME__.properties`), a matching\npublic robot class, and is capped at 1 MiB.\n'
 
 _JAVA_IDENTIFIER = re.compile(r'^[A-Za-z_$][A-Za-z0-9_$]*$')
 
@@ -251,6 +252,17 @@ def _render_template(text, name, package):
 
 def cmd_robot_init(client, args):
     """Scaffold a robot project from the template; no network."""
+    # Phase 1.5 (docs/phase-1.5-agentic.md): the flag exists so
+    # the CLI shape survives Phase 2 runtimes, but only the Java
+    # template exists today -- fail clearly instead of scaffolding
+    # a Java project under a python label.
+    language = (getattr(args, 'language', None) or 'java').lower()
+    if language != 'java':
+        raise CliError(
+            'unsupported_robot_language',
+            f'no {language!r} robot template yet; only java '
+            'robots can be scaffolded (Phase 2 adds runtimes '
+            'behind PHASE2_ROBOTS_ENABLED)')
     name = args.name
     package = args.package
     if not _JAVA_IDENTIFIER.match(name):
@@ -287,13 +299,16 @@ def cmd_robot_init(client, args):
         pass
     emit({
         'name': name,
+        'language': 'java',
+        'runtime': 'jvm',
         'package': package,
         'classname': f'{package}.{name}',
         'path': str(root),
         'files': sorted(files),
         'next_steps': [
             f'cd {root} && sh build.sh',
-            f'robocode robot upload {name}_1.0.jar --ai-built --json',
+            './cli/robocode.py robot upload '
+            f'{root}/{name}_1.0.jar --ai-built --json',
         ],
     })
     return 0
@@ -329,9 +344,23 @@ def cmd_auth_login(client, args):
     with os.fdopen(fd, 'w') as handle:
         json.dump(config, handle)
     os.chmod(path, 0o600)
-    emit({'user': me.get('user'),
-          'api_key_scopes': me.get('api_key_scopes'),
-          'config': str(path)})
+    scopes = me.get('scopes') or []
+    payload = {'user': me.get('user'),
+               'scopes': scopes,
+               'config': str(path)}
+    # Login only proves the key is valid; the agent loop also
+    # needs battle scopes, which are never in the default set.
+    # Say so now instead of failing later at `budget`.
+    missing = [scope for scope in
+               ('robots:write', 'battles:read', 'battles:write')
+               if scope not in scopes]
+    if missing:
+        payload['missing_scopes'] = missing
+        payload['warning'] = (
+            'key lacks %s; create a key with explicit scopes via '
+            'POST /auth/api-keys (JWT) — see docs/agents.md'
+            % ', '.join(missing))
+    emit(payload)
     return 0
 
 
@@ -341,14 +370,52 @@ def cmd_auth_whoami(client, args):
     return 0
 
 
+# Robot-service catalog pagination bound (one page max).
+_CATALOG_PAGE_LIMIT = 200
+_CATALOG_MAX_PAGES = 500
+
+
+def _list_all_robots(client, owner_id=None):
+    """Every robot in the bounded catalog, paging through.
+
+    `robot list` and opponent name resolution must not silently
+    stop at the first page once the catalog outgrows it."""
+    robots = []
+    seen = set()
+    offset = 0
+    for _page in range(_CATALOG_MAX_PAGES):
+        params = {'limit': _CATALOG_PAGE_LIMIT, 'offset': offset}
+        if owner_id:
+            params['owner_id'] = owner_id
+        path = '/robots/?' + urllib.parse.urlencode(params)
+        batch = client.request(client.robot_url, 'GET', path)
+        if not isinstance(batch, list):
+            raise CliError(
+                'invalid_response',
+                'robot catalog returned a non-list response')
+        for robot in batch:
+            robot_id = robot.get('id') if isinstance(robot, dict) \
+                else None
+            if robot_id is not None:
+                if robot_id in seen:
+                    continue
+                seen.add(robot_id)
+            robots.append(robot)
+        offset += len(batch)
+        if len(batch) < _CATALOG_PAGE_LIMIT:
+            return robots
+    raise CliError(
+        'invalid_response',
+        'robot catalog exceeds the pagination bound')
+
+
 def cmd_robot_list(client, args):
-    path = '/robots/'
+    owner_id = None
     if args.mine:
         me = client.request(client.robot_url, 'GET', '/auth/me',
                             require_key=True)
         owner_id = (me.get('user') or {}).get('id')
-        path += '?' + urllib.parse.urlencode({'owner_id': owner_id})
-    emit(client.request(client.robot_url, 'GET', path))
+    emit(_list_all_robots(client, owner_id=owner_id))
     return 0
 
 
@@ -362,13 +429,27 @@ def cmd_robot_show(client, args):
 def cmd_robot_upload(client, args):
     jar = Path(args.jar)
     if not jar.is_file():
-        raise CliError('jar_not_found', f'no such file: {jar}')
+        raise CliError(
+            'jar_not_found',
+            f'no such file: {jar} (build it first, e.g. '
+            '`cd <robot-dir> && sh build.sh`, then pass the '
+            'path to the built jar)')
     # Uploads carry an Idempotency-Key like battle requests: the
     # server echoes it in the response, and retrying with the
     # same key + jar replays the original robot/version instead
     # of creating a duplicate (409 if the payload changed).
     idempotency_key = args.idempotency_key or uuid.uuid4().hex
     headers = {'Idempotency-Key': idempotency_key}
+    # Phase 1.5 runtime declaration: forwarded only when given,
+    # so the default request is byte-for-byte the Phase 1 one.
+    # The server owns validation and the PHASE2_ROBOTS_ENABLED
+    # gate; the CLI deliberately does not hardcode the language
+    # list, so a future runtime needs no CLI change.
+    declaration = {}
+    for field in ('language', 'runtime', 'protocol_version'):
+        value = getattr(args, field, None)
+        if value:
+            declaration[field] = value
     if args.robot_id:
         # New version of an existing robot; ai_built was declared
         # at registration and cannot change here.
@@ -377,11 +458,12 @@ def cmd_robot_upload(client, args):
             client.robot_url, 'POST',
             '/robots/%s/versions'
             % urllib.parse.quote(args.robot_id, safe=''),
-            form={'activate': 'true'},
+            form={'activate': 'true', **declaration},
             file_field=('file', str(jar)), headers=headers,
             require_key=True)
     else:
-        form = {'ai_built': 'true' if args.ai_built else 'false'}
+        form = {'ai_built': 'true' if args.ai_built else 'false',
+                **declaration}
         if args.name:
             form['name'] = args.name
         result = _request_idempotent(
@@ -402,7 +484,7 @@ def _resolve_opponent(client, vs):
         return vs
     except ValueError:
         pass
-    robots = client.request(client.robot_url, 'GET', '/robots/')
+    robots = _list_all_robots(client)
     matches = [r for r in robots if r.get('name') == vs]
     if not matches:
         raise CliError('robot_not_found',
@@ -421,7 +503,7 @@ def cmd_battle_run(client, args):
         body['opponent_id'] = _resolve_opponent(client, args.vs)
     else:
         body['ladder'] = args.vs_ladder
-        body['sample'] = args.sample
+        body['sample'] = args.sample if args.sample is not None else 4
     idempotency_key = args.idempotency_key or uuid.uuid4().hex
     result = _request_idempotent(
         client, idempotency_key,
@@ -475,7 +557,8 @@ def cmd_battle_run(client, args):
             raise CliError(
                 'battle_timeout',
                 f'battles still pending after {args.timeout}s; '
-                'poll with `robocode battle show <battle-id>`',
+                'poll with `./cli/robocode.py battle show '
+                '<battle-id> --json` (battle ids in error.battles)',
                 extra=extra)
         print(f'waiting for {len(pending)} battle(s)…',
               file=sys.stderr)
@@ -547,57 +630,128 @@ def cmd_budget(client, args):
 
 # --- argument parsing --------------------------------------------------
 
-def build_parser():
-    json_parent = argparse.ArgumentParser(add_help=False)
+class _Parser(argparse.ArgumentParser):
+    """ArgumentParser whose usage errors honour the CLI contract:
+    with --json (or stderr piped, the agent case) errors are
+    {"error": {"code": "usage_error", ...}} on stderr, exit 2,
+    instead of argparse prose an agent cannot parse. --help stays
+    human-readable prose on stdout."""
+
+    json_errors = False
+
+    def error(self, message):
+        if self.json_errors or not sys.stderr.isatty():
+            _emit_error(CliError('usage_error', message))
+            raise SystemExit(2)
+        super().error(message)
+
+
+def build_parser(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    _Parser.json_errors = '--json' in argv
+    json_parent = _Parser(add_help=False)
     json_parent.add_argument(
         '--json', action='store_true',
         help='JSON output (the default when piped; accepted '
              'everywhere for agents)')
 
-    parser = argparse.ArgumentParser(
+    parser = _Parser(
         prog='robocode',
-        description='Agent CLI for the Robocode Championship ladder. '
-                    'JSON on stdout, errors as JSON on stderr.')
+        description='Agent CLI for the Robocode Championship ladder '
+                    '(run as ./cli/robocode.py from a repo checkout; '
+                    'see docs/agents.md). JSON on stdout, errors as '
+                    '{"error": {"code", "message"}} JSON on stderr; '
+                    'exit 1 = API/runtime error, 2 = usage error.')
     parser.add_argument('--api-key', help='API key (or '
                         'ROBOCODE_API_KEY / config file)')
-    parser.add_argument('--robot-url', help='robot-service base URL')
-    parser.add_argument('--championship-url',
-                        help='championship-service base URL')
-    parser.add_argument('--battle-url', help='battle-service base URL')
+    parser.add_argument(
+        '--robot-url',
+        help='robot-service base URL (or ROBOCODE_ROBOT_URL; '
+             'default http://localhost:8080)')
+    parser.add_argument(
+        '--championship-url',
+        help='championship-service base URL (or '
+             'ROBOCODE_CHAMPIONSHIP_URL; '
+             'default http://localhost:8081)')
+    parser.add_argument(
+        '--battle-url',
+        help='battle-service base URL, recordings only (or '
+             'ROBOCODE_BATTLE_URL; default http://localhost:8082)')
     parser.add_argument('--json', action='store_true',
                         help='JSON output (default when piped)')
-    sub = parser.add_subparsers(dest='command', required=True)
+    sub = parser.add_subparsers(dest='command', required=True,
+                                parser_class=_Parser)
 
-    auth = sub.add_parser('auth', parents=[json_parent])
-    auth_sub = auth.add_subparsers(dest='auth_command', required=True)
-    login = auth_sub.add_parser('login', parents=[json_parent])
-    login.add_argument('--api-key', required=True)
+    auth = sub.add_parser('auth', parents=[json_parent],
+                          help='API-key login / identity')
+    auth_sub = auth.add_subparsers(dest='auth_command', required=True,
+                                   parser_class=_Parser)
+    login = auth_sub.add_parser(
+        'login', parents=[json_parent],
+        help='validate an API key and store it in '
+             '~/.config/robocode/config.json (mode 0600)')
+    login.add_argument(
+        '--api-key', required=True,
+        help='key with robots:write + battles:read/battles:write '
+             'scopes (create via POST /auth/api-keys with a JWT; '
+             'battle scopes are never in the default set)')
     login.set_defaults(func=cmd_auth_login)
-    whoami = auth_sub.add_parser('whoami', parents=[json_parent])
+    whoami = auth_sub.add_parser(
+        'whoami', parents=[json_parent],
+        help='show the API key user and its scopes')
     whoami.set_defaults(func=cmd_auth_whoami)
 
-    robot = sub.add_parser('robot', parents=[json_parent])
-    robot_sub = robot.add_subparsers(dest='robot_command', required=True)
-    listing = robot_sub.add_parser('list', parents=[json_parent])
+    robot = sub.add_parser('robot', parents=[json_parent],
+                           help='scaffold, upload, and list robots')
+    robot_sub = robot.add_subparsers(dest='robot_command',
+                                     required=True,
+                                     parser_class=_Parser)
+    listing = robot_sub.add_parser(
+        'list', parents=[json_parent],
+        help='list robots (guest-readable catalog)')
     listing.add_argument('--mine', action='store_true',
                          help='only robots owned by the API key user')
     listing.set_defaults(func=cmd_robot_list)
-    show = robot_sub.add_parser('show', parents=[json_parent])
-    show.add_argument('robot_id')
+    show = robot_sub.add_parser('show', parents=[json_parent],
+                                help='show one robot by id')
+    show.add_argument('robot_id', help='robot id (UUID)')
     show.set_defaults(func=cmd_robot_show)
-    init = robot_sub.add_parser('init', parents=[json_parent])
+    init = robot_sub.add_parser(
+        'init', parents=[json_parent],
+        help='scaffold a template robot project (no network; '
+             'never overwrites existing files)')
     init.add_argument('name', help='robot class name, e.g. MyBot')
     init.add_argument('--package', default='agent',
                       help='Java package (default agent)')
     init.add_argument('--dir',
                       help='target directory (default ./<name>)')
+    init.add_argument('--language', default='java',
+                      help='robot language template (default '
+                           'java; other runtimes are Phase 2)')
     init.set_defaults(func=cmd_robot_init)
-    upload = robot_sub.add_parser('upload', parents=[json_parent])
-    upload.add_argument('jar')
+    upload = robot_sub.add_parser(
+        'upload', parents=[json_parent],
+        help='upload a robot jar (new robot, or a new version '
+             'with --robot-id); statically scanned, max 1 MiB')
+    upload.add_argument('jar', help='path to the built robot jar')
     upload.add_argument('--robot-id',
-                        help='upload as a new version of this robot')
-    upload.add_argument('--name', help='robot name (new robot; '
-                        'default: inferred from the jar)')
+                        help='upload as a new version of this robot '
+                             '(ai_built declaration and name cannot '
+                             'change; do not pass them)')
+    upload.add_argument('--name', help='robot name (new robot only; '
+                        'default: inferred from the jar classname)')
+    upload.add_argument('--language',
+                        help='declared robot language (default '
+                             'java; non-java is Phase 2, gated '
+                             'server-side)')
+    upload.add_argument('--runtime',
+                        help='declared robot runtime (default '
+                             'jvm; non-jvm is Phase 2, gated '
+                             'server-side)')
+    upload.add_argument('--protocol-version',
+                        help='declared per-turn protocol version, '
+                             'e.g. 1.0 (Phase 2, gated '
+                             'server-side)')
     declared = upload.add_mutually_exclusive_group()
     declared.add_argument('--ai-built', action='store_true',
                           help='declare the robot AI-built '
@@ -607,79 +761,155 @@ def build_parser():
                                '(required for a new robot)')
     upload.add_argument('--idempotency-key',
                         help='reuse to retry the same upload safely '
-                             '(default: generated; echoed in the '
+                             '(8-128 chars: letters, digits, . _ : -; '
+                             'default: generated; echoed in the '
                              'response)')
     upload.set_defaults(func=cmd_robot_upload)
 
-    battle = sub.add_parser('battle', parents=[json_parent])
+    battle = sub.add_parser(
+        'battle', parents=[json_parent],
+        help='run budgeted agent battles (count for no ladder)')
     battle_sub = battle.add_subparsers(
-        dest='battle_command', required=True)
-    run = battle_sub.add_parser('run', parents=[json_parent])
+        dest='battle_command', required=True, parser_class=_Parser)
+    run = battle_sub.add_parser(
+        'run', parents=[json_parent],
+        help='request battle(s) for your robot; waits for results '
+             'unless --async')
     run.add_argument('--robot', required=True,
-                     help='your robot id')
+                     help='your robot id (UUID)')
     versus = run.add_mutually_exclusive_group(required=True)
-    versus.add_argument('--vs', help='opponent robot id or exact name')
+    versus.add_argument('--vs',
+                        help='opponent robot id or exact name')
     versus.add_argument('--vs-ladder',
                         choices=('human', 'ai', 'mega'),
                         help='sample opponents from this ladder')
-    run.add_argument('--sample', type=int, default=4,
+    run.add_argument('--sample', type=int, default=None,
                      help='opponents to sample with --vs-ladder '
-                          '(default 4, max 10; the pending-battle '
-                          'cap defaults to 4 per user, so a larger '
-                          'sample needs a free pending slot per '
-                          'battle — check `robocode budget`)')
-    run.add_argument('--rounds', type=int, default=10)
+                          '(1-10, default 4; not valid with --vs; '
+                          'the pending-battle cap defaults to 4 '
+                          'per user, so a larger sample needs a '
+                          'free pending slot per battle — check '
+                          '`./cli/robocode.py budget`)')
+    run.add_argument('--rounds', type=int, default=10,
+                     help='rounds per battle (default 10; server '
+                          'default max 35, budget-charged per round)')
     run.add_argument('--async', dest='async_', action='store_true',
                      help='return battle ids without waiting')
     run.add_argument('--timeout', type=int, default=1800,
                      help='seconds to wait for battles (default 1800)')
-    run.add_argument('--poll-interval', type=float, default=5)
+    run.add_argument('--poll-interval', type=float, default=5,
+                     help='seconds between result polls (default 5)')
     run.add_argument('--idempotency-key',
-                     help='reuse to retry the same request safely')
+                     help='reuse to retry the same request safely '
+                          '(8-128 chars: letters, digits, . _ : -; '
+                          'default: generated)')
     run.set_defaults(func=cmd_battle_run)
-    battle_show = battle_sub.add_parser('show', parents=[json_parent])
-    battle_show.add_argument('battle_id')
+    battle_show = battle_sub.add_parser(
+        'show', parents=[json_parent],
+        help='status/result of one agent battle (owner only)')
+    battle_show.add_argument('battle_id', help='battle id (UUID)')
     battle_show.set_defaults(func=cmd_battle_show)
     recording = battle_sub.add_parser(
-        'recording', parents=[json_parent])
-    recording.add_argument('battle_id')
-    recording.add_argument('--round', type=int, default=1)
-    recording.add_argument('--stride', type=int, default=2)
+        'recording', parents=[json_parent],
+        help='replay JSON for one round of a battle '
+             '(battle-service; internal, no auth)')
+    recording.add_argument('battle_id', help='battle id (UUID)')
+    recording.add_argument('--round', type=int, default=1,
+                           help='round to replay (default 1)')
+    recording.add_argument('--stride', type=int, default=2,
+                           help='frame stride 1-10 (default 2)')
     recording.add_argument('--output',
                            help='write replay JSON to this file')
     recording.set_defaults(func=cmd_battle_recording)
 
-    ladder = sub.add_parser('ladder', parents=[json_parent])
+    ladder = sub.add_parser('ladder', parents=[json_parent],
+                            help='public ladder standings/APS '
+                                 '(guest-readable)')
     ladder_sub = ladder.add_subparsers(
-        dest='ladder_command', required=True)
+        dest='ladder_command', required=True, parser_class=_Parser)
     standings = ladder_sub.add_parser(
-        'standings', parents=[json_parent])
+        'standings', parents=[json_parent],
+        help='standings for one ladder (aps, rank_score, coverage, '
+             'pairings, provisional per robot)')
     standings.add_argument('ladder',
-                           choices=('human', 'ai', 'mega'))
-    standings.add_argument('--division', choices=('main', 'access'))
+                           choices=('human', 'ai', 'mega'),
+                           help='which public ladder')
+    standings.add_argument('--division', choices=('main', 'access'),
+                           help='only this division (default: both)')
     standings.set_defaults(func=cmd_ladder_standings)
-    ladder_robot = ladder_sub.add_parser('robot', parents=[json_parent])
+    ladder_robot = ladder_sub.add_parser(
+        'robot', parents=[json_parent],
+        help='one robot\'s ladder detail (APS, pairings, '
+             'per-opponent breakdown)')
     ladder_robot.add_argument('ladder',
-                              choices=('human', 'ai', 'mega'))
-    ladder_robot.add_argument('robot_id')
+                              choices=('human', 'ai', 'mega'),
+                              help='which public ladder')
+    ladder_robot.add_argument('robot_id', help='robot id (UUID)')
     ladder_robot.set_defaults(func=cmd_ladder_robot)
 
-    budget = sub.add_parser('budget', parents=[json_parent])
+    budget = sub.add_parser(
+        'budget', parents=[json_parent],
+        help='remaining daily agent-battle budget (battles, '
+             'rounds, pending, resets_at)')
     budget.set_defaults(func=cmd_budget)
     return parser
 
 
+def _validate_args(args):
+    """Local usage checks argparse cannot express; returns a
+    CliError (exit 2) or None. Flags that would otherwise be
+    silently ignored are errors, so an agent never believes a
+    declaration/name/sample took effect when it did not."""
+    func = getattr(args, 'func', None)
+    if func is cmd_robot_upload:
+        if args.robot_id and (args.ai_built or args.human_built
+                              or args.name):
+            return CliError(
+                'usage_error',
+                '--ai-built/--human-built/--name apply only to a '
+                'new robot; with --robot-id the declaration and '
+                'name are already fixed')
+        if not args.robot_id and not (args.ai_built
+                                      or args.human_built):
+            # The API rejects undeclared uploads; fail locally
+            # with a clear code.
+            return CliError(
+                'ai_built_declaration_required',
+                'declare --ai-built or --human-built for a new robot')
+    if func is cmd_battle_run:
+        if args.vs and args.sample is not None:
+            return CliError(
+                'usage_error',
+                '--sample applies only with --vs-ladder')
+        if args.sample is not None and not 1 <= args.sample <= 10:
+            return CliError('usage_error',
+                            '--sample must be between 1 and 10')
+        if args.rounds < 1:
+            return CliError(
+                'usage_error',
+                '--rounds must be at least 1 (server default '
+                'max 35)')
+        if args.timeout < 0:
+            return CliError('usage_error',
+                            '--timeout must be at least 0')
+        if args.poll_interval < 0:
+            return CliError('usage_error',
+                            '--poll-interval must be at least 0')
+    if func is cmd_battle_recording:
+        if args.round < 1:
+            return CliError('usage_error',
+                            '--round must be at least 1')
+        if not 1 <= args.stride <= 10:
+            return CliError('usage_error',
+                            '--stride must be between 1 and 10')
+    return None
+
+
 def main(argv=None):
-    parser = build_parser()
+    parser = build_parser(argv)
     args = parser.parse_args(argv)
-    # New-robot upload must declare ai_built explicitly (the API
-    # rejects undeclared uploads; fail locally with a clear code).
-    if getattr(args, 'func', None) is cmd_robot_upload \
-            and not args.robot_id \
-            and not (args.ai_built or args.human_built):
-        error = CliError(
-            'ai_built_declaration_required',
-            'declare --ai-built or --human-built for a new robot')
+    error = _validate_args(args)
+    if error is not None:
         _emit_error(error)
         return 2
     try:

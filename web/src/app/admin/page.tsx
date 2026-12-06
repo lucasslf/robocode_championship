@@ -27,6 +27,16 @@ import {
 
 export const metadata: Metadata = { title: "Admin" };
 
+const SAVED_MESSAGES: Record<string, string> = {
+  "1": "Done.",
+  "user-deactivated": "User deactivated; their robots were soft-deleted and API keys revoked.",
+  "user-reactivated": "User reactivated. Login is restored; deleted robots and revoked keys are not.",
+  "robot-deleted": "Robot soft-deleted. History is kept; it left listings and ladders.",
+  "robot-purged": "Robot hard-purged from robot-service.",
+  "ladder-deleted": "Private ladder deleted.",
+  "invite-revoked": "Invite code removed.",
+};
+
 function ConfirmDelete({
   label,
   warning,
@@ -123,41 +133,63 @@ export default async function AdminPage({
     notFound();
   }
 
-  let users;
-  let robots;
-  let championships;
-  let invites;
-  try {
-    [users, robots, championships, invites] = await Promise.all([
+  // Each section loads independently: one backend being down (say
+  // championship-service) must not block unrelated janitor work
+  // like issuing invites or resetting a password.
+  const [usersResult, robotsResult, championshipsResult, invitesResult] =
+    await Promise.allSettled([
       listAdminUsers(token),
       listAdminRobots(token),
       listAdminChampionships(token),
       listAdminInvites(token),
     ]);
-  } catch (caught) {
-    if (caught instanceof ApiError && caught.status === 403) {
-      notFound();
-    }
-    throw caught;
+  if (
+    usersResult.status === "rejected" &&
+    usersResult.reason instanceof ApiError &&
+    usersResult.reason.status === 403
+  ) {
+    notFound();
   }
+  const users = usersResult.status === "fulfilled" ? usersResult.value : null;
+  const robots = robotsResult.status === "fulfilled" ? robotsResult.value : null;
+  const championships =
+    championshipsResult.status === "fulfilled" ? championshipsResult.value : null;
+  const invites = invitesResult.status === "fulfilled" ? invitesResult.value : null;
 
   return (
     <div className="stack">
       <h1>Admin</h1>
       <p className="muted">
-        Janitor work: remove users, delete robots, clean up stale
-        stale private ladders.
+        Janitor work: deactivate users, reset passwords, delete
+        robots, clean up stale private ladders, and issue invite
+        codes.
+      </p>
+      <p className="row-actions">
+        <a href="#admin-users">Users{users ? ` (${users.length})` : ""}</a>{" "}
+        <a href="#admin-robots">Robots{robots ? ` (${robots.length})` : ""}</a>{" "}
+        <a href="#admin-ladders">
+          Private ladders{championships ? ` (${championships.length})` : ""}
+        </a>{" "}
+        <a href="#admin-invites">Invite codes{invites ? ` (${invites.length})` : ""}</a>
       </p>
       {error ? <p className="alert error" role="alert">{error}</p> : null}
-      {saved ? <p className="alert success" role="status">Done.</p> : null}
+      {saved && SAVED_MESSAGES[saved] ? (
+        <p className="alert success" role="status">{SAVED_MESSAGES[saved]}</p>
+      ) : null}
 
-      <section className="card">
-        <h2>Users</h2>
+      <section className="card" id="admin-users">
+        <h2>Users{users ? ` (${users.length})` : ""}</h2>
         <p className="muted">
           Deactivating keeps the account and battle history, but stops
           login immediately, revokes API keys, and soft-deletes the
           user&apos;s robots. Reactivating restores login only.
         </p>
+        {users === null ? (
+          <p className="alert error" role="alert">
+            Could not load users right now. Other sections below may
+            still work; reload to retry.
+          </p>
+        ) : (
           <ResponsiveTable label="Users">
 <table>
           <thead>
@@ -207,12 +239,18 @@ export default async function AdminPage({
             ))}
           </tbody>
         </table>
-</ResponsiveTable>
+          </ResponsiveTable>
+        )}
       </section>
 
-      <section className="card">
-        <h2>Robots</h2>
-        {robots.length === 0 ? (
+      <section className="card" id="admin-robots">
+        <h2>Robots{robots ? ` (${robots.length})` : ""}</h2>
+        {robots === null ? (
+          <p className="alert error" role="alert">
+            Could not load robots right now. Other sections may still
+            work; reload to retry.
+          </p>
+        ) : robots.length === 0 ? (
           <p className="muted">No robots.</p>
         ) : (
           <ResponsiveTable label="Robots">
@@ -261,9 +299,14 @@ export default async function AdminPage({
         )}
       </section>
 
-      <section className="card">
-        <h2>Private ladders</h2>
-        {championships.length === 0 ? (
+      <section className="card" id="admin-ladders">
+        <h2>Private ladders{championships ? ` (${championships.length})` : ""}</h2>
+        {championships === null ? (
+          <p className="alert error" role="alert">
+            Could not load private ladders right now. Other sections
+            may still work; reload to retry.
+          </p>
+        ) : championships.length === 0 ? (
           <p className="muted">None yet.</p>
         ) : (
           <ResponsiveTable label="Private ladders">
@@ -271,7 +314,6 @@ export default async function AdminPage({
             <thead>
               <tr>
                 <th scope="col">Name</th>
-                <th scope="col">Kind</th>
                 <th scope="col">Visibility</th>
                 <th scope="col">Status</th>
                 <th scope="col">Updated</th>
@@ -281,9 +323,10 @@ export default async function AdminPage({
             <tbody>
               {championships.map((championship) => (
                 <tr key={championship.id}>
-                  <td>{championship.name ?? "Unnamed"}</td>
                   <td>
-"Private ladder"
+                    <Link href={`/ladders/${championship.id}`}>
+                      {championship.name ?? "Unnamed"}
+                    </Link>
                   </td>
                   <td>{championship.visibility}</td>
                   <td>{championship.status}</td>
@@ -310,10 +353,15 @@ export default async function AdminPage({
         )}
       </section>
 
-      <section className="card">
-        <h2>Invite codes</h2>
+      <section className="card" id="admin-invites">
+        <h2>Invite codes{invites ? ` (${invites.length})` : ""}</h2>
         <AdminInviteForm />
-        {invites.length === 0 ? (
+        {invites === null ? (
+          <p className="alert error" role="alert">
+            Could not load existing invite codes right now. Creating
+            a new code above may still work; reload to retry.
+          </p>
+        ) : invites.length === 0 ? (
           <p className="muted">No invite codes yet.</p>
         ) : (
           <ResponsiveTable label="Invite codes">
@@ -342,8 +390,16 @@ export default async function AdminPage({
                     ) : (
                       <ConfirmDelete
                         action={revokeInviteAction.bind(null, invite.id)}
-                        label="Revoke invite"
-                        warning="Revoke this unused invite code?"
+                        label={
+                          invite.status === "expired"
+                            ? "Delete expired invite"
+                            : "Revoke invite"
+                        }
+                        warning={
+                          invite.status === "expired"
+                            ? "Delete this expired invite code?"
+                            : "Revoke this unused invite code? It will stop working immediately."
+                        }
                       />
                     )}
                   </td>

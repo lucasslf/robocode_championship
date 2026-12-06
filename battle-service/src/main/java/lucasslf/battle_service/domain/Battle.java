@@ -19,6 +19,10 @@ public class Battle {
     // BattleCreated. Null on older events / legacy robots.
     private final String robot1JarSha256;
     private final String robot2JarSha256;
+    // Private-ladder battle retry: 1-based attempt number. A
+    // bounded retry re-emits the same battle id with attempt+1;
+    // BattleManager fences on it (no reroll after start).
+    private final int attempt;
 
     public Battle(UUID id, UUID championshipId, UUID robot1, UUID robot2) {
         this(id, championshipId, robot1, robot2, null, null, null, null, null);
@@ -42,6 +46,16 @@ public class Battle {
                   String robot1Url, String robot2Url,
                   String robot1Name, String robot2Name, Integer rounds,
                   String robot1JarSha256, String robot2JarSha256) {
+        this(id, championshipId, robot1, robot2, robot1Url, robot2Url,
+                robot1Name, robot2Name, rounds, robot1JarSha256,
+                robot2JarSha256, 1);
+    }
+
+    public Battle(UUID id, UUID championshipId, UUID robot1, UUID robot2,
+                  String robot1Url, String robot2Url,
+                  String robot1Name, String robot2Name, Integer rounds,
+                  String robot1JarSha256, String robot2JarSha256,
+                  int attempt) {
         this.id = id;
         this.championshipId = championshipId;
         this.robot1 = robot1;
@@ -53,6 +67,7 @@ public class Battle {
         this.rounds = rounds;
         this.robot1JarSha256 = robot1JarSha256;
         this.robot2JarSha256 = robot2JarSha256;
+        this.attempt = Math.max(1, attempt);
     }
 
     @Override
@@ -107,5 +122,9 @@ public class Battle {
 
     public String getRobot2JarSha256() {
         return robot2JarSha256;
+    }
+
+    public int getAttempt() {
+        return attempt;
     }
 }

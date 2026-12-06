@@ -23,6 +23,7 @@ from robot_service.service.robot import (
     list_versions,
     list_versions_for_robots,
     parse_bool,
+    parse_runtime_declaration,
     update_robot,
     upload_fingerprint,
 )
@@ -34,6 +35,46 @@ logger = logging.getLogger(__name__)
 
 # Same key shape as POST /battles (championship-service agent API).
 _IDEMPOTENCY_KEY_RE = re.compile(r'^[A-Za-z0-9._:-]{8,128}$')
+
+# Bounded pagination for the guest-readable robot catalog. The
+# default page (100) covers the current catalog in one response,
+# so existing callers see the same bare JSON array as before;
+# larger catalogs page with ?limit=&offset= and read the total
+# from X-Total-Count. No request can pull an unbounded list:
+# limit is clamped to MAX_PAGE_LIMIT. Batch id reads share the
+# same bound (MAX_BATCH_IDS).
+DEFAULT_PAGE_LIMIT = 100
+MAX_PAGE_LIMIT = 200
+MAX_BATCH_IDS = 200
+
+
+def _pagination():
+    """(limit, offset) for a catalog list request.
+
+    Absent limit defaults to DEFAULT_PAGE_LIMIT (previously the
+    full list); an over-large limit is clamped, not rejected, so
+    a caller asking for "everything" still gets a bounded page.
+    Negative values keep the historical clamp to 0; non-integers
+    are a 400."""
+    try:
+        offset = max(0, int(request.args.get('offset', 0)))
+        raw_limit = request.args.get('limit')
+        limit = (DEFAULT_PAGE_LIMIT if raw_limit is None
+                 else max(0, int(raw_limit)))
+    except ValueError:
+        raise RobotError('limit/offset must be integers')
+    return min(limit, MAX_PAGE_LIMIT), offset
+
+
+def _paginated_response(data, total, limit, offset):
+    """Bare JSON array (backwards compatible) plus pagination
+    headers: X-Total-Count is the filtered total across all
+    pages; X-Limit/X-Offset echo the effective page."""
+    response = json_response(data)
+    response.headers['X-Total-Count'] = str(total)
+    response.headers['X-Limit'] = str(limit)
+    response.headers['X-Offset'] = str(offset)
+    return response
 
 
 def _upload_idempotency(kind, target_robot_id=None):
@@ -75,33 +116,27 @@ def handle_robot_error(error):
     if error.retry_after:
         body['retry_after'] = error.retry_after
     response = jsonify(body)
-    response.status_code = error.status
     if error.retry_after:
         response.headers['Retry-After'] = str(error.retry_after)
-    return response
+    return response, error.status
 
 
 @bp.route('/', methods=['GET'])
 def list_robots():
     # Guest-readable: public catalog/standings need robot names/owners.
+    # Bounded pagination: ?limit= (default 100, max 200) and
+    # ?offset=, applied in SQL; X-Total-Count carries the filtered
+    # total. Internal callers that need every robot (membership
+    # sync, web ladder picker, CLI) page through explicitly.
+    limit, offset = _pagination()
     ai_built = request.args.get('ai_built')
-    robots = get_robots(
+    robots, total = get_robots(
         owner_id=request.args.get('owner_id'),
         ai_built=parse_bool(ai_built, 'ai_built')
         if ai_built is not None else None,
+        limit=limit, offset=offset,
     )
-    # Optional pagination (#163); absent params keep the full list
-    # existing callers (membership sync, catalog) rely on.
-    try:
-        offset = max(0, int(request.args.get('offset', 0)))
-        limit = request.args.get('limit')
-        limit = None if limit is None else max(0, int(limit))
-    except ValueError:
-        raise RobotError('limit/offset must be integers')
-    if offset or limit is not None:
-        robots = robots[offset:offset + limit if limit is not None
-                        else None]
-    return json_response(robots)
+    return _paginated_response(robots, total, limit, offset)
 
 
 @bp.route('/', methods=['POST'])
@@ -114,6 +149,9 @@ def create_robot():
     _check_upload_rate_limit()
     try:
         _validate_new_robot_data(request.form, request.files)
+        # Phase 1.5 runtime declaration: reject a Phase 2
+        # declaration (gate off) before scanning/saving anything.
+        parse_runtime_declaration(request.form)
         # Resolve the owner first: owner assignment is an admin
         # operation and is refused for API-key auth before the jar
         # is even scanned (#147).
@@ -135,7 +173,8 @@ def create_robot():
         # generic 500 below instead of masquerading as bad input.
         logger.exception('invalid robot upload')
         raise RobotError(
-            'invalid robot jar or request data', status=400)
+            'invalid robot jar or request data', status=400,
+            code='robot_jar_rejected')
     except Exception:
         logger.exception('robot upload failed')
         raise RobotError('internal server error', status=500)
@@ -146,6 +185,9 @@ def create_robot():
 def robot_by_id(robot_id):
     if ',' in robot_id:
         robot_id = list(map(str.strip, robot_id.split(',')))
+        if len(robot_id) > MAX_BATCH_IDS:
+            raise RobotError(
+                f'at most {MAX_BATCH_IDS} robot ids per request')
     return json_response(get_robots_by_id(robot_id))
 
 
@@ -168,10 +210,15 @@ def remove_robot(robot_id):
 @bp.route('/versions', methods=['GET'])
 def versions_batch():
     # ?ids=<uuid>,<uuid> - one query for the new-ladder page
-    # instead of one request per robot (#163).
+    # instead of one request per robot (#163). Bounded batch:
+    # over MAX_BATCH_IDS ids is a 400, never a silently truncated
+    # result; callers chunk (the web tier does).
     ids = [value for value in
            request.args.get('ids', '').split(',') if value]
-    grouped = list_versions_for_robots(ids[:200])
+    if len(ids) > MAX_BATCH_IDS:
+        raise RobotError(
+            f'at most {MAX_BATCH_IDS} robot ids per request')
+    grouped = list_versions_for_robots(ids)
     return jsonify({robot_id: [version.serialize()
                                 for version in versions]
                     for robot_id, versions in grouped.items()})
@@ -179,7 +226,11 @@ def versions_batch():
 
 @bp.route('/<robot_id>/versions', methods=['GET'])
 def versions(robot_id):
-    return json_response(list_versions(robot_id))
+    # Same bounded pagination as the catalog list.
+    limit, offset = _pagination()
+    robot_versions, total = list_versions(
+        robot_id, limit=limit, offset=offset)
+    return _paginated_response(robot_versions, total, limit, offset)
 
 
 @bp.route('/<robot_id>/versions', methods=['POST'])
@@ -193,13 +244,15 @@ def create_version(robot_id):
     try:
         if not request.files or 'file' not in request.files:
             raise RobotError('Robot jar file is required')
+        parse_runtime_declaration(request.form)
         _scan_robot_jar(request.files['file'])
         activate = parse_bool(
             request.form.get('activate', 'true'), 'activate')
         version = add_version(
             g.current_user, robot_id, request.files['file'],
             activate=activate, auth_method=g.auth_method,
-            idempotency_key=key, fingerprint=fingerprint)
+            idempotency_key=key, fingerprint=fingerprint,
+            data=request.form)
     except RobotError:
         raise
     except RejectedJarError:
@@ -208,7 +261,8 @@ def create_version(robot_id):
         # generic 500 below instead of masquerading as bad input.
         logger.exception('invalid robot upload')
         raise RobotError(
-            'invalid robot jar or request data', status=400)
+            'invalid robot jar or request data', status=400,
+            code='robot_jar_rejected')
     except Exception:
         logger.exception('robot upload failed')
         raise RobotError('internal server error', status=500)
@@ -335,10 +389,12 @@ def _scan_robot_jar(file):
             'rejected robot jar upload by user %s (%s): %s',
             getattr(g.current_user, 'id', None), file.filename, e)
         if _is_admin_session():
-            raise RobotError(str(e), status=400)
+            raise RobotError(str(e), status=400,
+                             code='robot_jar_rejected')
         raise RobotError(
             "We couldn't accept this robot jar. "
-            'Please contact support for help.', status=400)
+            'Please contact support for help.', status=400,
+            code='robot_jar_rejected')
 
 
 def _check_upload_rate_limit():

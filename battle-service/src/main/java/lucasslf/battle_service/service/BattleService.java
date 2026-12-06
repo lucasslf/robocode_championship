@@ -19,7 +19,7 @@ public class BattleService {
         Battle battle = new Battle(event.getBattleId(), event.getChampionshipId(), event.getRobot1(), event.getRobot2(),
                 event.getRobot1Url(), event.getRobot2Url(), event.getRobot1Name(), event.getRobot2Name(),
                 event.getRounds(), event.getRobot1JarSha256(),
-                event.getRobot2JarSha256());
+                event.getRobot2JarSha256(), event.getAttempt());
         battleManager.runBattle(battle);
     }
 }
