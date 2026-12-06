@@ -350,6 +350,11 @@ def _resolve_entries(data):
             'version_id': entry_id,
             'robot_name': robot.get('name'),
             'version_label': version.get('version_label'),
+            # Snapshot the declaration with the entry so mixed
+            # private-ladder standings/battle rows can tag
+            # AI-built robots even if the robot later leaves the
+            # public ladders or is deleted.
+            'ai_built': bool(robot.get('ai_built')),
             'owner_id': owner_id,
             'url': version.get('url'),
             'jar_sha256': version.get('jar_sha256'),
@@ -565,6 +570,74 @@ def championship_standings(championship_id):
     return jsonify(payload['standings'])
 
 
+def _battle_ai_built(record, championship, live_fallback=False):
+    """robot_1/robot_2 ai_built flags for tagging mixed battle
+    surfaces. Private-ladder entry snapshots win; public-ladder
+    membership next; live robot-service last, only where
+    membership cannot answer (private/agent battles with
+    private-only robots) so a guest replay read never gains a
+    robot-service dependency just for a marker. Unknown stays
+    None, never assumed human, and a robot-service outage only
+    loses the marker."""
+    flags = {}
+    fallback_ids = {}
+    entries = (championship or {}).get('entries') or []
+    entry_flags = results.entry_ai_built_by_id(championship)
+    for side in ('robot_1', 'robot_2'):
+        battle_robot_id = str(record[side])
+        fallback_ids[side] = battle_robot_id
+        if battle_robot_id in entry_flags:
+            flags[side] = entry_flags[battle_robot_id]
+        for entry in entries:
+            if isinstance(entry, dict) and battle_robot_id in (
+                    str(entry.get('entry_id')),
+                    str(entry.get('robot_id'))) \
+                    and entry.get('robot_id'):
+                fallback_ids[side] = str(entry['robot_id'])
+                if side not in flags \
+                        and str(entry['robot_id']) in entry_flags:
+                    flags[side] = entry_flags[str(entry['robot_id'])]
+                break
+    unresolved = [side for side in ('robot_1', 'robot_2')
+                  if side not in flags]
+    if unresolved:
+        wanted = {fallback_ids[side] for side in unresolved}
+        memberships = public_ladders.PublicLadderEntry.query.filter(
+            public_ladders.PublicLadderEntry.robot_id.in_(wanted)).all()
+        # Mega membership is synced for every public robot and is
+        # the freshest after an ai_built correction; an inactive
+        # specific-ladder row can carry the pre-correction flag.
+        memberships.sort(key=lambda entry: (
+            entry.ladder != public_ladders.LADDER_MEGA,
+            not entry.active))
+        for entry in memberships:
+            for side in unresolved:
+                if side not in flags \
+                        and fallback_ids[side] == entry.robot_id:
+                    flags[side] = bool(entry.ai_built)
+    unresolved = [side for side in ('robot_1', 'robot_2')
+                  if side not in flags]
+    if unresolved and live_fallback:
+        try:
+            robots = robot_client.get_robots(sorted({
+                fallback_ids[side] for side in unresolved}))
+        except robot_client.RobotServiceError:
+            robots = []
+        live_flags = {
+            str(robot['id']): bool(robot['ai_built'])
+            for robot in robots or []
+            if isinstance(robot, dict) and robot.get('id')
+            and 'ai_built' in robot
+        }
+        for side in unresolved:
+            if fallback_ids[side] in live_flags:
+                flags[side] = live_flags[fallback_ids[side]]
+    return {
+        'robot_1_ai_built': flags.get('robot_1'),
+        'robot_2_ai_built': flags.get('robot_2'),
+    }
+
+
 def _capture_access(record, championship, claims):
     """Which robots' capture data (console/paint/debug/stack
     traces) the viewer may see (issue #153): each robot's owner,
@@ -650,6 +723,9 @@ def battle_result(battle_id):
                           and agent_battle.owner_id
                           != str(claims.get('sub'))):
             return jsonify(error='battle not found', code='not_found'), 404
+        record = dict(record)
+        record.update(_battle_ai_built(
+            record, None, live_fallback=True))
         return jsonify(record)
     championship = results.get_championship(record['championship_id'])
     claims = optional_claims()
@@ -660,6 +736,11 @@ def battle_result(battle_id):
             and not _visible(championship, claims):
         return jsonify(error='battle not found', code='not_found'), 404
     record = dict(record)
+    record.update(_battle_ai_built(
+        record, championship,
+        live_fallback=bool(
+            championship and championship.get('visibility')
+            == results.VISIBILITY_PRIVATE)))
     record['capture_access'] = _capture_access(
         record, championship, claims)
     return jsonify(record)

@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import type { PublicLadder } from "@/lib/api";
+import { shouldShowAiMarkers } from "@/lib/ai-marker";
 import { matchesStanding } from "@/lib/standings-filter";
 
 import { EmptyState } from "./PageState";
@@ -194,6 +195,14 @@ export function StandingsExplorer({
         <PublicLadderView
           currentUserId={currentUserId}
           ladder={filtered}
+          showAiMarkers={
+            ladder.ladder === "mega" &&
+            shouldShowAiMarkers(
+              [...ladder.divisions.main, ...ladder.divisions.access].map(
+                (row) => row.ai_built,
+              ),
+            )
+          }
         />
       )}
     </div>

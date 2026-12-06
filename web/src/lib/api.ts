@@ -417,6 +417,9 @@ export type ChampionshipEntry = {
   version_id: string;
   robot_name: string | null;
   version_label: string | null;
+  /** Declaration snapshot at ladder creation; absent on entries
+   * created before it was snapshotted. */
+  ai_built?: boolean | null;
   owner_id: string | null;
   url: string | null;
 };
@@ -459,6 +462,10 @@ export type BattleResult = {
   status: "pending" | "retrying" | "finished" | "failed";
   robot_1_name: string | null;
   robot_2_name: string | null;
+  /** AI-built declaration per side for mixed-surface markers;
+   * null/absent = unknown (older payload), never assumed human. */
+  robot_1_ai_built?: boolean | null;
+  robot_2_ai_built?: boolean | null;
   score_1: number | null;
   score_2: number | null;
   /** Stored BattleResult payloads; forfeit/forfeit_reason explain
@@ -489,6 +496,8 @@ export type Standing = {
   source_robot_id?: string | null;
   version_id?: string | null;
   version_label?: string | null;
+  /** Entry snapshot; null/absent on older private ladders. */
+  ai_built?: boolean | null;
   owner_id?: string | null;
   robot_name: string | null;
   aps: number | null;
@@ -618,6 +627,8 @@ export type PublicLadderOpponent = {
   version_label: string | null;
   owner_username: string | null;
   author_name?: string | null;
+  /** For the AI-built dot on mixed (mega) opponent rows. */
+  ai_built?: boolean;
   division: string | null;
   aps: number | null;
   survival: number | null;

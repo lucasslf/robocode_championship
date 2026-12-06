@@ -552,6 +552,11 @@ def robot_details(ladder, robot_id):
                               or (entry.owner_username if entry else None),
             'author_name': opponent.get('author_name')
                            or (entry.author_name if entry else None),
+            # Lets mixed surfaces (mega) tag AI-built opponents
+            # without a second catalog lookup; entry is the
+            # membership snapshot for this ladder.
+            'ai_built': bool(entry.ai_built) if entry else bool(
+                opponent.get('ai_built')),
             'division': opponent.get('division'),
             'aps': aps,
             'survival': _share(row['own_survival'],

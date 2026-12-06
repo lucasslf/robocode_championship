@@ -2,7 +2,9 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 
+import { AiBuiltMarker } from "@/components/AiBuiltMarker";
 import { BattleVisualizer } from "@/components/BattleVisualizer";
+import { shouldShowAiMarkers } from "@/lib/ai-marker";
 import {
   ApiError,
   getBattleReplay,
@@ -66,6 +68,12 @@ export default async function BattlePage({
 
   const name1 = battle.robot_1_name ?? battle.robot_1.slice(0, 8);
   const name2 = battle.robot_2_name ?? battle.robot_2.slice(0, 8);
+  // Tag the AI-built side of a mixed battle; AI-vs-AI needs no
+  // per-name dot.
+  const showAiMarkers = shouldShowAiMarkers([
+    battle.robot_1_ai_built,
+    battle.robot_2_ai_built,
+  ]);
   const forfeit1 = battle.result_1?.forfeit;
   const forfeit2 = battle.result_2?.forfeit;
   const forfeitReason = (
@@ -84,7 +92,16 @@ export default async function BattlePage({
       </p>
       <section className="card stack">
         <h1>
-          {name1} vs {name2}
+          {name1}
+          <AiBuiltMarker
+            aiBuilt={battle.robot_1_ai_built}
+            show={showAiMarkers}
+          />{" "}
+          vs {name2}
+          <AiBuiltMarker
+            aiBuilt={battle.robot_2_ai_built}
+            show={showAiMarkers}
+          />
         </h1>
         <p className="muted">
           {battle.score_1 ?? "—"} – {battle.score_2 ?? "—"} ·{" "}

@@ -102,8 +102,9 @@ class ChampionshipProjection(db.Model):
     status = db.Column(db.String(32), nullable=False, default='pending')
     robots = db.Column(db.JSON, nullable=True)
     # Slice 5: entry snapshots [{entry_id, robot_id, version_id,
-    # robot_name, version_label, owner_id, url}], the distinct entry
-    # owners (participants), and the finite battles-per-pairing count.
+    # robot_name, version_label, ai_built, owner_id, url}], the
+    # distinct entry owners (participants), and the finite
+    # battles-per-pairing count.
     entries = db.Column(db.JSON, nullable=True)
     participant_owner_ids = db.Column(db.JSON, nullable=True)
     battles_per_pairing = db.Column(
@@ -644,6 +645,21 @@ def championship_battles(championship_id):
     return records
 
 
+def entry_ai_built_by_id(championship):
+    """Entry/robot id -> ai_built snapshot, for tagging mixed
+    private-ladder surfaces. Entries created before the snapshot
+    existed are absent (unknown), never assumed human-built."""
+    flags = {}
+    for entry in (championship or {}).get('entries') or []:
+        if not isinstance(entry, dict) or 'ai_built' not in entry:
+            continue
+        flag = bool(entry['ai_built'])
+        for key in ('entry_id', 'robot_id'):
+            if entry.get(key):
+                flags[str(entry[key])] = flag
+    return flags
+
+
 def compute_standings(championship, battles):
     """APS standings: per opponent, percent score averaged over opponents.
 
@@ -701,6 +717,8 @@ def compute_standings(championship, battles):
             'source_robot_id': meta.get('robot_id'),
             'version_id': meta.get('version_id'),
             'version_label': meta.get('version_label'),
+            'ai_built': (bool(meta['ai_built'])
+                         if 'ai_built' in meta else None),
             'owner_id': meta.get('owner_id'),
             'robot_name': names.get(row['robot_id']) or meta.get('robot_name'),
             **aps_module.standing_fields(
@@ -739,9 +757,18 @@ def championship_results(championship_id):
             'updated_at': None,
         }
     standings = compute_standings(championship, battles)
+    ai_flags = entry_ai_built_by_id(championship)
+    battle_rows = []
+    for battle in battles:
+        row = battle.to_dict()
+        # Battle rows tag AI-built robots on mixed surfaces;
+        # None = no entry snapshot (older ladder), not human.
+        row['robot_1_ai_built'] = ai_flags.get(str(battle.robot_1))
+        row['robot_2_ai_built'] = ai_flags.get(str(battle.robot_2))
+        battle_rows.append(row)
     return {
         'championship': championship,
-        'battles': [battle.to_dict() for battle in battles],
+        'battles': battle_rows,
         'standings': standings,
     }
 

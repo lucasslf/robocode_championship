@@ -883,6 +883,20 @@ tbody tr.own-robot {
   font-weight: 700;
 }
 
+/* Dot tagging AI-built robots on mixed ladder surfaces only. */
+.ai-built-marker {
+  color: #7d3c98;
+  font-size: 0.85em;
+  font-weight: 700;
+  margin-left: 0.35rem;
+  vertical-align: middle;
+}
+
+/* Legend dots start the line; no name to separate from. */
+.ai-built-marker:first-child {
+  margin-left: 0;
+}
+
 .page-state {
   display: grid;
   gap: 0.5rem;

@@ -1,8 +1,10 @@
 import Link from "next/link";
 
 import type { PublicLadder, PublicLadderStanding } from "@/lib/api";
+import { shouldShowAiMarkers } from "@/lib/ai-marker";
 import { attributionLabel } from "@/lib/attribution";
 
+import { AiBuiltMarker } from "./AiBuiltMarker";
 import { EmptyState } from "./PageState";
 import { ResponsiveTable } from "./ResponsiveTable";
 
@@ -11,11 +13,13 @@ function DivisionTable({
   title,
   rows,
   currentUserId,
+  showAiMarkers,
 }: {
   ladder: string;
   title: string;
   rows: PublicLadderStanding[];
   currentUserId: string | null;
+  showAiMarkers: boolean;
 }) {
   return (
     <>
@@ -83,6 +87,10 @@ function DivisionTable({
                       {row.robot_name ?? row.robot_id.slice(0, 8)}
                       {row.version_label ? ` ${row.version_label}` : ""}
                     </Link>
+                    <AiBuiltMarker
+                      aiBuilt={row.ai_built}
+                      show={showAiMarkers}
+                    />
                     {currentUserId && row.owner_id === currentUserId ? (
                       <>
                         {" "}
@@ -145,10 +153,24 @@ function DivisionTable({
 export function PublicLadderView({
   ladder,
   currentUserId = null,
+  showAiMarkers,
 }: {
   ladder: PublicLadder;
   currentUserId?: string | null;
+  /** Computed from the unfiltered field by the caller so a
+   * search narrowing to AI rows does not hide the markers.
+   * Defaults to the rows at hand. Only mega is mixed; the AI
+   * ladder needs no per-row tag and human has none to tag. */
+  showAiMarkers?: boolean;
 }) {
+  const markers =
+    showAiMarkers ??
+    (ladder.ladder === "mega" &&
+      shouldShowAiMarkers(
+        [...ladder.divisions.main, ...ladder.divisions.access].map(
+          (row) => row.ai_built,
+        ),
+      ));
   return (
     <section className="card" aria-label={`${ladder.name} standings`}>
       <h2>{ladder.name}</h2>
@@ -189,17 +211,34 @@ export function PublicLadderView({
           </dd>
           <dt>Battles</dt>
           <dd>Individual counted battles fought in this ladder.</dd>
+          {markers ? (
+            <>
+              <dt>
+                <span aria-hidden="true" className="ai-built-marker">
+                  •
+                </span>{" "}
+                AI-built
+              </dt>
+              <dd>
+                A dot after a robot&apos;s name marks it AI-built.
+                Only shown here in the mixed mega rumble; the AI
+                ladder needs no per-row tag.
+              </dd>
+            </>
+          ) : null}
         </dl>
       </details>
       <DivisionTable
         currentUserId={currentUserId}
         ladder={ladder.ladder}
+        showAiMarkers={markers}
         title="Main division"
         rows={ladder.divisions.main}
       />
       <DivisionTable
         currentUserId={currentUserId}
         ladder={ladder.ladder}
+        showAiMarkers={markers}
         title="Access division"
         rows={ladder.divisions.access}
       />

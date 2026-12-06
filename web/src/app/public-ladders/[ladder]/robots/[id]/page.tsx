@@ -2,8 +2,10 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 
+import { AiBuiltMarker } from "@/components/AiBuiltMarker";
 import { EmptyState } from "@/components/PageState";
 import { ResponsiveTable } from "@/components/ResponsiveTable";
+import { shouldShowAiMarkers } from "@/lib/ai-marker";
 import { ApiError, getPublicLadderRobotDetails } from "@/lib/api";
 import { attributionLabel } from "@/lib/attribution";
 import { formatUtc } from "@/lib/format-time";
@@ -37,6 +39,15 @@ export default async function PublicLadderRobotPage({
   const name = `${robot.robot_name ?? robot.robot_id.slice(0, 8)}${
     robot.version_label ? ` ${robot.version_label}` : ""
   }`;
+  // Dot only in the mixed mega rumble, and only when this page's
+  // field actually mixes declarations; AI-ladder pages would tag
+  // every opponent identically.
+  const showAiMarkers =
+    ladder === "mega" &&
+    shouldShowAiMarkers([
+      robot.ai_built,
+      ...opponents.map((opponent) => opponent.ai_built),
+    ]);
 
   return (
     <div className="stack">
@@ -46,7 +57,10 @@ export default async function PublicLadderRobotPage({
         </Link>
       </p>
       <section className="card">
-        <h1>{name}</h1>
+        <h1>
+          {name}
+          <AiBuiltMarker aiBuilt={robot.ai_built} show={showAiMarkers} />
+        </h1>
         <p className="muted">
           {details.ladder_name} · {robot.division} division ·{" "}
           {robot.rank_score === null
@@ -202,6 +216,15 @@ export default async function PublicLadderRobotPage({
             APS here is this robot&apos;s average percentage score against
             that opponent (50 is even); bullet dmg is its bullet-damage
             score share against that opponent.
+            {showAiMarkers ? (
+              <>
+                {" "}
+                <span aria-hidden="true" className="ai-built-marker">
+                  •
+                </span>{" "}
+                marks an AI-built opponent.
+              </>
+            ) : null}
           </p>
           <ResponsiveTable label="Opponents">
             <table>
@@ -230,6 +253,10 @@ export default async function PublicLadderRobotPage({
                         ? ` ${opponent.version_label}`
                         : ""}
                     </Link>
+                    <AiBuiltMarker
+                      aiBuilt={opponent.ai_built}
+                      show={showAiMarkers}
+                    />
                     {(opponent.no_score_battles ?? 0) > 0 ||
                     (opponent.forfeits ?? 0) > 0 ||
                     (opponent.opponent_forfeits ?? 0) > 0 ? (

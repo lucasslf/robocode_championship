@@ -180,6 +180,33 @@ class TestStandings:
         assert by_robot[str(a)]['battles'] == 2
         assert by_robot[str(a)]['total_score'] == 100
 
+    def test_standings_and_battles_carry_ai_built_snapshot(self, app):
+        # Mixed private-ladder surfaces dot AI-built robots from
+        # the entry snapshot; unknown stays None.
+        creator = uuid4()
+        entry_1, entry_2 = str(uuid4()), str(uuid4())
+        championship_id = uuid4()
+        results.record_championship_event(
+            ChampionshipEvent.championship_created(
+                championship_id, 'Mixed', [uuid4(), uuid4()]),
+            owner_id=str(creator), visibility='private',
+            entries=[
+                {'entry_id': entry_1, 'robot_id': str(uuid4()),
+                 'owner_id': str(creator), 'ai_built': True},
+                {'entry_id': entry_2, 'robot_id': str(uuid4()),
+                 'owner_id': str(creator), 'ai_built': False},
+            ])
+        results.record_event(
+            _finished(championship_id, entry_1, entry_2, 600, 400))
+        payload = results.championship_results(championship_id)
+        by_entry = {row['robot_id']: row
+                    for row in payload['standings']}
+        assert by_entry[entry_1]['ai_built'] is True
+        assert by_entry[entry_2]['ai_built'] is False
+        battle = payload['battles'][0]
+        assert battle['robot_1_ai_built'] is True
+        assert battle['robot_2_ai_built'] is False
+
     def test_robot_without_battles_ranks_last_with_no_aps(self, app):
         a, b, c = uuid4(), uuid4(), uuid4()
         championship_id = _seed_championship([a, b, c])
@@ -239,9 +266,9 @@ class TestResultsApi:
             owner_id=str(creator), visibility='private',
             entries=[
                 {'entry_id': str(entry_1), 'robot_id': str(uuid4()),
-                 'owner_id': str(owner_a)},
+                 'owner_id': str(owner_a), 'ai_built': True},
                 {'entry_id': str(entry_2), 'robot_id': str(uuid4()),
-                 'owner_id': str(owner_b)},
+                 'owner_id': str(owner_b), 'ai_built': False},
             ])
         event = _finished(championship_id, entry_1, entry_2, 600, 400)
         results.record_event(event)
@@ -259,6 +286,12 @@ class TestResultsApi:
         assert access(uuid4(), role='admin') == {
             'robot_1': True, 'robot_2': True}
         assert client.get(path).status_code == 404
+        # Entry snapshot also tags the AI-built side.
+        body = client.get(path, headers={
+            'Authorization': f'Bearer {_token(user_id=owner_a)}'}
+        ).get_json()
+        assert body['robot_1_ai_built'] is True
+        assert body['robot_2_ai_built'] is False
 
     def test_capture_access_public_battle_guest_and_owner(
             self, app, client):
@@ -267,11 +300,11 @@ class TestResultsApi:
 
         owner_a, owner_b = uuid4(), uuid4()
         robot_1, robot_2 = uuid4(), uuid4()
-        for robot_id, owner in ((robot_1, owner_a),
-                                (robot_2, owner_b)):
+        for robot_id, owner, ai in ((robot_1, owner_a, True),
+                                    (robot_2, owner_b, False)):
             db.session.add(public_ladders.PublicLadderEntry(
-                ladder='human', robot_id=str(robot_id),
-                owner_id=str(owner)))
+                ladder='mega', robot_id=str(robot_id),
+                owner_id=str(owner), ai_built=ai))
         db.session.commit()
         event = _finished(uuid4(), robot_1, robot_2, 600, 400)
         results.record_event(event)
@@ -281,6 +314,9 @@ class TestResultsApi:
         assert guest.status_code == 200
         assert guest.get_json()['capture_access'] == {
             'robot_1': False, 'robot_2': False}
+        # Membership snapshot tags the AI-built side for guests.
+        assert guest.get_json()['robot_1_ai_built'] is True
+        assert guest.get_json()['robot_2_ai_built'] is False
         mine = client.get(path, headers={
             'Authorization': f'Bearer {_token(user_id=owner_a)}'})
         assert mine.get_json()['capture_access'] == {
