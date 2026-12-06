@@ -4,6 +4,7 @@ import { headers } from "next/headers";
 import { ApiError } from "./errors";
 import { supportContactFromConfig } from "./contact";
 import { inviteRequiredFromConfig } from "./registration";
+import { chunkIds, collectPages } from "./pagination";
 export { ApiError } from "./errors";
 export type User = {
   id: string;
@@ -263,6 +264,50 @@ export function resetPassword(token: string, newPassword: string) {
   });
 }
 
+export type ApiKey = {
+  id: string;
+  name: string;
+  key_prefix: string;
+  scopes: string[];
+  expires_at: string | null;
+  created_at: string | null;
+  last_used_at: string | null;
+  revoked: boolean;
+  /** Plaintext, present only in the create response (shown once). */
+  api_key?: string;
+};
+
+export async function listApiKeys(token: string): Promise<ApiKey[]> {
+  const data = await request<{ api_keys: ApiKey[] }>("/auth/api-keys", {
+    token,
+  });
+  return data.api_keys;
+}
+
+export function createApiKey(
+  token: string,
+  name: string,
+  scopes: string[],
+  expiresInDays?: number,
+) {
+  return request<ApiKey>("/auth/api-keys", {
+    method: "POST",
+    token,
+    json: {
+      name,
+      scopes,
+      ...(expiresInDays ? { expires_in_days: expiresInDays } : {}),
+    },
+  });
+}
+
+export function revokeApiKey(token: string, apiKeyId: string) {
+  return request<void>(`/auth/api-keys/${encodeURIComponent(apiKeyId)}`, {
+    method: "DELETE",
+    token,
+  });
+}
+
 export function createPasswordReset(token: string, userId: string) {
   return request<{ reset_token: string; expires_at: string }>(
     `/admin/users/${encodeURIComponent(userId)}/password-reset`,
@@ -275,27 +320,45 @@ export async function currentUser(token: string): Promise<User> {
   return data.user;
 }
 
-export function listRobots(ownerId?: string) {
-  const query = ownerId ? `?owner_id=${encodeURIComponent(ownerId)}` : "";
-  return request<Robot[]>(`/robots/${query}`);
+export function listRobots(ownerId?: string): Promise<Robot[]> {
+  // The catalog endpoint is bounded (default 100, max 200 per
+  // page); the picker/name lookups need every robot, so page
+  // through instead of silently truncating at page one.
+  return collectPages<Robot>((limit, offset) => {
+    const params = new URLSearchParams({
+      limit: String(limit),
+      offset: String(offset),
+    });
+    if (ownerId) params.set("owner_id", ownerId);
+    return request<Robot[]>(`/robots/?${params}`);
+  });
 }
 
 export function getRobot(robotId: string) {
   return request<Robot>(`/robots/${encodeURIComponent(robotId)}`);
 }
 
-export function listVersionsBatch(
+export async function listVersionsBatch(
   robotIds: string[],
 ): Promise<Record<string, RobotVersion[]>> {
-  if (robotIds.length === 0) return Promise.resolve({});
-  return request<Record<string, RobotVersion[]>>(
-    `/robots/versions?ids=${robotIds.map(encodeURIComponent).join(",")}`,
-  );
+  // Chunked at the server's batch bound (200 ids); an over-large
+  // ?ids= is a 400 upstream, never a silent truncation.
+  const grouped: Record<string, RobotVersion[]> = {};
+  for (const chunk of chunkIds(robotIds)) {
+    const part = await request<Record<string, RobotVersion[]>>(
+      `/robots/versions?ids=${chunk.map(encodeURIComponent).join(",")}`,
+    );
+    Object.assign(grouped, part);
+  }
+  return grouped;
 }
 
-export function listVersions(robotId: string) {
-  return request<RobotVersion[]>(
-    `/robots/${encodeURIComponent(robotId)}/versions`,
+export function listVersions(robotId: string): Promise<RobotVersion[]> {
+  // Bounded endpoint; page through for the full version history.
+  return collectPages<RobotVersion>((limit, offset) =>
+    request<RobotVersion[]>(
+      `/robots/${encodeURIComponent(robotId)}/versions?limit=${limit}&offset=${offset}`,
+    ),
   );
 }
 
@@ -364,6 +427,7 @@ export type ChampionshipStatus =
   | "invalid"
   | "started"
   | "finished"
+  | "failed"
   | "deleted";
 
 export type Championship = {
@@ -385,12 +449,20 @@ export type BattleResult = {
   championship_id: string;
   robot_1: string;
   robot_2: string;
-  status: "pending" | "finished" | "failed";
+  status: "pending" | "retrying" | "finished" | "failed";
   robot_1_name: string | null;
   robot_2_name: string | null;
   score_1: number | null;
   score_2: number | null;
   finished_at: string | null;
+  /** Private-ladder battle retry state; absent on older
+   * championship-service payloads. attempts counts emitted
+   * attempts (1 = original), failure_reason is the last
+   * infra-before-start reason code, next_retry_at is set while
+   * a retry is scheduled but not yet emitted. */
+  attempts?: number;
+  failure_reason?: string | null;
+  next_retry_at?: string | null;
   /** Capture (console/paint/debug/stack traces) is owner-only
    * (issue #153); absent on older championship-service payloads,
    * which means no capture. */

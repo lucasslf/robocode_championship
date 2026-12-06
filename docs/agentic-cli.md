@@ -49,6 +49,14 @@ docs/OpenAPI, no CLI, no budgets.
 
 ## CLI sketch (`robocode` binary, Python or Go, single file release)
 
+Implemented as `./cli/robocode.py` in the repo (no installed
+binary, no `robot build` or `battle local` command — build
+with the template's `build.sh`; `battle recording` returns
+replay JSON for one round, not JSONL.gz; standings carry
+APS/`rank_score`/coverage/pairings/`provisional`, no
+confidence interval). The sketch below is the original
+proposal; `docs/agents.md` is the accurate quickstart.
+
 ```
 robocode auth login --api-key <key>     # or ROBOCODE_API_KEY env
 robocode robot init <name>              # template project (Gradle)
@@ -99,7 +107,7 @@ our runner. Local results are never submitted as ranked results.
   robot template walkthrough, scanner rules (what gets rejected
   and why — File APIs, network, reflection), AI-ladder declaration
   rules, budget/rate-limit table, result/APS semantics
-  (provisional, pairings, confidence interval).
+  (provisional, pairings, coverage).
 - Robot template repo/folder: minimal competitive skeleton
   (radar lock, gun, movement hooks) that builds with one command.
 - Examples: full iteration loop transcript an agent can imitate.

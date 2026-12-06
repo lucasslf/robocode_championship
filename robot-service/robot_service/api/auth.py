@@ -94,7 +94,7 @@ def me():
         # championship-service validates API keys by forwarding them
         # here (hashes live in this DB) and enforces scopes from
         # this field; the key holder already knows its own scopes.
-        body['api_key_scopes'] = list(g.api_key_scopes or [])
+        body['scopes'] = list(g.api_key_scopes or [])
     return jsonify(body)
 
 

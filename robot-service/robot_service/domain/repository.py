@@ -24,17 +24,40 @@ class Repository:
         return cls.list()
 
     @classmethod
-    def list(cls, owner_id=None, ai_built=None):
-        """Live robots, owner/ai_built filtered in SQL (#163: the
-        membership-sync hot path used to load every robot and
-        filter in Python)."""
+    def _live_query(cls, owner_id=None, ai_built=None):
         query = db.select(Robot).where(Robot.deleted_at.is_(None))
         if owner_id is not None:
             query = query.where(Robot.owner_id == owner_id)
         if ai_built is not None:
             query = query.where(Robot.ai_built == ai_built)
+        return query
+
+    @classmethod
+    def count(cls, owner_id=None, ai_built=None):
+        """Live robots matching the catalog filters (pagination
+        total for GET /robots/)."""
+        query = cls._live_query(owner_id=owner_id, ai_built=ai_built)
         return db.session.execute(
-            query.order_by(Robot.created_at)).scalars().all()
+            db.select(db.func.count()).select_from(query.subquery())
+        ).scalar_one()
+
+    @classmethod
+    def list(cls, owner_id=None, ai_built=None, limit=None, offset=0):
+        """Live robots, owner/ai_built filtered in SQL (#163: the
+        membership-sync hot path used to load every robot and
+        filter in Python).
+
+        Bounded pagination is applied in SQL, not by slicing a
+        full in-memory list. Ordering is (created_at, id): the id
+        tie-breaker keeps page boundaries stable when robots share
+        a created_at timestamp."""
+        query = cls._live_query(owner_id=owner_id, ai_built=ai_built)
+        query = query.order_by(Robot.created_at, Robot.id)
+        if limit is not None:
+            query = query.limit(limit).offset(offset)
+        elif offset:
+            query = query.offset(offset)
+        return db.session.execute(query).scalars().all()
 
     @classmethod
     def save(cls, robot, emit_created=True):

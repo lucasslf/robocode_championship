@@ -83,6 +83,7 @@ class KafkaConsumerTest {
         assertEquals(championshipId, event.getChampionshipId());
         assertEquals(robot1, event.getRobot1());
         assertEquals(robot2, event.getRobot2());
+        assertEquals(1, event.getAttempt());
         verifyNoInteractions(robotService);
     }
 
@@ -100,6 +101,7 @@ class KafkaConsumerTest {
                 + ",\"robot_1_name\":\"A\""
                 + ",\"robot_2_name\":\"B\""
                 + ",\"rounds\":10"
+                + ",\"attempt\":2"
                 + ",\"robot_1_jar_sha256\":\"" + "a".repeat(64) + "\""
                 + ",\"robot_2_jar_sha256\":\"" + "b".repeat(64) + "\""
                 + ",\"event\":\"BattleCreated\"}";
@@ -117,6 +119,7 @@ class KafkaConsumerTest {
                 captor.getValue().getRobot2Url());
         assertEquals("A", captor.getValue().getRobot1Name());
         assertEquals(10, captor.getValue().getRounds());
+        assertEquals(2, captor.getValue().getAttempt());
         assertEquals("a".repeat(64), captor.getValue().getRobot1JarSha256());
         assertEquals("b".repeat(64), captor.getValue().getRobot2JarSha256());
     }
@@ -198,6 +201,26 @@ class KafkaConsumerTest {
                 + ",\"robot_1\":\"" + UUID.randomUUID() + "\""
                 + ",\"robot_2\":\"" + UUID.randomUUID() + "\""
                 + ",\"rounds\":100000"
+                + ",\"event\":\"BattleCreated\"}";
+
+        consumer().listenToBattleEvents(signed(
+                "robot-championship.battles", json,
+                "championship-service"));
+
+        verifyNoInteractions(battleService, robotService);
+    }
+
+    @Test
+    void signedBattleCreatedWithUnboundedAttemptIsRejected()
+            throws Exception {
+        // Retry attempts are capped; a signed-but-buggy producer
+        // must not mint attempt numbers past the ceiling.
+        String json = "{\"id\":\"" + UUID.randomUUID() + "\""
+                + ",\"battle_id\":\"" + UUID.randomUUID() + "\""
+                + ",\"championship_id\":\"" + UUID.randomUUID() + "\""
+                + ",\"robot_1\":\"" + UUID.randomUUID() + "\""
+                + ",\"robot_2\":\"" + UUID.randomUUID() + "\""
+                + ",\"attempt\":11"
                 + ",\"event\":\"BattleCreated\"}";
 
         consumer().listenToBattleEvents(signed(
