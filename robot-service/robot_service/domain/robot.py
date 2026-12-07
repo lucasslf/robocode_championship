@@ -26,6 +26,9 @@ class Robot(db.Model):
     # is unclaimed. Null for ordinary uploads (the owner is the
     # author) and for robots imported before this column existed.
     author_name = db.Column(db.VARCHAR(128), nullable=True)
+    # Author-written markdown page (#224), owner-edited, rendered
+    # sanitized by the web tier (raw HTML never rendered).
+    author_markdown = db.Column(db.Text, nullable=True)
     ai_built = db.Column(db.Boolean, nullable=False, default=False)
     ladder_participation = db.Column(db.Boolean, nullable=False, default=True)
     # Opt-out default: other players may include this robot in private
@@ -62,6 +65,7 @@ class Robot(db.Model):
             'owner_id': str(self.owner_id) if self.owner_id else None,
             'owner_username': self._owner_username(),
             'author_name': self.author_name,
+            'author_markdown': self.author_markdown,
             'unclaimed': self.owner_id is None,
             'ai_built': bool(self.ai_built),
             # Phase 1.5 runtime declaration of the active version

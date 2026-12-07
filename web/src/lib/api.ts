@@ -31,6 +31,7 @@ export type Robot = {
   owner_id: string | null;
   owner_username?: string | null;
   author_name?: string | null;
+  author_markdown?: string | null;
   unclaimed?: boolean;
   ai_built: boolean;
   ladder_participation: boolean;
@@ -379,6 +380,18 @@ export function updateRobot(
     method: "PATCH",
     token,
     json: fields,
+  });
+}
+
+export function updateAuthorMarkdown(
+  token: string,
+  robotId: string,
+  authorMarkdown: string,
+) {
+  return request<Robot>(`/robots/${encodeURIComponent(robotId)}`, {
+    method: "PATCH",
+    token,
+    json: { author_markdown: authorMarkdown },
   });
 }
 

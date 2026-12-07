@@ -2,6 +2,8 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 
+import { AuthorMarkdownForm } from "@/components/AuthorMarkdownForm";
+import { Markdown } from "@/components/Markdown";
 import { ResponsiveTable } from "@/components/ResponsiveTable";
 import { RobotLadderStatus } from "@/components/RobotLadderStatus";
 import { SettingsForm, VersionForm } from "@/components/RobotForms";
@@ -139,6 +141,31 @@ export default async function RobotPage({
             opponents; rank uses coverage-adjusted APS (rank score)
             until coverage grows.
           </p>
+        ) : null}
+      </section>
+
+      <section className="card">
+        <h2>About this robot</h2>
+        {robot.author_markdown ? (
+          <Markdown source={robot.author_markdown} />
+        ) : (
+          <p className="muted">
+            No author page yet.
+            {canManage
+              ? " Write one below — design notes, strategy, version history."
+              : ""}
+          </p>
+        )}
+        {canManage ? (
+          <details>
+            <summary>
+              {robot.author_markdown ? "Edit author page…" : "Write author page…"}
+            </summary>
+            <AuthorMarkdownForm
+              initialMarkdown={robot.author_markdown ?? ""}
+              robotId={robot.id}
+            />
+          </details>
         ) : null}
       </section>
 

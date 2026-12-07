@@ -24,10 +24,12 @@ import {
   revokeApiKey,
   revokeInvite,
   startChampionship,
+  updateAuthorMarkdown,
   updateRobot,
 } from "@/lib/api";
 import { parseApiKeyScopes } from "@/lib/api-keys";
 import {
+  authorMarkdownValues,
   ladderValues,
   loginValues,
   registerValues,
@@ -35,6 +37,7 @@ import {
   robotValues,
   settingsValues,
   versionValues,
+  type AuthorMarkdownFormState,
   type ChangePasswordFormState,
   type LadderFormState,
   type LoginFormState,
@@ -185,6 +188,29 @@ export async function updateRobotAction(
     };
   }
   revalidatePath("/robots");
+  revalidatePath(`/robots/${robotId}`);
+  redirect(`/robots/${robotId}?saved=1`);
+}
+
+export async function updateAuthorMarkdownAction(
+  robotId: string,
+  previous: AuthorMarkdownFormState,
+  formData: FormData,
+): Promise<AuthorMarkdownFormState> {
+  const { token } = await requireUser();
+  try {
+    await updateAuthorMarkdown(
+      token,
+      robotId,
+      String(formData.get("author_markdown") ?? ""),
+    );
+  } catch (error) {
+    return {
+      ...authorMarkdownValues(formData),
+      error: errorMessage(error),
+      attempt: (previous.attempt ?? 0) + 1,
+    };
+  }
   revalidatePath(`/robots/${robotId}`);
   redirect(`/robots/${robotId}?saved=1`);
 }
