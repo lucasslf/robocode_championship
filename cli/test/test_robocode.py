@@ -491,7 +491,7 @@ def test_robot_init_next_steps_point_at_built_jar(capsys, tmp_path):
     steps = json.loads(out)['next_steps']
     assert steps[0] == f'cd {target} && sh build.sh'
     assert f'{target}/MyBot_1.0.jar' in steps[1]
-    assert './cli/robocode.py' in steps[1]
+    assert './robocode.py' in steps[1]
 
 def test_usage_errors_are_json_with_json_flag(capsys):
     # Agents parse stderr as {"error": {...}}; argparse prose for a

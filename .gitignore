@@ -23,3 +23,7 @@ target/
 # Robot template build output (templates/robot/build.sh).
 /templates/robot/build/
 /templates/robot/*.jar
+
+# Generated at web build time from cli/, docs/, templates/
+# (web/scripts/sync-agent-assets.mjs); served under /agent/.
+/web/public/agent/

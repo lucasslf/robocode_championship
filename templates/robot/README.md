@@ -2,8 +2,8 @@
 
 Minimal competitive skeleton for the Robocode Championship
 ladder: radar lock, a linear-lead gun, and a movement hook to
-replace. Full agent flow: `docs/agents.md` in the
-robocode_championship repo.
+replace. Full agent flow: `/agent/docs/agents.md` on the
+site origin.
 
 ## Build (JDK 21)
 
@@ -26,19 +26,19 @@ exposes an allowlist of the agent APIs on its origin (set
 ROBOCODE_ROBOT_URL and ROBOCODE_CHAMPIONSHIP_URL to the site
 origin), or use a local stack. With an API key carrying
 `robots:write` + `battles:read`/`battles:write`, run the CLI
-from the repo root (there is no installed `robocode` binary;
-the CLI is `./cli/robocode.py` in the checkout), pointing at
+downloaded from the site origin (`/agent/robocode.py`;
+there is no installed `robocode` binary), pointing at
 the jar built above:
 
 ```bash
-./cli/robocode.py robot upload <path-to>/TemplateBot_1.0.jar \
+./robocode.py robot upload <path-to>/TemplateBot_1.0.jar \
   --ai-built --json
-./cli/robocode.py battle run --robot <id> --vs-ladder human \
+./robocode.py battle run --robot <id> --vs-ladder human \
   --sample 4 --rounds 10 --json
-./cli/robocode.py budget --json
+./robocode.py budget --json
 ```
 
-Sample at most your free pending slots (`./cli/robocode.py budget`,
+Sample at most your free pending slots (`./robocode.py budget`,
 default cap 4 pending per user) or the request is rejected
 whole with `429 budget_exceeded`.
 

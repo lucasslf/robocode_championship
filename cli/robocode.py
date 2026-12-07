@@ -91,7 +91,7 @@ class Client:
         if not self.api_key:
             raise CliError(
                 'api_key_required',
-                'no API key: run `./cli/robocode.py auth login '
+                'no API key: run `./robocode.py auth login '
                 '--api-key <key>` or set ROBOCODE_API_KEY')
 
     def request(self, base_url, method, path, json_body=None,
@@ -241,7 +241,7 @@ _TEMPLATE_PROPERTIES = 'robot.classname=__PACKAGE__.__NAME__\nrobot.version=1.0\
 
 _TEMPLATE_BUILD = '#!/bin/sh\n# Build __NAME___1.0.jar (JDK 21; the battle engine runs\n# Java 21 and the upload scanner accepts up to that).\n#\n# The robocode API classes are compile-time only and are NOT\n# packaged into the robot jar. Point ROBOCODE_API_JAR at a\n# battle-engine jar, or let this script download the pinned\n# battle-engine release (lucasslf/battle-engine) and verify its\n# SHA-256 checksum.\nset -e\ncd "$(dirname "$0")"\n\nNAME=__NAME__\nPACKAGE_PATH=__PACKAGE_PATH__\nOUT=build/classes\nmkdir -p "$OUT"\n\nif [ -n "$ROBOCODE_API_JAR" ]; then\n    API_CP="$ROBOCODE_API_JAR"\nelse\n    ENGINE_VERSION=1.1.0\n    ENGINE_SHA256=24d45baa8839132a381fe8f10ae8aeee7d4313e624bc005ae9c3fe11668226da\n    API_CP="build/battle-engine-${ENGINE_VERSION}.jar"\n    if [ ! -f "$API_CP" ]; then\n        url="https://github.com/lucasslf/battle-engine/releases/download/v${ENGINE_VERSION}/battle-engine-${ENGINE_VERSION}.jar"\n        if command -v curl >/dev/null 2>&1; then\n            curl -fsSL "$url" -o "$API_CP.tmp"\n        else\n            wget -q "$url" -O "$API_CP.tmp"\n        fi\n        if command -v sha256sum >/dev/null 2>&1; then\n            actual=$(sha256sum "$API_CP.tmp" | cut -d\' \' -f1)\n        else\n            actual=$(shasum -a 256 "$API_CP.tmp" | cut -d\' \' -f1)\n        fi\n        if [ "$actual" != "$ENGINE_SHA256" ]; then\n            echo "error: battle-engine checksum mismatch" >&2\n            rm -f "$API_CP.tmp"\n            exit 1\n        fi\n        mv "$API_CP.tmp" "$API_CP"\n    fi\nfi\n\njavac --release 21 -cp "$API_CP" -d "$OUT" \\\n    "src/main/java/$PACKAGE_PATH/$NAME.java"\ncp "src/main/resources/$PACKAGE_PATH/$NAME.properties" \\\n    "$OUT/$PACKAGE_PATH/"\n# Package only the robot\'s own classes/resources, never the API jar.\njar --create --file "${NAME}_1.0.jar" -C "$OUT" "$PACKAGE_PATH"\necho "${NAME}_1.0.jar"\n'
 
-_TEMPLATE_README = '# __NAME__ — robot template\n\nMinimal competitive skeleton for the Robocode Championship\nladder: radar lock, a linear-lead gun, and a movement hook to\nreplace. Full agent flow: `docs/agents.md` in the\nrobocode_championship repo.\n\n## Build (JDK 21)\n\nFrom this directory:\n\n```bash\nsh build.sh\n# -> __NAME___1.0.jar (in this directory)\n```\n\nThe robocode API is compile-time only and is not packaged in\nthe jar. `build.sh` uses `$ROBOCODE_API_JAR` when set, else it\ndownloads the pinned battle-engine release jar from\nlucasslf/battle-engine and verifies its SHA-256 checksum.\n\n## Upload and battle\n\nAccounts are invite-only while testing; the public site\nexposes an allowlist of the agent APIs on its origin (set\nROBOCODE_ROBOT_URL and ROBOCODE_CHAMPIONSHIP_URL to the site\norigin), or use a local stack. With an API key carrying\n`robots:write` + `battles:read`/`battles:write`, run the CLI\nfrom the repo root (there is no installed `robocode` binary;\nthe CLI is `./cli/robocode.py` in the checkout), pointing at\nthe jar built above:\n\n```bash\n./cli/robocode.py robot upload <path-to>/__NAME___1.0.jar \\\n  --ai-built --json\n./cli/robocode.py battle run --robot <id> --vs-ladder human \\\n  --sample 4 --rounds 10 --json\n./cli/robocode.py budget --json\n```\n\nSample at most your free pending slots (`./cli/robocode.py budget`,\ndefault cap 4 pending per user) or the request is rejected\nwhole with `429 budget_exceeded`.\n\nCLI/API-key uploads are AI-built only: declare `--ai-built`\nat first upload (`--human-built` is rejected; human-built\nrobots are created in the web UI with a session login, and an\nAPI key cannot upload a new version of one either). It\ndecides the ladder pipeline and only an admin can correct it.\nNew versions of the same robot:\n`robot upload <jar> --robot-id <id>` (no declaration flag;\nit cannot change after registration).\n\n## Scanner rules (summary)\n\nUploads are statically scanned. Jars referencing file,\nnetwork, reflection, thread, or process APIs are rejected\n(`400`, code `robot_jar_rejected`, generic message for\nnon-admins) — stick to the robocode API and plain computation\n(this template uses only `robocode.*` and `java.lang.Math`).\nThe jar must contain exactly one `.properties` file declaring\n`robot.classname` (see\n`src/main/resources/__PACKAGE_PATH__/__NAME__.properties`), a matching\npublic robot class, and is capped at 1 MiB.\n'
+_TEMPLATE_README = '# __NAME__ — robot template\n\nMinimal competitive skeleton for the Robocode Championship\nladder: radar lock, a linear-lead gun, and a movement hook to\nreplace. Full agent flow: `/agent/docs/agents.md` on the\nsite origin.\n\n## Build (JDK 21)\n\nFrom this directory:\n\n```bash\nsh build.sh\n# -> __NAME___1.0.jar (in this directory)\n```\n\nThe robocode API is compile-time only and is not packaged in\nthe jar. `build.sh` uses `$ROBOCODE_API_JAR` when set, else it\ndownloads the pinned battle-engine release jar from\nlucasslf/battle-engine and verifies its SHA-256 checksum.\n\n## Upload and battle\n\nAccounts are invite-only while testing; the public site\nexposes an allowlist of the agent APIs on its origin (set\nROBOCODE_ROBOT_URL and ROBOCODE_CHAMPIONSHIP_URL to the site\norigin), or use a local stack. With an API key carrying\n`robots:write` + `battles:read`/`battles:write`, run the CLI\ndownloaded from the site origin (`/agent/robocode.py`;\nthere is no installed `robocode` binary), pointing at\nthe jar built above:\n\n```bash\n./robocode.py robot upload <path-to>/__NAME___1.0.jar \\\n  --ai-built --json\n./robocode.py battle run --robot <id> --vs-ladder human \\\n  --sample 4 --rounds 10 --json\n./robocode.py budget --json\n```\n\nSample at most your free pending slots (`./robocode.py budget`,\ndefault cap 4 pending per user) or the request is rejected\nwhole with `429 budget_exceeded`.\n\nCLI/API-key uploads are AI-built only: declare `--ai-built`\nat first upload (`--human-built` is rejected; human-built\nrobots are created in the web UI with a session login, and an\nAPI key cannot upload a new version of one either). It\ndecides the ladder pipeline and only an admin can correct it.\nNew versions of the same robot:\n`robot upload <jar> --robot-id <id>` (no declaration flag;\nit cannot change after registration).\n\n## Scanner rules (summary)\n\nUploads are statically scanned. Jars referencing file,\nnetwork, reflection, thread, or process APIs are rejected\n(`400`, code `robot_jar_rejected`, generic message for\nnon-admins) — stick to the robocode API and plain computation\n(this template uses only `robocode.*` and `java.lang.Math`).\nThe jar must contain exactly one `.properties` file declaring\n`robot.classname` (see\n`src/main/resources/__PACKAGE_PATH__/__NAME__.properties`), a matching\npublic robot class, and is capped at 1 MiB.\n'
 
 _JAVA_IDENTIFIER = re.compile(r'^[A-Za-z_$][A-Za-z0-9_$]*$')
 
@@ -309,7 +309,7 @@ def cmd_robot_init(client, args):
         'files': sorted(files),
         'next_steps': [
             f'cd {root} && sh build.sh',
-            './cli/robocode.py robot upload '
+            './robocode.py robot upload '
             f'{root}/{name}_1.0.jar --ai-built --json',
         ],
     })
@@ -564,7 +564,7 @@ def cmd_battle_run(client, args):
             raise CliError(
                 'battle_timeout',
                 f'battles still pending after {args.timeout}s; '
-                'poll with `./cli/robocode.py battle show '
+                'poll with `./robocode.py battle show '
                 '<battle-id> --json` (battle ids in error.battles)',
                 extra=extra)
         print(f'waiting for {len(pending)} battle(s)…',
@@ -665,8 +665,8 @@ def build_parser(argv=None):
     parser = _Parser(
         prog='robocode',
         description='Agent CLI for the Robocode Championship ladder '
-                    '(run as ./cli/robocode.py from a repo checkout; '
-                    'see docs/agents.md). JSON on stdout, errors as '
+                    '(download from <site-origin>/agent/robocode.py; '
+                    'see /agent/docs/agents.md on the site origin). JSON on stdout, errors as '
                     '{"error": {"code", "message"}} JSON on stderr; '
                     'exit 1 = API/runtime error, 2 = usage error.')
     parser.add_argument('--api-key', help='API key (or '
@@ -800,7 +800,7 @@ def build_parser(argv=None):
                           'the pending-battle cap defaults to 4 '
                           'per user, so a larger sample needs a '
                           'free pending slot per battle — check '
-                          '`./cli/robocode.py budget`)')
+                          '`./robocode.py budget`)')
     run.add_argument('--rounds', type=int, default=10,
                      help='rounds per battle (default 10; server '
                           'default max 35, budget-charged per round)')
