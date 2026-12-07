@@ -204,3 +204,75 @@ def test_upload_rate_limit(client, monkeypatch):
     assert resp.get_json()['code'] == 'rate_limited'
     assert resp.get_json()['retry_after'] > 0
     assert int(resp.headers['Retry-After']) > 0
+
+
+def test_daily_new_robot_quota(client, monkeypatch):
+    monkeypatch.setenv('MAX_NEW_ROBOTS_PER_USER_PER_DAY', '1')
+    token = _player_token(client)
+    robot_id = _create(client, token, 'One').get_json()['id']
+    resp = _create(client, token, 'Two')
+    assert resp.status_code == 429
+    assert resp.get_json()['code'] == 'daily_robot_quota_reached'
+    assert resp.get_json()['retry_after'] > 0
+    assert int(resp.headers['Retry-After']) > 0
+    # New versions of existing robots are not new robots.
+    resp = client.post(
+        f'/robots/{robot_id}/versions',
+        data={'file': (io.BytesIO(_jar()), 'benign.jar')},
+        content_type='multipart/form-data', headers=_headers(token))
+    assert resp.status_code == 201
+
+
+def test_daily_new_robot_quota_counts_soft_deleted(
+        client, monkeypatch):
+    monkeypatch.setenv('MAX_NEW_ROBOTS_PER_USER_PER_DAY', '1')
+    token = _player_token(client)
+    robot_id = _create(client, token, 'One').get_json()['id']
+    assert client.delete(
+        f'/robots/{robot_id}',
+        headers=_headers(token)).status_code == 204
+    resp = _create(client, token, 'Two')
+    assert resp.status_code == 429
+    assert resp.get_json()['code'] == 'daily_robot_quota_reached'
+
+
+def test_daily_new_robot_quota_resets_next_utc_day(
+        client, monkeypatch):
+    from datetime import timedelta
+
+    from robot_service.domain.robot import Robot
+
+    monkeypatch.setenv('MAX_NEW_ROBOTS_PER_USER_PER_DAY', '1')
+    token = _player_token(client)
+    robot_id = _create(client, token, 'One').get_json()['id']
+    with client.application.app_context():
+        robot = db.session.get(Robot, robot_id)
+        robot.created_at -= timedelta(days=1)
+        db.session.commit()
+    assert _create(client, token, 'Two').status_code == 201
+
+
+def test_daily_new_robot_quota_legacy_import_exempt(
+        client, monkeypatch):
+    monkeypatch.setenv('MAX_NEW_ROBOTS_PER_USER_PER_DAY', '1')
+    token = _player_token(client)
+    player_id = _create(client, token, 'One').get_json()['owner_id']
+    admin = client.post('/auth/login', json={
+        'username': 'admin', 'password': ADMIN_PASSWORD})
+    resp = client.post('/robots/', data={
+        'ai_built': 'false', 'name': 'Legacy',
+        'legacy_import': 'true', 'owner_id': player_id,
+        'author_name': 'Original Author',
+        'file': (io.BytesIO(_jar()), 'benign.jar')},
+        content_type='multipart/form-data',
+        headers=_headers(admin.get_json()['token']))
+    assert resp.status_code == 201, resp.data
+
+
+def test_concurrent_daily_new_robot_quota(client, monkeypatch):
+    monkeypatch.setenv('MAX_NEW_ROBOTS_PER_USER_PER_DAY', '1')
+    token = _player_token(client)
+    responses = _concurrently(
+        client,
+        lambda c, i: _create(c, token, f'Bot{i}'))
+    assert _statuses(responses) == [201, 429]

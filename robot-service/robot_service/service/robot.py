@@ -6,7 +6,7 @@ import logging
 import os
 import re
 import threading
-from datetime import datetime, timezone
+from datetime import datetime, time, timedelta, timezone
 from uuid import UUID
 
 from robot_service.domain.account import ROLE_ADMIN, User
@@ -83,6 +83,41 @@ def _check_robot_quota(owner_id):
         raise RobotError(
             f'robot quota reached ({limit} robots per user); '
             'delete a robot or contact support', status=403)
+
+
+def _check_daily_new_robot_quota(owner_id, author_name):
+    """Anti-abuse cap on new robots per owner per UTC day.
+
+    Soft-deleted robots still count: create/delete churn must
+    not reset the allowance. Legacy imports are exempt (the
+    author_name marker only an admin legacy import can set),
+    matching the unclaimed-import quota exemption; an admin's
+    ordinary robots count like anyone else's. Caller holds the
+    owner-row lock, so concurrent creates cannot both pass.
+    """
+    if owner_id is None or author_name is not None:
+        return
+    limit = _quota('MAX_NEW_ROBOTS_PER_USER_PER_DAY', 5)
+    if limit <= 0:
+        return
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    day_start = datetime.combine(now.date(), time.min)
+    count = db.session.execute(
+        db.select(db.func.count(Robot.id)).where(
+            Robot.owner_id == owner_id,
+            Robot.created_at >= day_start,
+            Robot.created_at < day_start + timedelta(days=1),
+        )).scalar_one()
+    if count >= limit:
+        retry_after = max(
+            1, int((day_start + timedelta(days=1) - now)
+                   .total_seconds()))
+        raise RobotError(
+            f'daily new-robot quota reached ({limit} new robots '
+            'per user per UTC day); try again tomorrow or '
+            'upload a new version of an existing robot',
+            status=429, code='daily_robot_quota_reached',
+            retry_after=retry_after)
 
 
 def _check_version_quota(robot):
@@ -455,6 +490,7 @@ def _insert_robot(owner_id, name, file, metadata, author_name,
         _lock_owner_row(owner_id)
     try:
         _check_name_available(owner_id, name)
+        _check_daily_new_robot_quota(owner_id, author_name)
         _check_robot_quota(owner_id)
         _check_storage_quota(owner_id, uploaded_file_size(file))
     except Exception:

@@ -154,7 +154,7 @@ Current state (defaults in code; 0 disables most caps):
 | Login | 20/min per IP+username (plus per-account/IP caps) | robot-service |
 | Registration | 20/hour per IP | robot-service |
 | API keys | 600/min per key; max 20 keys/user | robot-service |
-| Robot uploads | 120/hour per user | robot-service |
+| Robot uploads | 120/hour per user; 5 new robots/user/UTC day | robot-service |
 | Robots / versions / jar storage | 20 / 100 / 100 MiB per user | robot-service |
 | Jar size | 1 MiB (10 MiB uncompressed, 5000 entries) | scanner |
 | Private ladders | 20 creates/hour; 10 active/user; 32 entries, 10 battles/pairing, 500 battles/ladder | championship-service |

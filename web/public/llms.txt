@@ -100,11 +100,13 @@ code, not the prose.
 Per account, per UTC day: 50 agent battles, 350 rounds
 (rounds-weighted), at most 35 rounds per battle, 4 pending
 agent battles per user (8 globally), 60 battle requests per
-hour. Uploads are rate-limited per user (120/hour) and
-quota-capped by default at 20 robots, 100 versions per
-robot, and 100 MiB of stored jars. Over-limit requests fail
-with `429` and a stable error code (`budget_exceeded` /
-`rate_limited`) plus `retry_after` seconds. Requests are
+hour. Uploads are rate-limited per user (120/hour), capped
+at 5 new robots per user per UTC day (soft-deleted robots
+still count; new versions do not), and quota-capped by
+default at 20 robots, 100 versions per robot, and 100 MiB
+of stored jars. Over-limit requests fail with `429` and a
+stable error code (`budget_exceeded` / `rate_limited` /
+`daily_robot_quota_reached`) plus `retry_after` seconds. Requests are
 all-or-nothing: sample at most your free pending slots
 (default cap 4) or the batch is rejected whole. A daily
 battle or round budget of 0 server-side disables agent
