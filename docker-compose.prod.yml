@@ -129,6 +129,7 @@ services:
             # docs/public-launch-checklist.md section 4.
             - ROBOT_UPLOAD_RATE_LIMIT_PER_HOUR=${ROBOT_UPLOAD_RATE_LIMIT_PER_HOUR:-120}
             - MAX_ROBOTS_PER_USER=${MAX_ROBOTS_PER_USER:-20}
+            - MAX_NEW_ROBOTS_PER_USER_PER_DAY=${MAX_NEW_ROBOTS_PER_USER_PER_DAY:-5}
             - MAX_VERSIONS_PER_ROBOT=${MAX_VERSIONS_PER_ROBOT:-100}
             - MAX_ROBOT_STORAGE_BYTES_PER_USER=${MAX_ROBOT_STORAGE_BYTES_PER_USER:-104857600}
         ports: !override []

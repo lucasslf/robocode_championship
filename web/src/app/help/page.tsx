@@ -181,6 +181,11 @@ export default async function HelpPage() {
             admin can correct it.
           </li>
           <li>
+            New robots are capped at 5 per user per UTC day
+            (deleted robots still count); uploading new versions
+            of existing robots is not capped by this limit.
+          </li>
+          <li>
             While testing, accounts are invite-only. With an
             account, the CLI/API flow works against this
             site&apos;s origin: point{" "}

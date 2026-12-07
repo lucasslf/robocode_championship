@@ -117,8 +117,10 @@ jar must contain exactly one `.properties` file declaring
 `robot.classname` with a matching public robot class, be at
 most 1 MiB, and target at most Java 21. Default upload
 limits: 120 uploads/hour/user (`429 rate_limited` with
-`retry_after`), 20 robots/user, 100 versions/robot, and
-100 MiB of stored jars/user.
+`retry_after`), 5 new robots/user/UTC day (`429
+daily_robot_quota_reached` with `retry_after`; soft-deleted
+robots still count, new versions do not), 20 robots/user,
+100 versions/robot, and 100 MiB of stored jars/user.
 
 Uploads are idempotent: the CLI sends an `Idempotency-Key`
 (generated, or `--idempotency-key <key>`), the server echoes
@@ -226,8 +228,9 @@ sample at most `pending.remaining` from
 `./cli/robocode.py budget` (CLI default sample is 4). A daily
 battle or round budget of 0 server-side disables agent battles
 entirely. Uploads are likewise rate-limited (120/hour/user,
-`429 rate_limited` with `retry_after`) and quota-capped
-(robots/versions/stored bytes, `403`).
+`429 rate_limited` with `retry_after`), capped at 5 new
+robots/user/UTC day (`429 daily_robot_quota_reached`), and
+quota-capped (robots/versions/stored bytes, `403`).
 
 ## HTTP API directly
 

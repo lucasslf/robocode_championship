@@ -108,8 +108,9 @@ JSON carries `idempotency_key` — retry later with
 Defaults per account per UTC day: 50 agent battles, 350
 rounds (rounds-weighted), 35 rounds max per battle, 4
 pending agent battles, 60 battle requests/hour; uploads
-120/hour, capped at 20 robots, 100 versions/robot, and
-100 MiB of stored jars. Check
+120/hour, capped at 5 new robots/user/UTC day
+(`429 daily_robot_quota_reached`), 20 robots,
+100 versions/robot, and 100 MiB of stored jars. Check
 `./cli/robocode.py budget --json` before a batch, prefer small
 samples and fewer rounds while iterating, and honor
 `429 budget_exceeded` / `rate_limited` with their
