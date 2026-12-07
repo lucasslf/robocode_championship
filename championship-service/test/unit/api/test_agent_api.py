@@ -347,6 +347,36 @@ class TestLadderSample:
         assert all(e.ladder_contexts is None
                    for e in env['producer'].events)
 
+    def test_sample_skips_ineligible_members(self, env):
+        # Regression (2026-12-07): sampling before the eligibility
+        # filter could pick only opted-out members and report no
+        # opponents even though eligible ones exist.
+        eligible_ids = set()
+        for index in range(12):
+            allowed = index < 2
+            robot = _robot(f'R{index}', owner_id=OTHER_ID,
+                           allowed=allowed)
+            if allowed:
+                eligible_ids.add(robot['id'])
+            env['robots'][robot['id']] = robot
+            db.session.add(public_ladders.PublicLadderEntry(
+                ladder='human', robot_id=robot['id'], active=True,
+                owner_id=OTHER_ID, robot_name=f'R{index}',
+                version_id=robot['active_version_id'],
+                url=robot['active_version']['url']))
+        db.session.commit()
+
+        resp = env['client'].post(
+            '/battles',
+            json={'robot_id': env['mine']['id'], 'ladder': 'human',
+                  'sample': 2, 'rounds': 5},
+            headers={'X-Api-Key': 'write-key',
+                     'Idempotency-Key': 'sample-eligible'})
+        assert resp.status_code == 201, resp.data
+        battles = resp.get_json()['battles']
+        assert len(battles) == 2
+        assert {b['opponent_id'] for b in battles} == eligible_ids
+
     def test_unknown_ladder_and_empty_sample(self, env):
         resp = env['client'].post(
             '/battles',

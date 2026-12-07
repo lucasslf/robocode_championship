@@ -16,7 +16,6 @@ same pairing twice for two ladders.
 
 import logging
 import math
-import random
 import threading
 import time
 from datetime import timedelta
@@ -247,19 +246,19 @@ def _entries(ladder, active_only=True):
     return query.all()
 
 
-def sample_opponent_ids(ladder, exclude_robot_id, sample):
-    """Random active member robot ids from a ladder (agent battles).
+def member_robot_ids(ladder, exclude_robot_id):
+    """All active member robot ids from a ladder (agent battles).
 
-    Membership only: the caller still resolves each robot against
+    Membership only: the caller resolves each robot against
     robot-service (active version, private_ladder_allowed opt-out)
-    before enqueueing. Returns at most `sample` ids, fewer when the
-    ladder is smaller than the sample.
+    and samples from the eligible ones. Sampling before that
+    eligibility filter could return fewer opponents than asked
+    for — or none at all — even when eligible members exist
+    (seen live 2026-12-07: `--vs-ladder human` found no
+    opponents in a 59-robot ladder).
     """
-    ids = [entry.robot_id for entry in _entries(ladder)
-           if entry.robot_id != str(exclude_robot_id)]
-    if len(ids) <= sample:
-        return ids
-    return random.SystemRandom().sample(ids, sample)
+    return [entry.robot_id for entry in _entries(ladder)
+            if entry.robot_id != str(exclude_robot_id)]
 
 
 # Columns standings/scheduler actually read. result_1/result_2 are

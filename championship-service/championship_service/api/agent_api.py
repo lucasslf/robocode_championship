@@ -25,6 +25,7 @@ Agent battles count for no ladder.
 
 import logging
 import os
+import random
 import re
 from uuid import UUID
 
@@ -127,10 +128,9 @@ def _resolve_opponents(data, robot_id):
               status=404)
     sample = _int_field(data, 'sample', 10, 1, MAX_SAMPLE)
     public_ladders.try_sync_memberships()
-    candidate_ids = public_ladders.sample_opponent_ids(
-        ladder, robot_id, sample)
+    candidate_ids = public_ladders.member_robot_ids(ladder, robot_id)
     resolved = _robots_by_id(candidate_ids)
-    opponents = []
+    eligible = []
     for candidate_id in candidate_ids:
         opponent = resolved.get(candidate_id)
         if opponent is None:
@@ -140,7 +140,13 @@ def _resolve_opponents(data, robot_id):
             continue
         if not (opponent.get('active_version') or {}).get('id'):
             continue
-        opponents.append(opponent)
+        eligible.append(opponent)
+    # Sample after eligibility filtering, so opted-out or
+    # version-less members cannot crowd out eligible opponents.
+    if len(eligible) > sample:
+        opponents = random.SystemRandom().sample(eligible, sample)
+    else:
+        opponents = eligible
     if not opponents:
         _fail('no_opponents_available',
               f'no eligible opponents in ladder {ladder}',
