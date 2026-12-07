@@ -171,8 +171,10 @@ services:
         networks: [frontend, backend, host-access]
         image: lucasslf/web:${IMAGE_TAG:-local}
         build:
-            context: ./web/
-            dockerfile: Dockerfile
+            # Repo-root context: web/Dockerfile also copies cli/,
+            # docs/, templates/ to serve them under /agent/.
+            context: .
+            dockerfile: web/Dockerfile
         container_name: web
         restart: on-failure
         environment:

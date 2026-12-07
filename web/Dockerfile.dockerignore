@@ -1,0 +1,20 @@
+# Repo-root context for web/Dockerfile only (battle-service keeps
+# the root .dockerignore). The web image needs web/ plus the
+# canonical agent assets (cli/robocode.py, selected docs/,
+# templates/robot); keep everything else out of the context.
+.git
+.github
+reference-battles
+robot-service
+championship-service
+battle-service
+contracts
+smoke-test
+scripts
+deploy
+cli/test
+web/node_modules
+web/.next
+web/public/agent
+**/__pycache__
+.env
