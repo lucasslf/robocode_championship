@@ -446,6 +446,7 @@ input[type="password"],
 input[type="number"],
 input[type="file"],
 input[type="search"],
+textarea,
 select {
   width: 100%;
   max-width: 100%;
@@ -463,6 +464,7 @@ input[type="password"]:focus,
 input[type="number"]:focus,
 input[type="file"]:focus,
 input[type="search"]:focus,
+textarea:focus,
 select:focus {
   border-color: var(--accent);
   box-shadow: 0 0 0 3px var(--accent-soft);
@@ -1110,3 +1112,18 @@ tbody tr.own-robot {
     align-items: flex-start;
   }
 }
+
+/* Author markdown page (#224) */
+.markdown { overflow-wrap: anywhere; }
+.markdown pre {
+  overflow-x: auto;
+  padding: 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+}
+.markdown blockquote {
+  margin-left: 0;
+  padding-left: 1rem;
+  border-left: 3px solid var(--border);
+}
+textarea.markdown-editor { min-height: 12rem; font-family: monospace; }

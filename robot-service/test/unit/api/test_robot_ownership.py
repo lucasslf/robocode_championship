@@ -188,6 +188,41 @@ class TestUpdateAndDelete:
         assert resp.status_code == 200
         assert resp.get_json()['ai_built'] is True
 
+    def test_author_markdown_owner_only_and_limits(self, client):
+        test_client, _ = client
+        owner = _player_token(test_client, 'player1')
+        other = _player_token(test_client, 'player2')
+        robot = _create(test_client, owner).get_json()
+        assert robot['author_markdown'] is None
+        resp = test_client.patch(
+            '/robots/' + robot['id'],
+            json={'author_markdown': '# Hi\r\n\nAbout **me**.'},
+            headers=_headers(owner))
+        assert resp.status_code == 200, resp.data
+        assert resp.get_json()['author_markdown'] == '# Hi\n\nAbout **me**.'
+        # Public read.
+        assert test_client.get('/robots/' + robot['id']).get_json()[
+            'author_markdown'].startswith('# Hi')
+        # Non-owner and guest cannot edit.
+        assert test_client.patch(
+            '/robots/' + robot['id'], json={'author_markdown': 'x'},
+            headers=_headers(other)).status_code == 403
+        assert test_client.patch(
+            '/robots/' + robot['id'],
+            json={'author_markdown': 'x'}).status_code == 401
+        # Type + length validation; blank clears.
+        assert test_client.patch(
+            '/robots/' + robot['id'], json={'author_markdown': 42},
+            headers=_headers(owner)).status_code == 400
+        assert test_client.patch(
+            '/robots/' + robot['id'],
+            json={'author_markdown': 'x' * 20001},
+            headers=_headers(owner)).status_code == 400
+        resp = test_client.patch(
+            '/robots/' + robot['id'], json={'author_markdown': '  '},
+            headers=_headers(owner))
+        assert resp.get_json()['author_markdown'] is None
+
     def test_soft_delete_hides_robot(self, client):
         test_client, _ = client
         token = _player_token(test_client)

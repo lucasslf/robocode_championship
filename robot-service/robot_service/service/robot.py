@@ -326,6 +326,25 @@ def _validate_name(name):
     return name
 
 
+MAX_AUTHOR_MARKDOWN_CHARS = 20000
+
+
+def validate_author_markdown(value):
+    """Author markdown page (#224): plain text stored as-is;
+    rendering sanitization is the web tier's job. Null/blank
+    clears the page."""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise RobotError('author_markdown must be a string or null')
+    markdown = value.replace('\r\n', '\n').replace('\r', '\n')
+    if len(markdown) > MAX_AUTHOR_MARKDOWN_CHARS:
+        raise RobotError(
+            f'author_markdown must be at most '
+            f'{MAX_AUTHOR_MARKDOWN_CHARS} characters')
+    return markdown if markdown.strip() else None
+
+
 def validate_author_name(value):
     """Original-author display name for a legacy import
     (docs/unclaimed-legacy.md): attribution must be recorded, so a
@@ -669,6 +688,9 @@ def update_robot(user, robot_id, data, auth_method=None):
         else robot.private_ladder_allowed)
     ai_built = (parse_bool(data['ai_built'], 'ai_built')
                 if 'ai_built' in data else robot.ai_built)
+    author_markdown = (validate_author_markdown(data['author_markdown'])
+                       if 'author_markdown' in data
+                       else robot.author_markdown)
 
     old_author_name = robot.author_name
     old_owner_id = robot.owner_id
@@ -676,6 +698,7 @@ def update_robot(user, robot_id, data, auth_method=None):
     robot.ladder_participation = ladder_participation
     robot.private_ladder_allowed = private_ladder_allowed
     robot.ai_built = ai_built
+    robot.author_markdown = author_markdown
     if 'author_name' in data:
         robot.author_name = new_author_name
     if 'owner_id' in data:

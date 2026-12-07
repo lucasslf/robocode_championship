@@ -43,6 +43,12 @@ export type SettingsFormState = {
   privateLadderAllowed?: boolean;
 };
 
+export type AuthorMarkdownFormState = {
+  error?: string;
+  attempt?: number;
+  authorMarkdown?: string;
+};
+
 export type LadderFormState = {
   error?: string;
   attempt?: number;
@@ -95,6 +101,12 @@ export function settingsValues(formData: FormData): SettingsFormState {
     ladderParticipation: Boolean(formData.get("ladder_participation")),
     privateLadderAllowed: Boolean(formData.get("private_ladder_allowed")),
   };
+}
+
+export function authorMarkdownValues(
+  formData: FormData,
+): AuthorMarkdownFormState {
+  return { authorMarkdown: text(formData, "author_markdown") };
 }
 
 export function ladderValues(formData: FormData): LadderFormState {

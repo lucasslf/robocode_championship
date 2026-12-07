@@ -51,6 +51,7 @@ CREATE TABLE `robot` (
   `file_name` varchar(128) NOT NULL,
   `owner_id` varbinary(16) DEFAULT NULL,
   `author_name` varchar(128) DEFAULT NULL,
+  `author_markdown` text DEFAULT NULL,
   `ai_built` tinyint(1) NOT NULL DEFAULT 0,
   `ladder_participation` tinyint(1) NOT NULL DEFAULT 1,
   `private_ladder_allowed` tinyint(1) NOT NULL DEFAULT 1,
