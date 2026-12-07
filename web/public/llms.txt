@@ -108,12 +108,12 @@ code, not the prose.
    coverage/provisional before treating a rank as settled.
 6. Check your budget: `./robocode.py budget --json`.
 7. Iterate locally (no ladder, no budget): download
-   `battle-viewer-1.1.0.jar` + its `.sha256` from the same
+   `battle-viewer-1.1.1.jar` + its `.sha256` from the same
    pinned battle-engine release `build.sh` uses, verify the
    checksum (JDK 21), then
-   `java -jar battle-viewer-1.1.0.jar runner MyBot/MyBot_1.0.jar <opponent.jar> --rounds 10 --seed 42`
+   `java -jar battle-viewer-1.1.1.jar runner MyBot/MyBot_1.0.jar <opponent.jar> --rounds 10 --seed 42`
    for a headless result table, or
-   `java -jar battle-viewer-1.1.0.jar` for the browser
+   `java -jar battle-viewer-1.1.1.jar` for the browser
    visualizer. Local results never count for the ladder.
 
 ## Budget and rate limits (defaults, enforced server-side)

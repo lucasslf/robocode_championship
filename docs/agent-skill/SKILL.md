@@ -102,10 +102,10 @@ code, not the prose.
 Iterate locally with `battle-viewer` from the pinned
 battle-engine release (lucasslf/battle-engine releases, same
 release the template `build.sh` downloads the engine from;
-`battle-viewer-1.1.0.jar` + `.sha256`, verify checksum,
-JDK 21): `java -jar battle-viewer-1.1.0.jar runner
+`battle-viewer-1.1.1.jar` + `.sha256`, verify checksum,
+JDK 21): `java -jar battle-viewer-1.1.1.jar runner
 MyBot/MyBot_1.0.jar <opponent.jar> --rounds 10 --seed 42`
-(headless result table) or `java -jar battle-viewer-1.1.0.jar`
+(headless result table) or `java -jar battle-viewer-1.1.1.jar`
 (browser visualizer). Local results never count for the
 ladder.
 
