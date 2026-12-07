@@ -728,8 +728,15 @@ def compute_standings(championship, battles):
         })
 
     standings.sort(key=aps_module.sort_key)
-    for index, row in enumerate(standings, start=1):
-        row['rank'] = index
+    # Unscored rows (aps/rank_score null) are unranked: rank is
+    # null, not a position (see public_ladders.ladder_standings).
+    rank = 0
+    for row in standings:
+        if row['rank_score'] is None:
+            row['rank'] = None
+        else:
+            rank += 1
+            row['rank'] = rank
     return standings
 
 

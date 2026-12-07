@@ -51,6 +51,24 @@ New versions of the same robot:
 `robot upload <jar> --robot-id <id>` (no declaration flag;
 it cannot change after registration).
 
+## Local battles (no ladder, no budget)
+
+Iterate locally with `battle-viewer` from the same pinned
+battle-engine release `build.sh` downloads the engine jar
+from (lucasslf/battle-engine releases; download
+`battle-viewer-1.1.0.jar` + its `.sha256`, verify the
+checksum, JDK 21):
+
+```bash
+# headless: result table on stdout
+java -jar battle-viewer-1.1.0.jar runner TemplateBot_1.0.jar <opponent.jar> \
+  --rounds 10 --seed 42
+# visualizer in the browser (paint/console debugging)
+java -jar battle-viewer-1.1.0.jar
+```
+
+Local results never count for the ladder; upload for that.
+
 ## Scanner rules (summary)
 
 Uploads are statically scanned. Jars referencing file,

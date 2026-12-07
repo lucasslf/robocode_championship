@@ -54,7 +54,7 @@ class TestSaveRobotFile:
 
     def test_robot_file_url(self):
         assert robot_file_url('smoke.SmokeBotA_1.0.jar') == (
-            'http://localhost:8080/_uploads/robots/smoke.SmokeBotA_1.0.jar'
+            '/_uploads/robots/smoke.SmokeBotA_1.0.jar'
         )
 
 

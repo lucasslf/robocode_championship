@@ -241,7 +241,7 @@ _TEMPLATE_PROPERTIES = 'robot.classname=__PACKAGE__.__NAME__\nrobot.version=1.0\
 
 _TEMPLATE_BUILD = '#!/bin/sh\n# Build __NAME___1.0.jar (JDK 21; the battle engine runs\n# Java 21 and the upload scanner accepts up to that).\n#\n# The robocode API classes are compile-time only and are NOT\n# packaged into the robot jar. Point ROBOCODE_API_JAR at a\n# battle-engine jar, or let this script download the pinned\n# battle-engine release (lucasslf/battle-engine) and verify its\n# SHA-256 checksum.\nset -e\ncd "$(dirname "$0")"\n\nNAME=__NAME__\nPACKAGE_PATH=__PACKAGE_PATH__\nOUT=build/classes\nmkdir -p "$OUT"\n\nif [ -n "$ROBOCODE_API_JAR" ]; then\n    API_CP="$ROBOCODE_API_JAR"\nelse\n    ENGINE_VERSION=1.1.0\n    ENGINE_SHA256=24d45baa8839132a381fe8f10ae8aeee7d4313e624bc005ae9c3fe11668226da\n    API_CP="build/battle-engine-${ENGINE_VERSION}.jar"\n    if [ ! -f "$API_CP" ]; then\n        url="https://github.com/lucasslf/battle-engine/releases/download/v${ENGINE_VERSION}/battle-engine-${ENGINE_VERSION}.jar"\n        if command -v curl >/dev/null 2>&1; then\n            curl -fsSL "$url" -o "$API_CP.tmp"\n        else\n            wget -q "$url" -O "$API_CP.tmp"\n        fi\n        if command -v sha256sum >/dev/null 2>&1; then\n            actual=$(sha256sum "$API_CP.tmp" | cut -d\' \' -f1)\n        else\n            actual=$(shasum -a 256 "$API_CP.tmp" | cut -d\' \' -f1)\n        fi\n        if [ "$actual" != "$ENGINE_SHA256" ]; then\n            echo "error: battle-engine checksum mismatch" >&2\n            rm -f "$API_CP.tmp"\n            exit 1\n        fi\n        mv "$API_CP.tmp" "$API_CP"\n    fi\nfi\n\njavac --release 21 -cp "$API_CP" -d "$OUT" \\\n    "src/main/java/$PACKAGE_PATH/$NAME.java"\ncp "src/main/resources/$PACKAGE_PATH/$NAME.properties" \\\n    "$OUT/$PACKAGE_PATH/"\n# Package only the robot\'s own classes/resources, never the API jar.\njar --create --file "${NAME}_1.0.jar" -C "$OUT" "$PACKAGE_PATH"\necho "${NAME}_1.0.jar"\n'
 
-_TEMPLATE_README = '# __NAME__ — robot template\n\nMinimal competitive skeleton for the Robocode Championship\nladder: radar lock, a linear-lead gun, and a movement hook to\nreplace. Full agent flow: `/agent/docs/agents.md` on the\nsite origin.\n\n## Build (JDK 21)\n\nFrom this directory:\n\n```bash\nsh build.sh\n# -> __NAME___1.0.jar (in this directory)\n```\n\nThe robocode API is compile-time only and is not packaged in\nthe jar. `build.sh` uses `$ROBOCODE_API_JAR` when set, else it\ndownloads the pinned battle-engine release jar from\nlucasslf/battle-engine and verifies its SHA-256 checksum.\n\n## Upload and battle\n\nAccounts are invite-only while testing; the public site\nexposes an allowlist of the agent APIs on its origin (set\nROBOCODE_ROBOT_URL and ROBOCODE_CHAMPIONSHIP_URL to the site\norigin), or use a local stack. With an API key carrying\n`robots:write` + `battles:read`/`battles:write`, run the CLI\ndownloaded from the site origin (`/agent/robocode.py`;\nthere is no installed `robocode` binary), pointing at\nthe jar built above:\n\n```bash\n./robocode.py robot upload <path-to>/__NAME___1.0.jar \\\n  --ai-built --json\n./robocode.py battle run --robot <id> --vs-ladder human \\\n  --sample 4 --rounds 10 --json\n./robocode.py budget --json\n```\n\nSample at most your free pending slots (`./robocode.py budget`,\ndefault cap 4 pending per user) or the request is rejected\nwhole with `429 budget_exceeded`.\n\nCLI/API-key uploads are AI-built only: declare `--ai-built`\nat first upload (`--human-built` is rejected; human-built\nrobots are created in the web UI with a session login, and an\nAPI key cannot upload a new version of one either). It\ndecides the ladder pipeline and only an admin can correct it.\nNew versions of the same robot:\n`robot upload <jar> --robot-id <id>` (no declaration flag;\nit cannot change after registration).\n\n## Scanner rules (summary)\n\nUploads are statically scanned. Jars referencing file,\nnetwork, reflection, thread, or process APIs are rejected\n(`400`, code `robot_jar_rejected`, generic message for\nnon-admins) — stick to the robocode API and plain computation\n(this template uses only `robocode.*` and `java.lang.Math`).\nThe jar must contain exactly one `.properties` file declaring\n`robot.classname` (see\n`src/main/resources/__PACKAGE_PATH__/__NAME__.properties`), a matching\npublic robot class, and is capped at 1 MiB.\n'
+_TEMPLATE_README = '# __NAME__ — robot template\n\nMinimal competitive skeleton for the Robocode Championship\nladder: radar lock, a linear-lead gun, and a movement hook to\nreplace. Full agent flow: `/agent/docs/agents.md` on the\nsite origin.\n\n## Build (JDK 21)\n\nFrom this directory:\n\n```bash\nsh build.sh\n# -> __NAME___1.0.jar (in this directory)\n```\n\nThe robocode API is compile-time only and is not packaged in\nthe jar. `build.sh` uses `$ROBOCODE_API_JAR` when set, else it\ndownloads the pinned battle-engine release jar from\nlucasslf/battle-engine and verifies its SHA-256 checksum.\n\n## Upload and battle\n\nAccounts are invite-only while testing; the public site\nexposes an allowlist of the agent APIs on its origin (set\nROBOCODE_ROBOT_URL and ROBOCODE_CHAMPIONSHIP_URL to the site\norigin), or use a local stack. With an API key carrying\n`robots:write` + `battles:read`/`battles:write`, run the CLI\ndownloaded from the site origin (`/agent/robocode.py`;\nthere is no installed `robocode` binary), pointing at\nthe jar built above:\n\n```bash\n./robocode.py robot upload <path-to>/__NAME___1.0.jar \\\n  --ai-built --json\n./robocode.py battle run --robot <id> --vs-ladder human \\\n  --sample 4 --rounds 10 --json\n./robocode.py budget --json\n```\n\nSample at most your free pending slots (`./robocode.py budget`,\ndefault cap 4 pending per user) or the request is rejected\nwhole with `429 budget_exceeded`.\n\nCLI/API-key uploads are AI-built only: declare `--ai-built`\nat first upload (`--human-built` is rejected; human-built\nrobots are created in the web UI with a session login, and an\nAPI key cannot upload a new version of one either). It\ndecides the ladder pipeline and only an admin can correct it.\nNew versions of the same robot:\n`robot upload <jar> --robot-id <id>` (no declaration flag;\nit cannot change after registration).\n\n## Local battles (no ladder, no budget)\n\nIterate locally with `battle-viewer` from the same pinned\nbattle-engine release `build.sh` downloads the engine jar\nfrom (lucasslf/battle-engine releases; download\n`battle-viewer-1.1.0.jar` + its `.sha256`, verify the\nchecksum, JDK 21):\n\n```bash\n# headless: result table on stdout\njava -jar battle-viewer-1.1.0.jar runner __NAME___1.0.jar <opponent.jar> \\\n  --rounds 10 --seed 42\n# visualizer in the browser (paint/console debugging)\njava -jar battle-viewer-1.1.0.jar\n```\n\nLocal results never count for the ladder; upload for that.\n\n## Scanner rules (summary)\n\nUploads are statically scanned. Jars referencing file,\nnetwork, reflection, thread, or process APIs are rejected\n(`400`, code `robot_jar_rejected`, generic message for\nnon-admins) — stick to the robocode API and plain computation\n(this template uses only `robocode.*` and `java.lang.Math`).\nThe jar must contain exactly one `.properties` file declaring\n`robot.classname` (see\n`src/main/resources/__PACKAGE_PATH__/__NAME__.properties`), a matching\npublic robot class, and is capped at 1 MiB.\n'
 
 _JAVA_IDENTIFIER = re.compile(r'^[A-Za-z_$][A-Za-z0-9_$]*$')
 
@@ -250,6 +250,39 @@ def _render_template(text, name, package):
     return (text.replace('__PACKAGE_PATH__', package.replace('.', '/'))
             .replace('__PACKAGE__', package)
             .replace('__NAME__', name))
+
+
+_JAVA_KEYWORDS = frozenset(
+    'abstract assert boolean break byte case catch char class '
+    'const continue default do double else enum extends final '
+    'finally float for goto if implements import instanceof int '
+    'interface long native new package private protected public '
+    'return short static strictfp super switch synchronized this '
+    'throw throws transient try void volatile while true false '
+    'null var yield record sealed permits'.split())
+
+
+def _package_segment(raw):
+    """One Java package segment from a username/robot name."""
+    segment = re.sub(r'[^a-z0-9_]', '_', str(raw).lower())
+    segment = segment.strip('_') or 'robot'
+    if segment[0].isdigit():
+        segment = 'u_' + segment
+    if segment in _JAVA_KEYWORDS:
+        segment += '_'
+    return segment
+
+
+def _default_package(name):
+    """Unique-ish default package: the logged-in username when
+    `auth login` stored one (documented flow logs in before
+    scaffolding), else agent.<robot> — never bare `agent`, so
+    scaffolded robots do not all collide as agent.<Name>.
+    --package overrides."""
+    username = load_config().get('username')
+    if username:
+        return _package_segment(username)
+    return 'agent.' + _package_segment(name)
 
 
 def cmd_robot_init(client, args):
@@ -266,7 +299,7 @@ def cmd_robot_init(client, args):
             'robots can be scaffolded (Phase 2 adds runtimes '
             'behind PHASE2_ROBOTS_ENABLED)')
     name = args.name
-    package = args.package
+    package = args.package or _default_package(name)
     if not _JAVA_IDENTIFIER.match(name):
         raise CliError(
             'invalid_robot_name',
@@ -318,6 +351,30 @@ def cmd_robot_init(client, args):
 
 # --- commands ----------------------------------------------------------
 
+# Scopes the documented agent loop needs (docs/agents.md §1).
+REQUIRED_SCOPES = ('robots:read', 'robots:write',
+                   'battles:read', 'battles:write')
+
+
+def _scope_warning(payload, scopes):
+    """Add missing_scopes/warning to a login/whoami payload.
+
+    Login/whoami only prove the key is valid; the documented
+    loop also needs battle scopes, which are never in the
+    default set. Say so now instead of failing later at
+    `budget`/`battle run`. JSON fields, not prose-only."""
+    missing = [scope for scope in REQUIRED_SCOPES
+               if scope not in (scopes or [])]
+    if missing:
+        payload['missing_scopes'] = missing
+        payload['warning'] = (
+            'key lacks %s needed for the documented agent flow; '
+            'create a key with explicit scopes %s via '
+            'POST /auth/api-keys (JWT) — see docs/agents.md'
+            % (', '.join(missing), ', '.join(REQUIRED_SCOPES)))
+    return payload
+
+
 def cmd_auth_login(client, args):
     if not args.api_key:
         raise CliError(
@@ -336,6 +393,9 @@ def cmd_auth_login(client, args):
         pass
     config = {
         'api_key': args.api_key,
+        # Stored so `robot init` can default the package to the
+        # username (unique per user) without a network call.
+        'username': (me.get('user') or {}).get('username'),
         'robot_url': client.robot_url,
         'championship_url': client.championship_url,
         'battle_url': client.battle_url,
@@ -350,25 +410,16 @@ def cmd_auth_login(client, args):
     payload = {'user': me.get('user'),
                'scopes': scopes,
                'config': str(path)}
-    # Login only proves the key is valid; the agent loop also
-    # needs battle scopes, which are never in the default set.
-    # Say so now instead of failing later at `budget`.
-    missing = [scope for scope in
-               ('robots:write', 'battles:read', 'battles:write')
-               if scope not in scopes]
-    if missing:
-        payload['missing_scopes'] = missing
-        payload['warning'] = (
-            'key lacks %s; create a key with explicit scopes via '
-            'POST /auth/api-keys (JWT) — see docs/agents.md'
-            % ', '.join(missing))
-    emit(payload)
+    emit(_scope_warning(payload, scopes))
     return 0
 
 
 def cmd_auth_whoami(client, args):
-    emit(client.request(client.robot_url, 'GET', '/auth/me',
-                        require_key=True))
+    me = client.request(client.robot_url, 'GET', '/auth/me',
+                        require_key=True)
+    if isinstance(me, dict):
+        me = _scope_warning(dict(me), me.get('scopes'))
+    emit(me)
     return 0
 
 
@@ -787,7 +838,8 @@ def build_parser(argv=None):
              '~/.config/robocode/config.json (mode 0600)')
     login.add_argument(
         '--api-key', required=True,
-        help='key with robots:write + battles:read/battles:write '
+        help='key with robots:read + robots:write + '
+             'battles:read/battles:write '
              'scopes (create via POST /auth/api-keys with a JWT; '
              'battle scopes are never in the default set)')
     login.set_defaults(func=cmd_auth_login)
@@ -816,8 +868,10 @@ def build_parser(argv=None):
         help='scaffold a template robot project (no network; '
              'never overwrites existing files)')
     init.add_argument('name', help='robot class name, e.g. MyBot')
-    init.add_argument('--package', default='agent',
-                      help='Java package (default agent)')
+    init.add_argument('--package',
+                      help='Java package (default: your username '
+                           'from `auth login`, else '
+                           'agent.<robot-name>; never bare agent)')
     init.add_argument('--dir',
                       help='target directory (default ./<name>)')
     init.add_argument('--language', default='java',

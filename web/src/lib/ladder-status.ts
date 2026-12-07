@@ -4,7 +4,7 @@ export type RobotLadderStatus = {
   ladder: string;
   ladderName: string;
   division: string;
-  rank: number;
+  rank: number | null;
   divisionSize: number;
   aps: number | null;
   rankScore: number | null;
@@ -53,7 +53,7 @@ export function describeStatus(status: RobotLadderStatus): string {
       ? "rank score —"
       : `rank score ${status.rankScore.toFixed(2)} (coverage-adjusted)`;
   const rank =
-    status.rankScore === null
+    status.rankScore === null || status.rank === null
       ? "unranked"
       : `#${status.rank} of ${status.divisionSize}`;
   const progress =
