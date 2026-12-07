@@ -180,7 +180,7 @@ export function ChampionshipResultsView({
                   (possible > 0 && row.pairings * 2 < possible);
                 return (
                 <tr key={row.robot_id}>
-                  <td className="rank-cell">{row.battles === 0 ? "—" : row.rank}</td>
+                  <td className="rank-cell">{row.rank === null ? "—" : row.rank}</td>
                   <td>
                     {nameFor(row.robot_id, row.robot_name)}
                     <AiBuiltMarker

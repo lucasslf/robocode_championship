@@ -50,10 +50,14 @@ def robot_file_sha256(file_name):
 
 
 def robot_file_url(file_name):
-    # Absolute URL: battle-service downloads the jar over HTTP with
-    # `new URL(...)`, which needs a scheme and host, and it rewrites
-    # "localhost" to "robot-service" for in-network fetching.
-    return f'http://localhost:8080/_uploads/robots/{file_name}'
+    # Relative path, never an internal absolute URL: this field
+    # is in guest-readable robot JSON, so http://localhost:8080
+    # leaked deployment internals and was unusable externally
+    # (jar downloads are not exposed on the public origin).
+    # Internal consumers only need the file name:
+    # battle-service's RobotDownloader extracts it and builds
+    # the download URL from its configured robot-service origin.
+    return f'/_uploads/robots/{file_name}'
 
 
 def stored_robot_file_size(file_name):

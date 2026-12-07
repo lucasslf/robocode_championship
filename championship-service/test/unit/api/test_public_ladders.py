@@ -686,6 +686,11 @@ class TestScheduler:
         assert row_a['pairings'] == 2
         assert row_a['pairings_possible'] == 2
         assert row_a['aps'] is None and row_a['rank_score'] is None
+        # Unscored: unranked (null), not a position; scored
+        # robots keep contiguous 1..N ranks.
+        assert row_a['rank'] is None
+        assert sorted(r['rank'] for r in rows
+                      if r['rank'] is not None) == [1, 2]
         assert row_a['total_score'] == 0
         assert row_a['scored_pairings'] == 0
         assert row_a['no_score_pairings'] == 2

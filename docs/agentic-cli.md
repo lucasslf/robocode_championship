@@ -55,8 +55,9 @@ Implemented as `./cli/robocode.py` in the repo (no installed
 binary, no `robot build` or `battle local` command — build
 with the template's `build.sh`; `battle recording` returns
 replay JSON for one round, not JSONL.gz; standings carry
-APS/`rank_score`/coverage/pairings/`provisional`, no
-confidence interval). The sketch below is the original
+APS/`rank_score`/coverage/pairings/`provisional`; robot
+detail adds `summary.aps_ci`). The sketch below is the
+original
 proposal; `docs/agents.md` is the accurate quickstart.
 
 ```

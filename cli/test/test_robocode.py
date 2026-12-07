@@ -327,20 +327,26 @@ def test_robot_upload_sends_idempotency_key(services, capsys,
     assert post['headers'].get('Idempotency-Key')
 
 
-def test_robot_init_scaffolds_template(capsys, tmp_path):
+def test_robot_init_scaffolds_template(capsys, tmp_path,
+                                       monkeypatch):
+    # No stored username: default package is agent.<robot>,
+    # never bare `agent` (every scaffold would collide).
+    monkeypatch.setenv('ROBOCODE_CONFIG',
+                       str(tmp_path / 'config.json'))
     target = tmp_path / 'MyBot'
     code, out, err = run(
         capsys, 'robot', 'init', 'MyBot', '--dir', str(target),
         '--json')
     assert code == 0, err
     body = json.loads(out)
-    assert body['classname'] == 'agent.MyBot'
-    java = (target / 'src/main/java/agent/MyBot.java').read_text()
-    assert 'package agent;' in java
-    assert 'public class MyBot extends AdvancedRobot' in java
-    props = (target / 'src/main/resources/agent/MyBot.properties') \
+    assert body['classname'] == 'agent.mybot.MyBot'
+    java = (target / 'src/main/java/agent/mybot/MyBot.java') \
         .read_text()
-    assert 'robot.classname=agent.MyBot' in props
+    assert 'package agent.mybot;' in java
+    assert 'public class MyBot extends AdvancedRobot' in java
+    props = (target / 'src/main/resources/agent/mybot'
+             / 'MyBot.properties').read_text()
+    assert 'robot.classname=agent.mybot.MyBot' in props
     assert (target / 'build.sh').exists()
     assert (target / 'README.md').exists()
 
@@ -359,7 +365,7 @@ def test_robot_init_matches_repo_template(capsys, tmp_path):
     target = tmp_path / 'TemplateBot'
     code, _, err = run(
         capsys, 'robot', 'init', 'TemplateBot', '--dir', str(target),
-        '--json')
+        '--package', 'agent', '--json')
     assert code == 0, err
     pairs = [
         ('src/main/java/agent/TemplateBot.java',
@@ -482,16 +488,47 @@ def test_silently_ignored_flags_are_usage_errors(
 
 
 def test_auth_login_reports_missing_scopes(services, capsys):
-    # Fake /auth/me grants battles:* only, so robots:write is missing.
+    # Fake /auth/me grants battles:* only, so robots:* is missing.
     code, out, _ = run(capsys, 'auth', 'login', '--api-key', 'good-key',
                        '--json')
     assert code == 0
     body = json.loads(out)
-    assert body['missing_scopes'] == ['robots:write']
-    assert 'missing_scopes' not in body.get('warning', '')
+    assert body['missing_scopes'] == ['robots:read', 'robots:write']
+    assert 'battles:write' in body['warning']
 
 
-def test_robot_init_next_steps_point_at_built_jar(capsys, tmp_path):
+def test_auth_whoami_reports_missing_scopes(services, capsys,
+                                            monkeypatch):
+    monkeypatch.setenv('ROBOCODE_API_KEY', 'good-key')
+    code, out, err = run(capsys, 'auth', 'whoami', '--json')
+    assert code == 0, err
+    body = json.loads(out)
+    assert body['user']['username'] == 'agent'
+    assert body['missing_scopes'] == ['robots:read', 'robots:write']
+    assert 'warning' in body
+
+
+def test_robot_init_package_from_stored_username(
+        services, capsys, tmp_path):
+    # Documented flow logs in first; login stores the username
+    # and init defaults the package to it (unique per user).
+    code, _, err = run(capsys, 'auth', 'login',
+                       '--api-key', 'good-key', '--json')
+    assert code == 0, err
+    target = tmp_path / 'MyBot'
+    code, out, err = run(
+        capsys, 'robot', 'init', 'MyBot', '--dir', str(target),
+        '--json')
+    assert code == 0, err
+    # Fake username is 'agent'.
+    assert json.loads(out)['classname'] == 'agent.MyBot'
+    assert (target / 'src/main/java/agent/MyBot.java').exists()
+
+
+def test_robot_init_next_steps_point_at_built_jar(
+        capsys, tmp_path, monkeypatch):
+    monkeypatch.setenv('ROBOCODE_CONFIG',
+                       str(tmp_path / 'config.json'))
     target = tmp_path / 'MyBot'
     code, out, err = run(
         capsys, 'robot', 'init', 'MyBot', '--dir', str(target),

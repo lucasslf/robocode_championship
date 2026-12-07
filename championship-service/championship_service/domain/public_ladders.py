@@ -409,8 +409,16 @@ def ladder_standings(ladder, records=None, entries=None):
                         scored_division_pairings)),
             })
         rows.sort(key=aps_module.sort_key)
-        for index, row in enumerate(rows, start=1):
-            row['rank'] = index
+        # Unscored rows (aps/rank_score null) are unranked: rank
+        # is null, not a position. Sort order already puts them
+        # last; scored ranks stay 1..N contiguous.
+        rank = 0
+        for row in rows:
+            if row['rank_score'] is None:
+                row['rank'] = None
+            else:
+                rank += 1
+                row['rank'] = rank
         divisions[division] = rows
 
     return {

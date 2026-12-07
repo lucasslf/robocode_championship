@@ -46,6 +46,10 @@ EXPECTED_MATCHERS = {
         'method POST',
         'path /robots/',
     },
+    'robot_patch': {
+        'method PATCH',
+        f'path_regexp ^/robots/{UUID}$',
+    },
     'robot_version_upload': {
         'method POST',
         f'path_regexp ^/robots/{UUID}/versions$',
@@ -85,7 +89,7 @@ EXPECTED_MATCHERS = {
         f'|/robots/{UUID}/versions/{UUID}/activate)$',
     },
     'blocked_robot_write': {
-        'method PATCH DELETE',
+        'method DELETE',
         f'path_regexp ^/robots/{UUID}$',
     },
 }
@@ -100,6 +104,7 @@ EXPECTED_HANDLES = [
     ('robot_catalog', 'robot-service:8080', None),
     ('robot_show', 'robot-service:8080', None),
     ('robot_upload', 'robot-service:8080', '2MB'),
+    ('robot_patch', 'robot-service:8080', '256KB'),
     ('robot_version_upload', 'robot-service:8080', '2MB'),
     ('agent_battle_create', 'championship-service:8081', '16KB'),
     ('agent_get', 'championship-service:8081', None),

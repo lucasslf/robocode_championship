@@ -73,8 +73,11 @@
 	# Catalog/show are guest-readable JSON (Accept-gated, see
 	# header comment); uploads require robots:write (API key or
 	# JWT) and are capped at the backend's 2 MiB request limit
-	# (jar itself at most 1 MiB). Robot PATCH/DELETE, version
-	# listing, and version activation are web-UI-only here.
+	# (jar itself at most 1 MiB). PATCH /robots/<id> (author
+	# About markdown; robots:write + owner enforced downstream)
+	# is allowlisted so `robot update` / upload --about-file
+	# work through the public origin; DELETE, version listing,
+	# and version activation stay web-UI-only here.
 	@robot_catalog {
 		method GET
 		path /robots/
@@ -100,6 +103,17 @@
 	handle @robot_upload {
 		request_body {
 			max_size 2MB
+		}
+		import backend_proxy robot-service:8080
+	}
+
+	@robot_patch {
+		method PATCH
+		path_regexp ^/robots/[0-9a-fA-F-]{36}$
+	}
+	handle @robot_patch {
+		request_body {
+			max_size 256KB
 		}
 		import backend_proxy robot-service:8080
 	}
@@ -184,7 +198,7 @@
 	}
 
 	@blocked_robot_write {
-		method PATCH DELETE
+		method DELETE
 		path_regexp ^/robots/[0-9a-fA-F-]{36}$
 	}
 	handle @blocked_robot_write {

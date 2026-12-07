@@ -503,7 +503,8 @@ export type BattleResult = {
 };
 
 export type Standing = {
-  rank: number;
+  /** Null when unscored (aps/rank_score null): unranked. */
+  rank: number | null;
   robot_id: string;
   entry_id?: string;
   source_robot_id?: string | null;
@@ -577,7 +578,8 @@ export function startChampionship(token: string, championshipId: string) {
 }
 
 export type PublicLadderStanding = {
-  rank: number;
+  /** Null when unscored (aps/rank_score null): unranked. */
+  rank: number | null;
   robot_id: string;
   robot_name: string | null;
   owner_id: string | null;

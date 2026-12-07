@@ -71,7 +71,7 @@ function DivisionTable({
                             : " unranked, no scored battles yet"}
                         </span>
                       </>
-                    ) : row.rank <= 3 ? (
+                    ) : row.rank !== null && row.rank <= 3 ? (
                       <span className={`rank-pill rank-${row.rank}`}>
                         {row.rank}
                       </span>
