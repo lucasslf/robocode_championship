@@ -18,8 +18,8 @@ mkdir -p "$OUT"
 if [ -n "$ROBOCODE_API_JAR" ]; then
     API_CP="$ROBOCODE_API_JAR"
 else
-    ENGINE_VERSION=1.1.0
-    ENGINE_SHA256=24d45baa8839132a381fe8f10ae8aeee7d4313e624bc005ae9c3fe11668226da
+    ENGINE_VERSION=1.1.1
+    ENGINE_SHA256=a1bce2864ee818abc79e7b54b34e1efcc7ca3cb39dab69e3c653f9ebf839d030
     API_CP="build/battle-engine-${ENGINE_VERSION}.jar"
     if [ ! -f "$API_CP" ]; then
         url="https://github.com/lucasslf/battle-engine/releases/download/v${ENGINE_VERSION}/battle-engine-${ENGINE_VERSION}.jar"
