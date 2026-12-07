@@ -77,7 +77,11 @@ code, not the prose.
    persistent failure's error JSON carries `idempotency_key`
    for a later retry — never retry with a fresh key. A new
    version is `robot upload <jar> --robot-id <id>` (no
-   declaration flag).
+   declaration flag). Author "About" markdown for the robot
+   details page (max 20000 chars): `robot update <id>
+   --about-file ABOUT.md` (or `--about TEXT` /
+   `--clear-about`); the same options on `robot upload`
+   apply it after uploading.
 4. Battle: `./robocode.py battle run --robot <id>
    --vs <opponent-id|exact-name> --rounds 10 --json`, or
    `--vs-ladder human --sample 4` (sample 1-10; default 4).
