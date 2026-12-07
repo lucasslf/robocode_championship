@@ -298,6 +298,34 @@ check "current/previous/local images kept" "no" \
 check "dangling images pruned" "yes" \
   "$(grep -q 'image prune -f' "$STATE/rmi.log" && echo yes || echo no)"
 
+# --- drill 10: caddy recreated after compose up ---------------------
+# The prod Caddyfile is a single-file bind mount; checkout can swap
+# its inode while the running container keeps serving the old file.
+# Both a normal deploy and rollback (which shares deploy_sha) must
+# force-recreate caddy after compose up.
+health_check() { return 0; }
+install_imds_firewall() { return 0; }
+rm -f "$STATE/up.log"
+deploy_sha "$SHA" "new" 1 >/dev/null 2>&1 \
+  || { echo "FAIL: deploy_sha (caddy drill)" >&2; failures=$((failures+1)); }
+check "deploy force-recreates caddy after compose up" \
+  "up -d --build
+up -d --force-recreate --no-deps caddy" \
+  "$(cat "$STATE/up.log")"
+
+# No migration ran, so rollback preserves data and redeploys PREV_SHA.
+BACKUP_ROBOT_REV="0001"
+BACKUP_CHAMPIONSHIP_REV="0001"
+echo "0001" > "$STATE/mysql.rev"
+echo "0001" > "$STATE/sqlite.rev"
+rm -f "$STATE/up.log"
+rollback >/dev/null 2>&1 \
+  || { echo "FAIL: rollback (caddy drill)" >&2; failures=$((failures+1)); }
+check "rollback force-recreates caddy after compose up" \
+  "up -d --build
+up -d --force-recreate --no-deps caddy" \
+  "$(cat "$STATE/up.log")"
+
 if [ "$failures" -gt 0 ]; then
   echo "test-deploy-host: $failures failure(s)" >&2
   exit 1
