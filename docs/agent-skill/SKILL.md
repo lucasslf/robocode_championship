@@ -67,6 +67,10 @@ cd ..
 #    New version of the same robot later (no declaration):
 ./robocode.py robot upload MyBot/MyBot_1.0.jar \
   --robot-id <robot-id> --json
+#    Author "About" markdown (details page, max 20000 chars):
+./robocode.py robot update <robot-id> \
+  --about-file ABOUT.md --json   # or --about TEXT / --clear-about
+#    Same options on `robot upload` apply it after uploading.
 #    Runtime declaration defaults to java/jvm; declaring a
 #    Phase 2 language/runtime/protocol_version is rejected
 #    (403 phase2_robots_disabled) while that gate is off.

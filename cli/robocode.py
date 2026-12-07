@@ -421,6 +421,54 @@ def cmd_robot_list(client, args):
     return 0
 
 
+_ABOUT_MAX_CHARS = 20000
+
+
+def _about_value(args):
+    """Resolve --about/--about-file/--clear-about.
+
+    Returns (present, value): present is False when no about
+    option was given (upload leaves the field untouched);
+    value is None for --clear-about. The file is read (and the
+    length checked) before any upload, so a bad path never
+    leaves a half-applied upload+about pair.
+    """
+    if getattr(args, 'clear_about', False):
+        return True, None
+    if getattr(args, 'about', None) is not None:
+        value = args.about
+    elif getattr(args, 'about_file', None):
+        path = Path(args.about_file)
+        try:
+            value = path.read_text(encoding='utf-8')
+        except (OSError, UnicodeDecodeError) as error:
+            raise CliError(
+                'about_file_unreadable',
+                f'cannot read --about-file {path}: {error}')
+    else:
+        return False, None
+    if len(value) > _ABOUT_MAX_CHARS:
+        raise CliError(
+            'about_too_long',
+            f'about markdown is {len(value)} chars; '
+            f'maximum is {_ABOUT_MAX_CHARS}')
+    return True, value
+
+
+def _patch_about(client, robot_id, value):
+    return client.request(
+        client.robot_url, 'PATCH',
+        '/robots/' + urllib.parse.quote(str(robot_id), safe=''),
+        json_body={'author_markdown': value},
+        require_key=True)
+
+
+def cmd_robot_update(client, args):
+    _, value = _about_value(args)
+    emit(_patch_about(client, args.robot_id, value))
+    return 0
+
+
 def cmd_robot_show(client, args):
     emit(client.request(
         client.robot_url, 'GET',
@@ -429,6 +477,7 @@ def cmd_robot_show(client, args):
 
 
 def cmd_robot_upload(client, args):
+    about_present, about_value = _about_value(args)
     jar = Path(args.jar)
     if not jar.is_file():
         raise CliError(
@@ -480,6 +529,30 @@ def cmd_robot_upload(client, args):
             require_key=True)
     if isinstance(result, dict):
         result.setdefault('idempotency_key', idempotency_key)
+    if about_present:
+        robot_id = args.robot_id or (
+            result.get('robot_id') or result.get('id')
+            if isinstance(result, dict) else None)
+        if not robot_id:
+            raise CliError(
+                'about_update_failed',
+                'upload succeeded but the response carried no '
+                'robot id to apply --about to; set it with '
+                '`robot update <id> --about-file <path>`',
+                extra={'idempotency_key': idempotency_key})
+        try:
+            updated = _patch_about(client, robot_id, about_value)
+        except CliError as error:
+            raise CliError(
+                'about_update_failed',
+                'upload succeeded but applying --about failed '
+                f'({error.code}: {error.message}); retry with '
+                f'`robot update {robot_id} --about-file <path>`',
+                extra={'robot_id': str(robot_id),
+                       'idempotency_key': idempotency_key}) from error
+        if isinstance(result, dict) and isinstance(updated, dict):
+            result['author_markdown'] = updated.get(
+                'author_markdown')
     emit(result)
     return 0
 
@@ -653,6 +726,21 @@ class _Parser(argparse.ArgumentParser):
         super().error(message)
 
 
+def _add_about_args(parser, required=False):
+    group = parser.add_mutually_exclusive_group(required=required)
+    group.add_argument(
+        '--about', metavar='TEXT',
+        help='author "About" markdown for the robot details '
+             'page (max 20000 chars)')
+    group.add_argument(
+        '--about-file', metavar='PATH',
+        help='read the author "About" markdown from this '
+             'UTF-8 file (max 20000 chars)')
+    group.add_argument(
+        '--clear-about', action='store_true',
+        help='clear the author "About" markdown')
+
+
 def build_parser(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     _Parser.json_errors = '--json' in argv
@@ -775,7 +863,15 @@ def build_parser(argv=None):
                              '(8-128 chars: letters, digits, . _ : -; '
                              'default: generated; echoed in the '
                              'response)')
+    _add_about_args(upload)
     upload.set_defaults(func=cmd_robot_upload)
+    update = robot_sub.add_parser(
+        'update', parents=[json_parent],
+        help='update your robot (author "About" markdown '
+             'shown on its details page)')
+    update.add_argument('robot_id', help='robot id (UUID)')
+    _add_about_args(update, required=True)
+    update.set_defaults(func=cmd_robot_update)
 
     battle = sub.add_parser(
         'battle', parents=[json_parent],

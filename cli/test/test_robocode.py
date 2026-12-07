@@ -86,6 +86,12 @@ class FakeServices:
                 if path == '/robots/' and method == 'POST':
                     return self._reply(201, {'id': ROBOT_ID,
                                              'name': 'Mine'})
+                if path == f'/robots/{ROBOT_ID}' and method == 'PATCH':
+                    payload = json.loads(raw or b'{}')
+                    return self._reply(200, {
+                        'id': ROBOT_ID,
+                        'author_markdown':
+                            payload.get('author_markdown')})
                 if path == f'/robots/{ROBOT_ID}/versions':
                     return self._reply(201, {'id': str(uuid4())})
                 if path == '/api/v1/battles' and method == 'POST':
@@ -128,6 +134,9 @@ class FakeServices:
 
             def do_POST(self):
                 self._handle('POST')
+
+            def do_PATCH(self):
+                self._handle('PATCH')
 
         self.server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
         self.thread = threading.Thread(
@@ -610,3 +619,87 @@ def test_battle_run_default_sample_fits_pending_cap(
     post = [r for r in services.requests
             if r['path'] == '/api/v1/battles'][0]
     assert json.loads(post['body'])['sample'] == 4
+
+
+def test_robot_update_about_variants(services, capsys, tmp_path,
+                                     monkeypatch):
+    monkeypatch.setenv('ROBOCODE_API_KEY', 'good-key')
+    about = tmp_path / 'ABOUT.md'
+    about.write_text('# Mine\n\nWave surfer.')
+    code, out, err = run(
+        capsys, 'robot', 'update', ROBOT_ID,
+        '--about-file', str(about), '--json')
+    assert code == 0, err
+    assert json.loads(out)['author_markdown'] == \
+        '# Mine\n\nWave surfer.'
+    patch = [r for r in services.requests
+             if r['method'] == 'PATCH'][-1]
+    assert patch['path'] == f'/robots/{ROBOT_ID}'
+    assert json.loads(patch['body']) == {
+        'author_markdown': '# Mine\n\nWave surfer.'}
+
+    code, out, err = run(
+        capsys, 'robot', 'update', ROBOT_ID,
+        '--about', 'inline', '--json')
+    assert code == 0, err
+    assert json.loads(out)['author_markdown'] == 'inline'
+
+    code, out, err = run(
+        capsys, 'robot', 'update', ROBOT_ID,
+        '--clear-about', '--json')
+    assert code == 0, err
+    assert json.loads(out)['author_markdown'] is None
+
+    # Missing file / oversize fail locally, no request sent.
+    before = len(services.requests)
+    code, _, err = run(
+        capsys, 'robot', 'update', ROBOT_ID,
+        '--about-file', str(tmp_path / 'nope.md'), '--json')
+    assert code == 1
+    assert json.loads(err)['error']['code'] == \
+        'about_file_unreadable'
+    code, _, err = run(
+        capsys, 'robot', 'update', ROBOT_ID,
+        '--about', 'x' * 20001, '--json')
+    assert code == 1
+    assert json.loads(err)['error']['code'] == 'about_too_long'
+    assert len(services.requests) == before
+
+
+def test_robot_upload_applies_about_after_upload(
+        services, capsys, tmp_path, monkeypatch):
+    monkeypatch.setenv('ROBOCODE_API_KEY', 'good-key')
+    jar = tmp_path / 'Mine.jar'
+    jar.write_bytes(b'PK\x03\x04 fake jar')
+    about = tmp_path / 'ABOUT.md'
+    about.write_text('hello')
+    code, out, err = run(
+        capsys, 'robot', 'upload', str(jar), '--ai-built',
+        '--about-file', str(about), '--json')
+    assert code == 0, err
+    assert json.loads(out)['author_markdown'] == 'hello'
+    methods = [(r['method'], r['path'])
+               for r in services.requests]
+    assert methods == [('POST', '/robots/'),
+                       ('PATCH', f'/robots/{ROBOT_ID}')]
+
+    # Version upload with --clear-about patches the same robot.
+    services.requests.clear()
+    code, out, err = run(
+        capsys, 'robot', 'upload', str(jar),
+        '--robot-id', ROBOT_ID, '--clear-about', '--json')
+    assert code == 0, err
+    assert json.loads(out)['author_markdown'] is None
+    methods = [(r['method'], r['path'])
+               for r in services.requests]
+    assert methods == [
+        ('POST', f'/robots/{ROBOT_ID}/versions'),
+        ('PATCH', f'/robots/{ROBOT_ID}')]
+
+    # Unreadable about file fails before uploading anything.
+    services.requests.clear()
+    code, _, err = run(
+        capsys, 'robot', 'upload', str(jar), '--ai-built',
+        '--about-file', str(tmp_path / 'nope.md'), '--json')
+    assert code == 1
+    assert services.requests == []

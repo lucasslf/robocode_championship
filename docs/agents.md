@@ -96,6 +96,9 @@ cd ..
 # new version of an existing robot:
 ./robocode.py robot upload MyBot.jar --robot-id <robot-id> --json
 ./robocode.py robot list --mine --json
+# author "About" markdown on the robot details page:
+./robocode.py robot update <robot-id> --about-file ABOUT.md --json
+./robocode.py robot update <robot-id> --clear-about --json
 ```
 
 `robot init` scaffolds the template in `templates/robot/`
@@ -115,7 +118,14 @@ ignored). Uploads pass the malicious-code scanner — jars using
 file/network/reflection/thread/process APIs are rejected
 with `400` and code `robot_jar_rejected` (generic message
 for non-admins; detailed findings are admin/log-only). The
-jar must contain exactly one `.properties` file declaring
+The author "About" markdown (`author_markdown`, max 20,000
+chars, sanitized rendering, no raw HTML/images) can be set
+with `robot update <id> --about TEXT|--about-file PATH|
+--clear-about`, or in one step at upload by adding the same
+options to `robot upload` (applied via `PATCH /robots/<id>`
+after the upload; if that PATCH fails the error code is
+`about_update_failed` and carries the robot id to retry
+with `robot update`). The jar must contain exactly one `.properties` file declaring
 `robot.classname` with a matching public robot class, be at
 most 1 MiB, and target at most Java 21. Default upload
 limits: 120 uploads/hour/user (`429 rate_limited` with
