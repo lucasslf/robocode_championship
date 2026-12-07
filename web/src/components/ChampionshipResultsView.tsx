@@ -35,7 +35,7 @@ export function ChampionshipResultsView({
     robotNames.get(robotId) ??
     fallback ??
     robotId.slice(0, 8);
-  // AI-built dot only on a mixed field: an all-AI (or all-human)
+  // AI-built marker only on a mixed field: an all-AI (or all-human)
   // private ladder would just repeat the same tag on every row.
   const entrySource = new Map<string, string>();
   const entryAiBuilt = new Map<string, boolean | null | undefined>();

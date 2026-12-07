@@ -220,7 +220,7 @@ export function PublicLadderView({
                 AI-built
               </dt>
               <dd>
-                A dot after a robot&apos;s name marks it AI-built.
+                A robot icon after a robot&apos;s name marks it AI-built.
                 Only shown here in the mixed mega rumble; the AI
                 ladder needs no per-row tag.
               </dd>

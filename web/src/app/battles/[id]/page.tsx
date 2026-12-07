@@ -69,7 +69,7 @@ export default async function BattlePage({
   const name1 = battle.robot_1_name ?? battle.robot_1.slice(0, 8);
   const name2 = battle.robot_2_name ?? battle.robot_2.slice(0, 8);
   // Tag the AI-built side of a mixed battle; AI-vs-AI needs no
-  // per-name dot.
+  // per-name marker.
   const showAiMarkers = shouldShowAiMarkers([
     battle.robot_1_ai_built,
     battle.robot_2_ai_built,
