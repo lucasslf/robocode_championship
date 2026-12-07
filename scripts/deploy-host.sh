@@ -4,7 +4,8 @@
 # file, so the script version always matches the deploy being run).
 #
 # Sequence: record previous SHA -> pre-deploy backup of ALL state ->
-# checkout target -> compose up --build -> deep health check.
+# checkout target -> compose up --build -> force-recreate caddy ->
+# deep health check.
 # On any failure after checkout, roll back to the previous SHA. If
 # the failed deploy ran a DB migration (alembic revision differs
 # from the backup manifest), the pre-deploy snapshots are restored
@@ -135,12 +136,29 @@ prune_old_backups() {
       done
 }
 
+# Caddy's config is a single-file bind mount (./Caddyfile). A git
+# checkout can replace that file with a new inode while the running
+# container keeps the old inode mounted, and compose does not
+# recreate caddy merely because the host file changed. The result
+# is a healthy-looking deploy still serving the previous Caddyfile
+# (e.g. PATCH /robots/<id> kept 404ing after its route was added).
+# Force-recreating caddy rebinds the checked-out file. Reloading
+# inside the old container would only reread the stale inode.
+recreate_caddy() {
+  echo "deploy: force-recreating caddy to rebind Caddyfile"
+  "${COMPOSE[@]}" up -d --force-recreate --no-deps caddy
+}
+
 # Best-effort restart of whatever is checked out, so a failed
 # deploy/rollback never leaves the host with containers stopped.
 ensure_running() {
   echo "deploy: attempting compose up to leave services running" >&2
-  "${COMPOSE[@]}" up -d || \
+  if "${COMPOSE[@]}" up -d; then
+    recreate_caddy || \
+      echo "deploy: WARNING caddy recreate failed; manual recovery needed" >&2
+  else
     echo "deploy: WARNING compose up failed; manual recovery needed" >&2
+  fi
 }
 
 # Record the deploy outcome for scripts/monitor-host.py
@@ -567,6 +585,10 @@ deploy_sha() { # sha label health-deadline
   "${GIT[@]}" checkout -f "$1" || return 1
   export IMAGE_TAG="$1"
   "${COMPOSE[@]}" up -d --build || return 1
+  # Required, not best-effort: without this, caddy can keep serving
+  # the previous checkout's Caddyfile through the stale bind mount.
+  # deploy_sha is also the rollback path, so rollback rebinds too.
+  recreate_caddy || return 1
   # Best-effort here; the health check verifies web cannot reach
   # IMDS either way, and a firewall failure is loud in the log.
   install_imds_firewall \
