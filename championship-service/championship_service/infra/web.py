@@ -43,16 +43,30 @@ def init_web(app):
         except Exception:
             app.logger.exception('battle progress health failed')
             progress = {'status': 'unknown'}
+        # Dead letters (#252): a poison message dropped recently
+        # (e.g. a BattleFinished that never landed) 503s so the
+        # host monitor alerts; older rows stay visible in the
+        # body without alerting forever.
+        try:
+            from championship_service.domain.dead_letter import (
+                dead_letter_snapshot)
+            dead_letter = dead_letter_snapshot()
+        except Exception:
+            app.logger.exception('dead letter health failed')
+            dead_letter = {'total': None, 'recent': 0}
         if not alive:
             status, code = 'consumer_down', 503
         elif progress['status'] == 'stall':
             status, code = 'battle_stall', 503
         elif progress['status'] == 'unknown':
             status, code = 'progress_unknown', 503
+        elif dead_letter.get('recent'):
+            status, code = 'dead_letter', 503
         else:
             status, code = 'ok', 200
         return jsonify({
             'status': status,
             'consumer': consumer,
             'battle_progress': progress,
+            'dead_letter': dead_letter,
         }), code
