@@ -41,7 +41,7 @@ public class KafkaConsumer {
     }
 
     // Test seam: null in production (keys from env).
-    Map<String, String> signingKeys;
+    EventSigning.Config signingConfig;
 
 
 
@@ -152,11 +152,11 @@ public class KafkaConsumer {
 
     private boolean verify(String eventType, String event,
                            ConsumerRecord<String, String> record) {
-        return signingKeys == null
+        return signingConfig == null
                 ? EventSigning.verify(eventType, event,
                         record.headers())
                 : EventSigning.verify(eventType, event,
-                        record.headers(), signingKeys);
+                        record.headers(), signingConfig);
     }
 
     @KafkaListener(topics = "robot-championship.robots", groupId = "battle-service")

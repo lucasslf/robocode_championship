@@ -17,7 +17,11 @@
 #
 # Required in .env: DOMAIN, AUTH_SECRET_KEY (32+ chars, robot-service
 # only) or AUTH_SIGNING_PRIVATE_KEY, AUTH_VERIFY_PUBLIC_KEY,
-# EVENT_SIGNING_KEYS (per-service Kafka signing keys, issue #83),
+# EVENT_SIGNING_PRIVATE_KEY_<SERVICE> + EVENT_VERIFY_PUBLIC_KEYS
+# (per-producer Ed25519 Kafka signing, #83/F3; generate with
+# scripts/event-signing-keys.py). EVENT_SIGNING_KEYS +
+# EVENT_SIGNING_ALLOW_LEGACY_HMAC=true only during the legacy
+# HMAC transition, then remove both (README).
 # MYSQL_ROOT_PASSWORD, MYSQL_DATABASE, MYSQL_USER, MYSQL_PASSWORD.
 # Optional: ADMIN_USERNAME/ADMIN_PASSWORD (first-admin seed; remove
 # the password after seeding), rate-limit and recording-retention
@@ -101,7 +105,11 @@ services:
             # Only JWT signer (#94): secret/private key stays here.
             - AUTH_SECRET_KEY=${AUTH_SECRET_KEY:?set AUTH_SECRET_KEY in .env}
             - AUTH_SIGNING_PRIVATE_KEY=${AUTH_SIGNING_PRIVATE_KEY:-}
-            - EVENT_SIGNING_KEYS=${EVENT_SIGNING_KEYS:?set EVENT_SIGNING_KEYS in .env}
+            - EVENT_SIGNING_PRIVATE_KEY=${EVENT_SIGNING_PRIVATE_KEY_ROBOT_SERVICE:-}
+            - EVENT_VERIFY_PUBLIC_KEYS=${EVENT_VERIFY_PUBLIC_KEYS:-}
+            - EVENT_SIGNING_ALLOW_LEGACY_HMAC=${EVENT_SIGNING_ALLOW_LEGACY_HMAC:-false}
+            - EVENT_SIGNING_MAX_AGE_SECONDS=${EVENT_SIGNING_MAX_AGE_SECONDS:-}
+            - EVENT_SIGNING_KEYS=${EVENT_SIGNING_KEYS:-}
             - DATABASE_URL=mysql+pymysql://${MYSQL_USER:?set MYSQL_USER in .env}:${MYSQL_PASSWORD:?set MYSQL_PASSWORD in .env}@robot-service-db:3306/${MYSQL_DATABASE:?set MYSQL_DATABASE in .env}
             # Caddy overwrites X-Forwarded-For with the real
             # client IP on allowlisted agent-API routes and web
@@ -152,7 +160,11 @@ services:
         environment:
             # Verify-only public key (#94); never the signing secret.
             - AUTH_VERIFY_PUBLIC_KEY=${AUTH_VERIFY_PUBLIC_KEY:?set AUTH_VERIFY_PUBLIC_KEY in .env, see scripts/auth-keys.py}
-            - EVENT_SIGNING_KEYS=${EVENT_SIGNING_KEYS:?set EVENT_SIGNING_KEYS in .env}
+            - EVENT_SIGNING_PRIVATE_KEY=${EVENT_SIGNING_PRIVATE_KEY_CHAMPIONSHIP_SERVICE:-}
+            - EVENT_VERIFY_PUBLIC_KEYS=${EVENT_VERIFY_PUBLIC_KEYS:-}
+            - EVENT_SIGNING_ALLOW_LEGACY_HMAC=${EVENT_SIGNING_ALLOW_LEGACY_HMAC:-false}
+            - EVENT_SIGNING_MAX_AGE_SECONDS=${EVENT_SIGNING_MAX_AGE_SECONDS:-}
+            - EVENT_SIGNING_KEYS=${EVENT_SIGNING_KEYS:-}
             # Same trust model as robot-service: Caddy overwrites
             # X-Forwarded-For with the real client IP on the
             # allowlisted agent-API routes, so the API-key
@@ -267,7 +279,11 @@ services:
             - PHASE2_ROBOTS_ENABLED=${PHASE2_ROBOTS_ENABLED:-false}
             - BATTLE_QUEUE_CAPACITY=${BATTLE_QUEUE_CAPACITY:-512}
             - ROBOT_JAR_CACHE_MAX_BYTES=${ROBOT_JAR_CACHE_MAX_BYTES:-402653184}
-            - EVENT_SIGNING_KEYS=${EVENT_SIGNING_KEYS:?set EVENT_SIGNING_KEYS in .env}
+            - EVENT_SIGNING_PRIVATE_KEY=${EVENT_SIGNING_PRIVATE_KEY_BATTLE_SERVICE:-}
+            - EVENT_VERIFY_PUBLIC_KEYS=${EVENT_VERIFY_PUBLIC_KEYS:-}
+            - EVENT_SIGNING_ALLOW_LEGACY_HMAC=${EVENT_SIGNING_ALLOW_LEGACY_HMAC:-false}
+            - EVENT_SIGNING_MAX_AGE_SECONDS=${EVENT_SIGNING_MAX_AGE_SECONDS:-}
+            - EVENT_SIGNING_KEYS=${EVENT_SIGNING_KEYS:-}
             # Slice 6: same S3 recording store as the API role
             # (bucket from host .env; see battle-service above).
             - RECORDING_STORE=${RECORDING_STORE:-s3}

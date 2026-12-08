@@ -32,15 +32,33 @@ class KafkaConsumerTest {
     @Mock
     Acknowledgment acknowledgment;
 
-    private static final Map<String, String> KEYS = Map.of(
-            "championship-service", "championship-secret-000000000",
-            "battle-service", "battle-secret-000000000000000",
-            "robot-service", "robot-secret-0000000000000000");
+    // Throwaway test keypairs (F3): producers sign with their
+    // own Ed25519 private key; the consumer holds public keys.
+    private static final Map<String, String> PRIVATE_KEYS = Map.of(
+            "championship-service",
+            "Y0KN1cE5ECLLP9UvB_NFgvFIMOf-jdgapWm7SAMDuD8",
+            "battle-service",
+            "qUee1F3KNaqKV478qV8V9ekJuPRh1uMrY527VfV8tmA",
+            "robot-service",
+            "1xyTLIdN55vuZv_gSqXY3vTkYHasY4TgA5Yf6N_1fMU");
+    private static final Map<String, String> PUBLIC_KEYS = Map.of(
+            "championship-service",
+            "-UpNiIplEoMmBeml6OJ94m6IsNeas2GziwFPap0GcbQ",
+            "battle-service",
+            "iNhAJHirWmbV2dUQzSisxOCuOk_7coF0-tPBkgawX7s",
+            "robot-service",
+            "lVGbjddBjFjMyqGknJgVErCEM-Y6jyi9V9h-_q6IH8A");
+
+    private static EventSigning.Config verifyConfig() {
+        EventSigning.Config config = new EventSigning.Config();
+        config.publicKeys = PUBLIC_KEYS;
+        return config;
+    }
 
     private KafkaConsumer consumer() {
         KafkaConsumer consumer = new KafkaConsumer(
                 robotService, battleService);
-        consumer.signingKeys = KEYS;
+        consumer.signingConfig = verifyConfig();
         return consumer;
     }
 
@@ -48,7 +66,9 @@ class KafkaConsumerTest {
             String topic, String json, String keyId) {
         ProducerRecord<String, String> produced =
                 new ProducerRecord<>(topic, json);
-        EventSigning.sign(produced, keyId, KEYS);
+        EventSigning.Config producer = new EventSigning.Config();
+        producer.privateKeySeed = PRIVATE_KEYS.get(keyId);
+        EventSigning.sign(produced, keyId, producer);
         ConsumerRecord<String, String> record =
                 new ConsumerRecord<>(topic, 0, 0L, null, json);
         produced.headers().forEach(h -> record.headers().add(h));

@@ -58,6 +58,11 @@ jobs:
         # must stay byte-identical (#163).
         run: python3 scripts/check-shared-copies.py
 
+      - name: Check event-signing key isolation (F3)
+        # Each producer gets only its own Ed25519 private key;
+        # no legacy HMAC ring in the base compose file.
+        run: python3 scripts/check-event-key-isolation.py
+
       - name: Check Caddy agent-API allowlist
         # Pins the exact public routes/methods/upstreams/body caps
         # in the Caddyfile; admin/internal endpoints must stay
@@ -312,7 +317,10 @@ jobs:
           # (#94); derived from the smoke secret above via
           # scripts/auth-keys.py --from-secret.
           printf 'AUTH_VERIFY_PUBLIC_KEY=bxmXDDJcQIvfNgVIneD-ep3CtUvA1f0b_bNRia2GLtQ\n' >> .env
-          printf 'EVENT_SIGNING_KEYS=championship-service=smoke-championship-secret-000000,battle-service=smoke-battle-secret-0000000000,robot-service=smoke-robot-secret-00000000000\n' >> .env
+          printf 'EVENT_SIGNING_PRIVATE_KEY_CHAMPIONSHIP_SERVICE=ms95QIzcK7uu_-E1P5d8EQpEzelMeS51bVSgdjpOFWM\n' >> .env
+          printf 'EVENT_SIGNING_PRIVATE_KEY_BATTLE_SERVICE=4p3epbGiFx1CFCE6Odm3SQNzVLrNepwFgyPa3xNtHJs\n' >> .env
+          printf 'EVENT_SIGNING_PRIVATE_KEY_ROBOT_SERVICE=8FYEzdg4XJihFi_HmXNDTnbiXhLLq1RQb93KuL_yDVc\n' >> .env
+          printf 'EVENT_VERIFY_PUBLIC_KEYS=championship-service=ZSAMPfnhb7P0zihn4QxqMmFvIhHadaOOQhlUt0eTjxI,battle-service=lpvjfoJhP0sfcp6utZy1Kts9p96v1gd5tbX8ucKxTEA,robot-service=74IXdJhVypAh2_Zi5cRMJ8XHJB1Ypii8PuRhnIxYTG8\n' >> .env
           printf 'PUBLIC_LADDER_ACCESS_ROUNDS=35\n' >> .env
           # Issue #158: background scheduler OFF in CI. Its 60s tick
           # raced the extended smoke's manual schedule call (tick
@@ -329,7 +337,10 @@ jobs:
         env:
           DOMAIN: robocode.example.com
           AUTH_VERIFY_PUBLIC_KEY: smoke-verify-public-key
-          EVENT_SIGNING_KEYS: championship-service=smoke-championship-secret-000000,battle-service=smoke-battle-secret-0000000000,robot-service=smoke-robot-secret-00000000000
+          EVENT_SIGNING_PRIVATE_KEY_CHAMPIONSHIP_SERVICE: ms95QIzcK7uu_-E1P5d8EQpEzelMeS51bVSgdjpOFWM
+          EVENT_SIGNING_PRIVATE_KEY_BATTLE_SERVICE: 4p3epbGiFx1CFCE6Odm3SQNzVLrNepwFgyPa3xNtHJs
+          EVENT_SIGNING_PRIVATE_KEY_ROBOT_SERVICE: 8FYEzdg4XJihFi_HmXNDTnbiXhLLq1RQb93KuL_yDVc
+          EVENT_VERIFY_PUBLIC_KEYS: championship-service=ZSAMPfnhb7P0zihn4QxqMmFvIhHadaOOQhlUt0eTjxI,battle-service=lpvjfoJhP0sfcp6utZy1Kts9p96v1gd5tbX8ucKxTEA,robot-service=74IXdJhVypAh2_Zi5cRMJ8XHJB1Ypii8PuRhnIxYTG8
           RECORDING_S3_BUCKET: smoke-recordings-bucket
           MYSQL_DATABASE: robot-service
           MYSQL_USER: robot-service
@@ -393,6 +404,18 @@ jobs:
           assert 'agent-api' in networks_of('championship-service')
           assert 'agent-api' not in networks_of('battle-service')
           assert 'agent-api' not in networks_of('web')
+          # F3: each producer container holds only its own
+          # Ed25519 private key; legacy HMAC off by default.
+          smoke_priv = {
+              'robot-service': '8FYEzdg4XJihFi_HmXNDTnbiXhLLq1RQb93KuL_yDVc',
+              'championship-service': 'ms95QIzcK7uu_-E1P5d8EQpEzelMeS51bVSgdjpOFWM',
+              'battle-runner': '4p3epbGiFx1CFCE6Odm3SQNzVLrNepwFgyPa3xNtHJs'}
+          for svc, seed in smoke_priv.items():
+              assert env[svc]['EVENT_SIGNING_PRIVATE_KEY'] == seed, svc
+              assert env[svc]['EVENT_SIGNING_ALLOW_LEGACY_HMAC'] == 'false', svc
+              for other in smoke_priv.values():
+                  if other != seed:
+                      assert other not in str(env[svc]), svc
           assert env['robot-service']['TRUST_PROXY_HEADERS'] == 'true'
           assert env['championship-service']['TRUST_PROXY_HEADERS'] == 'true'
           print('prod compose ok:', published)
