@@ -34,7 +34,15 @@ RUN chmod +x /code/docker-entrypoint.sh && cp /code/docker-entrypoint.sh /docker
 # No --preload: app import starts Kafka consumer threads and DB pools;
 # loading in the master before fork can deadlock worker boot (threads do
 # not survive fork, inherited locks/connections do). Load in the worker.
+# Workers stay at 1 (#247): rate-limit state is in-process and app
+# import runs migrations/orphan sweep/admin seed, so a second worker
+# would double every quota and race startup init. The GIL stall is
+# handled instead by scanning jars in a child process pool
+# (JAR_SCAN_WORKERS, infra/scanner.py) and 8 threads: threads waiting
+# on scans, scrypt, or jar-download I/O do not hold the GIL, so a
+# login/upload burst no longer starves downloads. Raising --workers
+# needs shared (DB/Redis) rate-limit state plus single-run startup.
 ENTRYPOINT ["/docker-entrypoint.sh"]
-CMD ["gunicorn", "-b=0.0.0.0:8080", "--timeout=60", "--workers=1", "--threads=4", "robot_service.app:app"]
+CMD ["gunicorn", "-b=0.0.0.0:8080", "--timeout=60", "--workers=1", "--threads=8", "robot_service.app:app"]
 
 EXPOSE 8080

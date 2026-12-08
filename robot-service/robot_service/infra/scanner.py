@@ -35,22 +35,35 @@ strictly anti-cheating; that needs Phase 2 out-of-process robots.
 
 import io
 import logging
+import multiprocessing
+import os
 import struct
+import threading
 import time
 import zipfile
 import zlib
+from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
 
 logger = logging.getLogger(__name__)
 
 MAX_JAR_BYTES = 1_048_576
 MAX_TOTAL_UNCOMPRESSED_BYTES = 10 * 1_048_576
 MAX_ENTRIES = 5000
-# Backstop for the single-worker service (#146): the size caps above
-# bound the work a scan can do, but if some future parsing path turns
-# super-linear on a crafted jar, reject it instead of blocking every
-# other request (including logins) behind it. Generous versus a
-# legitimate scan, which is well under a second.
+# Backstop (#146): the size caps above bound the work a scan can do,
+# but if some future parsing path turns super-linear on a crafted
+# jar, reject it instead of running forever. Generous versus a
+# legitimate scan, which is well under a second. Scans run in a
+# separate process pool (#247) so even a slow scan holds no GIL in
+# the request process; the pool timeout below is the outer bound.
 MAX_SCAN_SECONDS = 10.0
+# Scan-pool size (JAR_SCAN_WORKERS; 0 scans in-process, for dev or
+# debugging). Queued+running scans are bounded to a small multiple
+# of the pool so an upload burst gets a fast 429 instead of an
+# unbounded queue of request threads waiting on scans.
+DEFAULT_SCAN_WORKERS = 2
+MAX_SCAN_WORKERS = 8
+SCAN_QUEUE_PER_WORKER = 4
 # Length caps (issue #156), mirrored in the engine RobotLoader:
 # an unbounded robot.version flows into displayName/scan events/
 # battle_started and can push every recording line over the
@@ -442,6 +455,18 @@ _READ_CHUNK = 65536
 
 class RejectedJarError(ValueError):
     """Raised when a submitted jar fails the security scan."""
+
+
+class ScanBusyError(Exception):
+    """Raised when the scan pool's bounded queue is full (#247).
+    The jar was not scanned; the caller should ask for a retry,
+    not treat the jar as rejected."""
+
+
+class ScanTimeoutError(Exception):
+    """Raised when a scan exceeds its pool timeout (#247). The jar
+    was not cleared, so the upload fails closed, but as a retryable
+    server-side condition rather than a rejection of the jar."""
 
 
 class _ClassInfo:
@@ -1398,6 +1423,96 @@ def _scan_jar_bytes(data, legacy_import=False):
         return findings
 
 
+# --- Scan process pool (#247) -------------------------------------
+# The scan is pure-Python CPU work on attacker-supplied bytes; on a
+# request thread it held the GIL against logins and jar downloads.
+# It now runs in spawn-context child processes (spawn, not fork: the
+# request process carries Kafka/DB threads whose locks a forked
+# child must never inherit; the child imports only this module,
+# which is stdlib-only). The waiting request thread releases the
+# GIL, so other threads keep serving. scan_jar_bytes stays the pure
+# function the pool (and unit tests) call directly.
+_scan_pool = None
+_scan_slots = None
+_scan_pool_lock = threading.Lock()
+
+
+def _scan_workers():
+    try:
+        workers = int(os.environ.get(
+            'JAR_SCAN_WORKERS', DEFAULT_SCAN_WORKERS))
+    except ValueError:
+        workers = DEFAULT_SCAN_WORKERS
+    return max(0, min(workers, MAX_SCAN_WORKERS))
+
+
+def _scan_timeout_seconds():
+    try:
+        timeout = float(os.environ.get(
+            'JAR_SCAN_TIMEOUT_SECONDS', MAX_SCAN_SECONDS + 5))
+    except ValueError:
+        timeout = MAX_SCAN_SECONDS + 5
+    return max(0.0, timeout)
+
+
+def _get_scan_pool(workers):
+    global _scan_pool, _scan_slots
+    with _scan_pool_lock:
+        if _scan_pool is None:
+            _scan_pool = ProcessPoolExecutor(
+                max_workers=workers,
+                mp_context=multiprocessing.get_context('spawn'))
+            _scan_slots = threading.BoundedSemaphore(
+                workers * SCAN_QUEUE_PER_WORKER)
+        return _scan_pool, _scan_slots
+
+
+def _reset_scan_pool(pool):
+    global _scan_pool, _scan_slots
+    with _scan_pool_lock:
+        if _scan_pool is pool:
+            _scan_pool = None
+            _scan_slots = None
+    try:
+        pool.shutdown(wait=False, cancel_futures=True)
+    except Exception:  # already broken; nothing to salvage
+        pass
+
+
+def _scan_jar_bytes_isolated(data, legacy_import=False):
+    """scan_jar_bytes in the pool; ScanBusyError when the bounded
+    queue is full, ScanTimeoutError past the pool timeout."""
+    workers = _scan_workers()
+    if workers <= 0:
+        return scan_jar_bytes(data, legacy_import=legacy_import)
+    pool, slots = _get_scan_pool(workers)
+    if not slots.acquire(blocking=False):
+        raise ScanBusyError('jar scanner queue is full')
+    try:
+        future = pool.submit(
+            scan_jar_bytes, data, legacy_import=legacy_import)
+        try:
+            return future.result(timeout=_scan_timeout_seconds())
+        except TimeoutError as error:
+            # Fail closed: the jar was not cleared. The child keeps
+            # its internal MAX_SCAN_SECONDS deadline, so the pool
+            # slot frees shortly even if this scan is pathological.
+            future.cancel()
+            raise ScanTimeoutError(
+                'jar scan exceeded its time budget') from error
+        except BrokenProcessPool:
+            # A child died (e.g. OOM-killed). Recreate the pool for
+            # the next upload and scan this jar in-process once
+            # rather than rejecting a possibly-legitimate upload;
+            # the scan itself is unchanged and still time-bounded.
+            logger.exception(
+                'jar scan pool broke; falling back to in-process scan')
+            _reset_scan_pool(pool)
+            return scan_jar_bytes(data, legacy_import=legacy_import)
+    finally:
+        slots.release()
+
+
 def scan_robot_jar(file, legacy_import=False):
     """Scan an uploaded jar (a Werkzeug FileStorage); reject it on hits.
 
@@ -1414,7 +1529,8 @@ def scan_robot_jar(file, legacy_import=False):
         raise RejectedJarError(
             f'rejected: jar size exceeds the {MAX_JAR_BYTES} byte limit'
         )
-    findings = scan_jar_bytes(data, legacy_import=legacy_import)
+    findings = _scan_jar_bytes_isolated(
+        data, legacy_import=legacy_import)
     if findings:
         logger.warning(
             'rejected robot jar %s: %s', file.filename, '; '.join(findings)

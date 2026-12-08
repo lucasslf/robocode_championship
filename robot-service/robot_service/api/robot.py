@@ -9,7 +9,8 @@ from robot_service.domain.account import User
 from robot_service.infra.db import db
 from robot_service.infra.rate_limit import (
     RateLimitExceeded, check_rate_limit)
-from robot_service.infra.scanner import RejectedJarError, scan_robot_jar
+from robot_service.infra.scanner import (
+    RejectedJarError, ScanBusyError, ScanTimeoutError, scan_robot_jar)
 from robot_service.service import auth as auth_service
 from robot_service.service.robot import (
     RobotError,
@@ -391,6 +392,18 @@ def _scan_robot_jar(file):
             getattr(g.current_user, 'id', None), file.filename)
     try:
         scan_robot_jar(file, legacy_import=legacy_import)
+    except ScanBusyError:
+        # Bounded scan queue full (#247): retryable, not a verdict
+        # on the jar.
+        raise RobotError(
+            'too many uploads being scanned, try again later',
+            status=429, code='rate_limited', retry_after=5)
+    except ScanTimeoutError:
+        # Not cleared by the scanner, so the upload fails closed,
+        # but as a retryable server condition (#247).
+        raise RobotError(
+            'jar scan timed out, try again later',
+            status=503, code='scanner_unavailable', retry_after=5)
     except RejectedJarError as e:
         logger.warning(
             'rejected robot jar upload by user %s (%s): %s',
