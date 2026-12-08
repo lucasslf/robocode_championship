@@ -545,9 +545,6 @@ final class RecordingValidator {
         }
 
         void accept(JsonNode event, long line) throws IOException {
-            if (battleEnded) {
-                throw fail(line, "event after battle_ended");
-            }
             if (!event.isObject()) {
                 throw fail(line, "event is not a JSON object");
             }
@@ -560,6 +557,21 @@ final class RecordingValidator {
             if (!battleId.toString().equals(eventBattleId)) {
                 throw fail(line, type + " for wrong battle " + eventBattleId
                         + " (expected " + battleId + ")");
+            }
+            if (battleEnded) {
+                // Capture events are emitted from robot threads
+                // behind a check-then-write race with
+                // battle_ended; a console/paint/debug/robot_error
+                // line landing just after it is score-neutral and
+                // must not void a legally played battle as
+                // invalid_recording. Anything else after
+                // battle_ended is still rejected.
+                if (type.equals("console") || type.equals("paint")
+                        || type.equals("debug_properties")
+                        || type.equals("robot_error")) {
+                    return;
+                }
+                throw fail(line, "event after battle_ended");
             }
             eventCount++;
             // A clearly fatal wall hit is followed immediately by
@@ -850,6 +862,24 @@ final class RecordingValidator {
                 return segmentHitsBox(from[0], from[1], to[0], to[1],
                         victimPrev.prevX, victimPrev.prevY,
                         config.robotSize() / 2 + 0.05);
+            }, shot -> {
+                // Ambiguity: two same-power bullets can both have
+                // segments through the victim box on the killing
+                // turn (engine processes bullets shuffled; the
+                // survivor flies on into the snapshot). Consuming
+                // the older first-match leaves the wrong
+                // trajectory tracked and the snapshot bullet then
+                // matches nothing -> invalid_recording for a legal
+                // battle. Prefer the bullet whose endpoint is
+                // inside the box: the one that entered this turn,
+                // not the one already passing through/out.
+                if (!victimPrev.hasPrev) {
+                    return false;
+                }
+                double[] to = shot.positionAfter(turn - shot.turn() + 1);
+                double half = config.robotSize() / 2 + 0.05;
+                return Math.abs(to[0] - victimPrev.prevX) <= half
+                        && Math.abs(to[1] - victimPrev.prevY) <= half;
             }, "bullet_hit trajectory does not reach victim");
             Death pending = pendingBulletDeaths.get(victim);
             if (!alive.contains(victim) && pending == null) {
@@ -1935,8 +1965,12 @@ final class RecordingValidator {
             }
             Score score = scores.get(name);
             double recordedScore = number(robot, "score", line);
+            // Recorded bullet damage is rounded to 4 decimals;
+            // the recomputed total sums the rounded values while
+            // the engine score is exact, so allow the same
+            // per-hit rounding checkTruncated already allows.
             if (Math.abs(recordedScore - score.total())
-                    > score.tolerance) {
+                    > score.tolerance + 0.00005 * score.bulletHits) {
                 throw fail(line, name + " recorded score "
                         + recordedScore + " does not match recomputed "
                         + score.total());
@@ -2311,18 +2345,37 @@ final class RecordingValidator {
                                          geometry,
                                  String geometryFailure)
                 throws IOException {
+            consumeShot(owner, power, line, type, geometry,
+                    shot -> false, geometryFailure);
+        }
+
+        private void consumeShot(String owner, double power, long line,
+                                 String type,
+                                 java.util.function.Predicate<ShotState>
+                                         geometry,
+                                 java.util.function.Predicate<ShotState>
+                                         preferred,
+                                 String geometryFailure)
+                throws IOException {
             List<ShotState> shots = unmatchedShots.get(owner);
             boolean anyPowerMatch = false;
             if (shots != null) {
-                for (ShotState shot : shots) {
-                    if (power >= 0
-                            && Math.abs(shot.power() - power) > EPS) {
-                        continue;
-                    }
-                    anyPowerMatch = true;
-                    if (geometry.test(shot)) {
-                        shots.remove(shot);
-                        return;
+                // Preferred candidates first (see bullet_hit
+                // ambiguity), then any geometry match.
+                for (int pass = 0; pass < 2; pass++) {
+                    for (ShotState shot : shots) {
+                        if (power >= 0
+                                && Math.abs(shot.power() - power) > EPS) {
+                            continue;
+                        }
+                        anyPowerMatch = true;
+                        if (pass == 0 && !preferred.test(shot)) {
+                            continue;
+                        }
+                        if (geometry.test(shot)) {
+                            shots.remove(shot);
+                            return;
+                        }
                     }
                 }
             }
