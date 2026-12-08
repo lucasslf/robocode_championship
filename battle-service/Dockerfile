@@ -1,6 +1,7 @@
 # syntax=docker/dockerfile:1
 
-# Build stage: compile and package battle-service with Maven on JDK 21.
+# Build stage: compile and package battle-service with Maven on JDK 25
+# (the production runtime below is JRE 25; CI tests both 21 and 25, #246).
 # (The repo's mvnw wrapper is broken — it was committed without its .mvn
 # files — so the build uses the Maven from the base image instead.)
 #
