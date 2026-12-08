@@ -15,10 +15,15 @@ Guardrails, all env-tunable:
   rounds-weighted, so 35-round battles cost 35)
 - AGENT_BATTLE_MAX_ROUNDS (default 35, per battle)
 - AGENT_BATTLE_MAX_PENDING_PER_USER (default 4) and
-  AGENT_BATTLE_MAX_PENDING_GLOBAL (default 8): agent battles share
-  the runner queue with ladder battles, so the pending caps are
-  what keeps agents from flooding ahead of the ladder until real
-  queue priority exists.
+  AGENT_BATTLE_MAX_PENDING_GLOBAL (default 32, issue #251): agent
+  battles share the runner queue with ladder battles, so the
+  pending caps are what keeps agents from flooding ahead of the
+  ladder until real queue priority exists. The global cap is
+  several times the per-user cap so a couple of accounts cannot
+  fill the whole queue, and a fair-share limit (no account may
+  hold more than a quarter of the global queue, minimum 1) keeps
+  at least four accounts able to queue even when an operator
+  lowers the global cap.
 A budget of 0 disables agent battles entirely (kill switch), it
 does not mean "unlimited".
 
@@ -127,7 +132,22 @@ def _max_pending_per_user():
 
 
 def _max_pending_global():
-    return _env_int('AGENT_BATTLE_MAX_PENDING_GLOBAL', 8)
+    return _env_int('AGENT_BATTLE_MAX_PENDING_GLOBAL', 32)
+
+
+# Fair queuing (#251): reserve queue room for other accounts. No
+# single account may hold more than this fraction of the global
+# pending queue, however the caps are tuned.
+FAIR_SHARE_DIVISOR = 4
+
+
+def fair_share_pending_limit():
+    """Effective per-user pending cap after fair-share reserving."""
+    global_cap = _max_pending_global()
+    if global_cap <= 0:
+        return 0
+    return max(1, min(_max_pending_per_user(),
+                      global_cap // FAIR_SHARE_DIVISOR))
 
 
 def _pending_expiry_minutes():
@@ -189,7 +209,7 @@ def _pending_counts(owner_id):
         .all()
     )
     mine = sum(1 for (owner,) in pending if owner == str(owner_id))
-    return mine, len(pending)
+    return mine, len(pending), len({owner for (owner,) in pending})
 
 
 def budget_snapshot(owner_id, now=None, expire=True):
@@ -208,10 +228,11 @@ def budget_snapshot(owner_id, now=None, expire=True):
     ).all()
     battles_used = len(rows)
     rounds_used = sum(row.rounds for row in rows)
-    pending_mine, pending_global = _pending_counts(owner_id)
+    pending_mine, pending_global, pending_users = \
+        _pending_counts(owner_id)
     battle_limit = daily_battle_budget()
     round_limit = daily_round_budget()
-    pending_limit = _max_pending_per_user()
+    pending_limit = fair_share_pending_limit()
     reset = _day_start(now) + timedelta(days=1)
     return {
         'date': _day_start(now).date().isoformat(),
@@ -233,6 +254,8 @@ def budget_snapshot(owner_id, now=None, expire=True):
             'remaining': max(0, pending_limit - pending_mine),
             'global_limit': _max_pending_global(),
             'global_used': pending_global,
+            'pending_users': pending_users,
+            'per_user_limit': _max_pending_per_user(),
         },
         'max_rounds_per_battle': max_rounds(),
     }

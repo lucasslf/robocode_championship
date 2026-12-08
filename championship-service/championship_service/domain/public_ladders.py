@@ -22,14 +22,17 @@ historical feeder results do not keep counting. Unclaimed robots
 (owner null) are not same-owner with anyone, including each other.
 """
 
+import copy
 import logging
 import math
+import os
 import threading
 import time
 from datetime import timedelta
 from itertools import combinations
 from uuid import UUID, uuid4, uuid5, NAMESPACE_URL
 
+from sqlalchemy import case, func
 from sqlalchemy.orm import load_only
 
 from championship_service.data.events import BattleEvent
@@ -56,6 +59,90 @@ LADDER_NAMES = {
 DIVISION_MAIN = 'main'
 DIVISION_ACCESS = 'access'
 DIVISIONS = (DIVISION_MAIN, DIVISION_ACCESS)
+
+# --- standings cache (#255) -------------------------------------------
+# all_standings/ladder_standings used to load every finished battle
+# and recompute APS in Python on each call. Cache the built payload
+# in-process, keyed by config, guarded by a cheap SQL fingerprint
+# (aggregate counts/sums/max timestamps -- no row materialisation)
+# so any battle finish, membership change or promotion that slips
+# past explicit invalidation still busts the cache, plus a TTL
+# backstop. Explicit invalidation fires on battle finish (results),
+# promotion and membership sync below.
+_standings_cache = {}
+_standings_cache_lock = threading.Lock()
+_standings_generation = 0
+
+
+def _standings_cache_ttl():
+    try:
+        return max(0, int(os.environ.get(
+            'DOMAIN_STANDINGS_CACHE_TTL_SECONDS', 60)))
+    except (TypeError, ValueError):
+        return 60
+
+
+def invalidate_standings_cache():
+    """Drop cached standings (battle finish / promotion / sync)."""
+    global _standings_generation
+    with _standings_cache_lock:
+        _standings_generation += 1
+        _standings_cache.clear()
+
+
+def _standings_fingerprint():
+    battles = db.session.query(
+        func.count(BattleResultRecord.battle_id),
+        func.coalesce(func.sum(BattleResultRecord.score_1), 0),
+        func.coalesce(func.sum(BattleResultRecord.score_2), 0),
+        func.max(BattleResultRecord.finished_at),
+    ).filter(
+        BattleResultRecord.status == 'finished',
+        BattleResultRecord.ladder_contexts.isnot(None)).one()
+    entries = db.session.query(
+        func.count(PublicLadderEntry.robot_id),
+        func.max(PublicLadderEntry.updated_at),
+        func.coalesce(func.sum(case(
+            (PublicLadderEntry.division == DIVISION_MAIN, 1),
+            else_=0)), 0),
+        func.coalesce(func.sum(case(
+            (PublicLadderEntry.active.is_(True), 1), else_=0)), 0),
+    ).one()
+    state = db.session.get(PublicLadderState, 1)
+    return (
+        tuple(str(value) for value in battles),
+        tuple(str(value) for value in entries),
+        str(state.last_promotion_at) if state else 'None',
+        str(state.last_schedule_at) if state else 'None',
+    )
+
+
+def _cached_standings(key, build):
+    ttl = _standings_cache_ttl()
+    if ttl <= 0:
+        return build()
+    try:
+        fingerprint = _standings_fingerprint()
+    except Exception:
+        logger.exception('standings fingerprint failed; uncached')
+        db.session.rollback()
+        return build()
+    with _standings_cache_lock:
+        generation = _standings_generation
+        hit = _standings_cache.get(key)
+        if hit is not None and hit[0] > time.monotonic() \
+                and hit[1] == fingerprint \
+                and hit[2] == generation:
+            return copy.deepcopy(hit[3])
+    payload = build()
+    with _standings_cache_lock:
+        # A finish/promotion during the build bumped the
+        # generation: do not store a possibly-stale payload.
+        if generation == _standings_generation:
+            _standings_cache[key] = (
+                time.monotonic() + ttl, fingerprint, generation,
+                copy.deepcopy(payload))
+    return payload
 
 
 
@@ -250,6 +337,7 @@ def sync_memberships(robots=None):
 
     if changed:
         db.session.commit()
+        invalidate_standings_cache()
     else:
         # Nothing to persist: end the read transaction without a
         # write so a guest GET stays read-only (#157).
@@ -375,6 +463,21 @@ def _counted_battles(ladder, entries_by_robot, records=None,
 
 
 def ladder_standings(ladder, records=None, entries=None, config=None):
+    # Only the plain read is cached; callers passing shared
+    # records/entries (promotion, robot details) compute directly.
+    if records is None and entries is None:
+        resolved = config or LadderConfig.from_env()
+        key = ('ladder', ladder,
+               tuple(sorted(resolved.to_dict().items())))
+        return _cached_standings(
+            key, lambda: _ladder_standings_uncached(
+                ladder, config=resolved))
+    return _ladder_standings_uncached(
+        ladder, records=records, entries=entries, config=config)
+
+
+def _ladder_standings_uncached(ladder, records=None, entries=None,
+                               config=None):
     """Division standings with APS, pairings/battles, provisional flag.
 
     APS/ranking come from domain.aps: ranking uses coverage-adjusted
@@ -492,6 +595,13 @@ def ladder_standings(ladder, records=None, entries=None, config=None):
 
 
 def all_standings(config=None):
+    config = config or LadderConfig.from_env()
+    key = ('all', tuple(sorted(config.to_dict().items())))
+    return _cached_standings(
+        key, lambda: _all_standings_uncached(config))
+
+
+def _all_standings_uncached(config):
     config = config or LadderConfig.from_env()
     state = _state()
     # One finished-battles scan shared by all three ladders.
@@ -1107,6 +1217,7 @@ def run_promotion(config=None, force=False, now=None, sync=True):
                 # promoting an untested field immediately.
                 state.last_promotion_at = now
                 db.session.commit()
+                invalidate_standings_cache()
                 return {'ran': False, 'reason': 'interval not elapsed',
                         'changes': []}
             due = next_promotion_at(state, config)
@@ -1152,6 +1263,7 @@ def run_promotion(config=None, force=False, now=None, sync=True):
 
         state.last_promotion_at = now
         db.session.commit()
+        invalidate_standings_cache()
         return {'ran': True, 'changes': changes}
 
 
