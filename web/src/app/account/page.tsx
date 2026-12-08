@@ -7,6 +7,7 @@ import { ChangePasswordForm } from "@/components/AuthForms";
 import { ResponsiveTable } from "@/components/ResponsiveTable";
 import { SubmitButton } from "@/components/SubmitButton";
 import { listApiKeys, type ApiKey } from "@/lib/api";
+import { errorMessageForCode } from "@/lib/error-codes";
 import { getCurrentUser, sessionToken } from "@/lib/session";
 
 import { revokeApiKeyAction } from "../actions";
@@ -36,6 +37,7 @@ export default async function AccountPage({
     redirect("/login?next=%2Faccount");
   }
   const { error, saved } = await searchParams;
+  const errorText = errorMessageForCode(error);
   const token = await sessionToken();
   // A key-list failure must not lock the user out of changing their
   // password, so degrade this section instead of failing the page.
@@ -61,9 +63,9 @@ export default async function AccountPage({
             {SAVED_MESSAGES[saved]}
           </p>
         ) : null}
-        {error ? (
+        {errorText ? (
           <p className="alert error" role="alert">
-            {error}
+            {errorText}
           </p>
         ) : null}
         <h2>Change password</h2>

@@ -6,6 +6,7 @@ import { LoginForm } from "@/components/AuthForms";
 import { registrationInviteRequired } from "@/lib/api";
 import { safeNextPath } from "@/lib/next-path";
 import { registerLinkLabel } from "@/lib/registration";
+import { errorMessageForCode } from "@/lib/error-codes";
 import { getCurrentUser } from "@/lib/session";
 
 export const metadata: Metadata = { title: "Log in" };
@@ -30,7 +31,7 @@ export default async function LoginPage({
           Password reset. Log in with your new password.
         </p>
       ) : null}
-      <LoginForm initialError={error} nextPath={nextPath} />
+      <LoginForm initialError={errorMessageForCode(error)} nextPath={nextPath} />
       <p>
         No account?{" "}
         <Link href="/register">{registerLinkLabel(inviteRequired)}</Link>

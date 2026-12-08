@@ -47,6 +47,10 @@ import {
   type SettingsFormState,
   type VersionFormState,
 } from "@/lib/form-state";
+import {
+  CONFIRM_REQUIRED_MESSAGE,
+  errorCodeFor,
+} from "@/lib/error-codes";
 import { safeNextPath } from "@/lib/next-path";
 import {
   clearSession,
@@ -220,7 +224,12 @@ export async function deleteRobotAction(robotId: string): Promise<void> {
   try {
     await deleteRobot(token, robotId);
   } catch (error) {
-    redirect(withError(`/robots/${robotId}`, error));
+    redirect(
+      withError(
+        `/robots/${robotId}`,
+        errorCodeFor(error, "robot-delete-failed"),
+      ),
+    );
   }
   revalidatePath("/robots");
   redirect("/robots?deleted=1");
@@ -260,7 +269,12 @@ export async function activateVersionAction(
   try {
     await activateVersion(token, robotId, versionId);
   } catch (error) {
-    redirect(withError(`/robots/${robotId}`, error));
+    redirect(
+      withError(
+        `/robots/${robotId}`,
+        errorCodeFor(error, "version-activate-failed"),
+      ),
+    );
   }
   revalidatePath("/robots");
   revalidatePath(`/robots/${robotId}`);
@@ -318,7 +332,12 @@ export async function startLadderAction(ladderId: string): Promise<void> {
   try {
     await startChampionship(token, ladderId);
   } catch (error) {
-    redirect(withError(`/ladders/${ladderId}`, error));
+    redirect(
+      withError(
+        `/ladders/${ladderId}`,
+        errorCodeFor(error, "ladder-start-failed"),
+      ),
+    );
   }
   revalidatePath("/ladders");
   revalidatePath(`/ladders/${ladderId}`);
@@ -331,7 +350,7 @@ export async function startLadderAction(ladderId: string): Promise<void> {
 
 function requireConfirmed(formData: FormData): void {
   if (!formData.get("confirm")) {
-    throw new Error("Tick the confirmation box to proceed.");
+    throw new Error(CONFIRM_REQUIRED_MESSAGE);
   }
 }
 
@@ -344,7 +363,7 @@ export async function deactivateUserAction(
     requireConfirmed(formData);
     await deactivateUser(token, userId);
   } catch (error) {
-    redirect(withError("/admin", error));
+    redirect(withError("/admin", errorCodeFor(error, "user-deactivate-failed")));
   }
   revalidatePath("/admin");
   redirect("/admin?saved=user-deactivated");
@@ -355,7 +374,7 @@ export async function reactivateUserAction(userId: string): Promise<void> {
   try {
     await reactivateUser(token, userId);
   } catch (error) {
-    redirect(withError("/admin", error));
+    redirect(withError("/admin", errorCodeFor(error, "user-reactivate-failed")));
   }
   revalidatePath("/admin");
   redirect("/admin?saved=user-reactivated");
@@ -370,7 +389,7 @@ export async function deleteAdminRobotAction(
     requireConfirmed(formData);
     await deleteAdminRobot(token, robotId);
   } catch (error) {
-    redirect(withError("/admin", error));
+    redirect(withError("/admin", errorCodeFor(error, "admin-robot-delete-failed")));
   }
   revalidatePath("/admin");
   redirect("/admin?saved=robot-deleted");
@@ -391,7 +410,7 @@ export async function purgeAdminRobotAction(
       field(formData, "reason"),
     );
   } catch (error) {
-    redirect(withError("/admin", error));
+    redirect(withError("/admin", errorCodeFor(error, "admin-robot-purge-failed")));
   }
   revalidatePath("/admin");
   redirect("/admin?saved=robot-purged");
@@ -406,7 +425,7 @@ export async function deleteChampionshipAction(
     requireConfirmed(formData);
     await deleteChampionship(token, championshipId);
   } catch (error) {
-    redirect(withError("/admin", error));
+    redirect(withError("/admin", errorCodeFor(error, "ladder-delete-failed")));
   }
   revalidatePath("/admin");
   redirect("/admin?saved=ladder-deleted");
@@ -421,7 +440,7 @@ export async function revokeInviteAction(
     requireConfirmed(formData);
     await revokeInvite(token, inviteId);
   } catch (error) {
-    redirect(withError("/admin", error));
+    redirect(withError("/admin", errorCodeFor(error, "invite-revoke-failed")));
   }
   revalidatePath("/admin");
   redirect("/admin?saved=invite-revoked");
@@ -570,7 +589,7 @@ export async function revokeApiKeyAction(
     requireConfirmed(formData);
     await revokeApiKey(token, apiKeyId);
   } catch (error) {
-    redirect(withError("/account", error));
+    redirect(withError("/account", errorCodeFor(error, "api-key-revoke-failed")));
   }
   revalidatePath("/account");
   redirect("/account?saved=key-revoked");
