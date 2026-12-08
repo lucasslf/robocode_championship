@@ -527,6 +527,11 @@ export type Standing = {
   no_score_pairings?: number;
   no_score_battles?: number;
   battles: number;
+  /** Split of `battles`: vs current-division opponents (lines up
+   * with pairings) + cross-division dual-counted/promotion
+   * history. Absent on older payloads. */
+  division_battles?: number;
+  cross_division_battles?: number;
   total_score: number;
   provisional: boolean;
 };
@@ -603,6 +608,11 @@ export type PublicLadderStanding = {
   no_score_pairings?: number;
   no_score_battles?: number;
   battles: number;
+  /** Split of `battles`: vs current-division opponents (lines up
+   * with pairings) + cross-division dual-counted/promotion
+   * history. Absent on older payloads. */
+  division_battles?: number;
+  cross_division_battles?: number;
   total_score: number;
   provisional: boolean;
 };

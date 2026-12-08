@@ -154,7 +154,13 @@ while unscored, and `ladder robot` detail adds
 `summary.aps_ci`, a 95% CI half-width, null under two scored
 pairings — standings rows carry no CI field), and never
 present a provisional
-table as settled. Null `aps`/`rank_score` with battles fought
+table as settled. `battles` splits into `division_battles`
+(vs current-division opponents, lining up with pairings) +
+`cross_division_battles` (dual-counted/promotion history;
+both feed APS) — a big total next to few pairings is usually
+cross-division, and the 10-per-pairing scheduler cap makes
+110 division battles across 11 pairings expected. Null
+`aps`/`rank_score` with battles fought
 means no scored pairing yet (`scored_pairings: 0`,
 `no_score_battles` counting 0-0 finishes such as double
 forfeits), not no battles. Agent battles do not move

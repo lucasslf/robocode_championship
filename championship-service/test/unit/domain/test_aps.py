@@ -75,6 +75,29 @@ class TestCoverageRanking:
         # Exactly half the division faced: no longer provisional.
         assert fields['provisional'] is False
 
+    def test_battles_split_division_plus_cross_division(self):
+        # Anastasia shape: 175 total, 28 vs current-division
+        # opponents, 147 dual-counted cross-division. Split sums
+        # to battles; APS unchanged (covers all opponents).
+        fields = aps.standing_fields(
+            {f'o{i}': [750, 250] for i in range(5)}, 175, 3750,
+            possible=14, pairings=14, division_battles=28)
+        assert fields['battles'] == 175
+        assert fields['division_battles'] == 28
+        assert fields['cross_division_battles'] == 147
+        assert fields['aps'] == 75.0
+        # No divisions (private ladders): all division battles.
+        fields = aps.standing_fields({'a': [750, 250]}, 3, 2250,
+                                     possible=1)
+        assert fields['division_battles'] == 3
+        assert fields['cross_division_battles'] == 0
+        # Clamped to [0, battles] like pairings.
+        fields = aps.standing_fields(
+            {'a': [750, 250]}, 3, 2250, possible=1,
+            division_battles=99)
+        assert fields['division_battles'] == 3
+        assert fields['cross_division_battles'] == 0
+
     def test_provisional_threshold_boundary(self):
         # Under half is provisional; at least half is not, including
         # the odd-denominator boundary (4/9 vs 5/9).
