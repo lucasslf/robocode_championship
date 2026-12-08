@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { AGENT_ASSETS } from "../scripts/sync-agent-assets.mjs";
 
-const repoDir = new URL("../../", import.meta.url).pathname;
+const repoDir = fileURLToPath(new URL("../../", import.meta.url));
 const llms = readFileSync(new URL("../public/llms.txt", import.meta.url), "utf8");
 
 test("llms.txt never points agents at the source repo", () => {

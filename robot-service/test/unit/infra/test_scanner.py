@@ -554,6 +554,15 @@ class TestDeniedClasses:
         # common-pool / AWT dispatch thread escapes (#148)
         'java/util/stream/StreamSupport',
         'java/awt/EventQueue',
+        # JDK 24/25 pool escapes (GHSA-97x2-pr5f-f9hp):
+        # Gatherers.mapConcurrent on virtual threads,
+        # SubmissionPublisher on the common pool,
+        # StructuredTaskScope forking virtual threads
+        'java/util/stream/Gatherers',
+        'java/util/stream/Gatherer',
+        'java/util/concurrent/SubmissionPublisher',
+        'java/util/concurrent/SubmissionPublisher$BufferedSubscription',
+        'java/util/concurrent/StructuredTaskScope',
         # concurrent work-starters
         'java/util/concurrent/Executor',
         'java/util/concurrent/ExecutorService',

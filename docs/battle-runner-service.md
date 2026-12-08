@@ -377,7 +377,18 @@ validation deadline are unchanged.
   routed to the robot's console capture inside the sandbox, so a
   fake `BattleResult` line, a closed/flooded stream, or a forged
   fault marker cannot reach the supervisor or force a double
-  forfeit (issue #149). Unattributable failures
+  forfeit (issue #149). Heap exhaustion in the shared sandbox
+  JVM (F2, GHSA-569m-fg9g-3mh7) is named `heap_exhaustion`:
+  the supervisor cannot sample per-robot allocation inside the
+  child JVM (ThreadMXBean attribution must live in the engine;
+  Phase 2 per-robot processes are the structural fix), so a
+  battle with OutOfMemoryError evidence — including a fought
+  result whose recording carries a `robot_error` OOM, where the
+  named robot may be the heap hoarder's victim — finishes as a
+  forfeit charged to the robot behind on score-so-far at the
+  OOM (last turn snapshot), or a tracked double forfeit when
+  tied/unknown. Robot details count `heap_exhaustion_battles`
+  per current version. Other unattributable failures
   are double forfeits (both 0, both flagged) — voiding would
   reward a losing robot that crashes its way out, and awarding a
   win to either side would be a coin flip. Supervisor/host

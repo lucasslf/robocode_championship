@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 
 import { NewRobotForm } from "@/components/RobotForms";
+import { errorMessageForCode } from "@/lib/error-codes";
 import { requireUser } from "@/lib/session";
 
 export const metadata: Metadata = { title: "New robot" };
@@ -20,7 +21,7 @@ export default async function NewRobotPage({
         Creating a robot requires its jar. The name is inferred from the jar
         unless you provide one.
       </p>
-      <NewRobotForm initialError={error} />
+      <NewRobotForm initialError={errorMessageForCode(error)} />
     </section>
   );
 }
