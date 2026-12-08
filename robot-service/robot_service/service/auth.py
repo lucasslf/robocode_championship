@@ -54,6 +54,8 @@ from robot_service.infra.db import db, touch_lock
 from robot_service.infra.rate_limit import (
     RateLimitExceeded,
     check_rate_limit,
+    clear_rate_limit,
+    record_rate_limit,
 )
 
 logger = logging.getLogger(__name__)
@@ -306,25 +308,45 @@ def login(username, password):
     if not USERNAME_RE.match(normalized):
         raise AuthError('invalid username or password', status=401)
     client_ip = _client_ip()
-    # Three buckets (#94): per IP across accounts (spraying), per
-    # IP+account, and per account across IPs (distributed stuffing
-    # against a known username). The IP bucket goes first (#146) so
-    # once it rejects, a flood stops inserting fresh username keys
-    # into the other buckets. 0 disables a bucket.
+    # Per-IP buckets (#94), checked before the password: per IP
+    # across accounts (spraying) and per IP+account. The IP bucket
+    # goes first (#146) so once it rejects, a flood stops inserting
+    # fresh username keys into the other bucket. 0 disables a bucket.
+    # These only ever throttle the address making the attempts, so
+    # they cannot lock the account owner out from their own address.
     _rate_limit(
         'login-ip', client_ip,
         _env_int('LOGIN_IP_RATE_LIMIT_PER_MINUTE', 100), 60)
     _rate_limit(
         'login', '%s:%s' % (client_ip, normalized),
         _env_int('LOGIN_RATE_LIMIT_PER_MINUTE', 20), 60)
-    _rate_limit(
-        'login-account', normalized,
-        _env_int('LOGIN_ACCOUNT_RATE_LIMIT_PER_MINUTE', 30), 60)
     user = get_user_by_username(normalized)
     password_hash = user.password_hash if user else _DUMMY_HASH
+    account_limit = _env_int(
+        'LOGIN_ACCOUNT_RATE_LIMIT_PER_MINUTE', 30)
     if not check_password_hash(password_hash, password) \
             or user is None or not user.is_active:
+        # Per-account bucket (GHSA-579m-cx82-74gj): failures only,
+        # recorded after the password check, never a pre-check. The
+        # old shape counted every attempt keyed on the username
+        # alone and rejected before verifying, so ~30 junk logins a
+        # minute from anywhere hard-blocked the owner's correct
+        # password indefinitely. Now a correct password always gets
+        # through (and clears the bucket below); failed attempts
+        # past the limit get a progressive Retry-After (1, 2, 4, ...
+        # capped at the 60s window) instead of a plain 401. The
+        # bucket is recorded for unknown usernames too, so the
+        # 401/429 shape does not reveal which usernames exist.
+        failures = record_rate_limit(
+            'login-account', normalized, account_limit, 60)
+        if account_limit > 0 and failures > account_limit:
+            excess = failures - account_limit
+            raise AuthError(
+                'too many requests, try again later', status=429,
+                retry_after=min(60, 2 ** min(excess - 1, 6)))
         raise AuthError('invalid username or password', status=401)
+    clear_rate_limit(
+        'login-account', normalized, account_limit, 60)
     return user, token_for(user)
 
 

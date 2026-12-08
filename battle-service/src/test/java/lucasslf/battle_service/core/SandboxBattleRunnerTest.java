@@ -834,6 +834,100 @@ class SandboxBattleRunnerTest {
     }
 
     /**
+     * F2 / GHSA-569m-fg9g-3mh7: heap exhaustion is named
+     * heap_exhaustion and charged to the robot behind on
+     * score-so-far (last turn snapshot before the OOM), not
+     * double-forfeited 0-0 and not charged to the robot named
+     * in the robot_error (it may be the victim). Tied/unknown
+     * stays a tracked double forfeit; an invalid recording's
+     * snapshots are not trusted for score-so-far.
+     */
+    @Test
+    void heapExhaustionChargedToRobotBehindOnScoreSoFar(
+            @TempDir Path tempDir) throws Exception {
+        List<String> participants = List.of("test.A", "test.B");
+        Path stderr = tempDir.resolve("stderr.log");
+        Path recording = tempDir.resolve("recording.jsonl");
+        String turn = "{\"type\":\"turn\",\"robots\":["
+                + "{\"name\":\"test.A\",\"score\":120.0},"
+                + "{\"name\":\"test.B\",\"score\":300.0}]}\n";
+        String oomError = "{\"type\":\"robot_error\","
+                + "\"robot\":\"test.B\",\"error\":"
+                + "\"java.lang.OutOfMemoryError: Java heap space\"}\n";
+
+        // Victim B died of OOM while A was behind: A forfeits.
+        Files.writeString(stderr, "some unrelated crash");
+        Files.writeString(recording, turn + oomError);
+        BattleFailureException failure =
+                SandboxBattleRunner.afterStartFailure(
+                        "sandbox_crash", "crashed", stderr, recording,
+                        participants);
+        assertEquals(BattleFailureException.Kind.ROBOT_FAULT,
+                failure.kind());
+        assertEquals(0, failure.faultRobotIndex());
+        assertEquals("heap_exhaustion", failure.reason());
+
+        // Engine thread died of OOM (stderr only): score-so-far
+        // from the last snapshot overall.
+        Files.writeString(stderr,
+                "Exception in thread \"main\" "
+                + "java.lang.OutOfMemoryError: Java heap space");
+        Files.writeString(recording, turn);
+        failure = SandboxBattleRunner.afterStartFailure(
+                "sandbox_crash", "crashed", stderr, recording,
+                participants);
+        assertEquals(0, failure.faultRobotIndex());
+        assertEquals("heap_exhaustion", failure.reason());
+
+        // Tied score-so-far: tracked double forfeit.
+        Files.writeString(stderr, "some unrelated crash");
+        Files.writeString(recording,
+                "{\"type\":\"turn\",\"robots\":["
+                + "{\"name\":\"test.A\",\"score\":100.0},"
+                + "{\"name\":\"test.B\",\"score\":100.0}]}\n"
+                + oomError);
+        failure = SandboxBattleRunner.afterStartFailure(
+                "sandbox_crash", "crashed", stderr, recording,
+                participants);
+        assertEquals(
+                BattleFailureException.Kind.UNATTRIBUTABLE_AFTER_START,
+                failure.kind());
+        assertEquals("heap_exhaustion", failure.reason());
+
+        // No snapshot before the OOM: double forfeit, still named.
+        Files.writeString(recording, oomError + turn);
+        failure = SandboxBattleRunner.afterStartFailure(
+                "sandbox_crash", "crashed", stderr, recording,
+                participants);
+        assertEquals(
+                BattleFailureException.Kind.UNATTRIBUTABLE_AFTER_START,
+                failure.kind());
+        assertEquals("heap_exhaustion", failure.reason());
+
+        // Invalid recording: snapshots untrusted, double forfeit.
+        Files.writeString(recording, turn + oomError);
+        failure = SandboxBattleRunner.afterStartFailure(
+                "invalid_recording", "invalid", stderr, recording,
+                participants);
+        assertEquals(
+                BattleFailureException.Kind.UNATTRIBUTABLE_AFTER_START,
+                failure.kind());
+        assertEquals("heap_exhaustion", failure.reason());
+
+        // No OOM anywhere: unchanged generic double forfeit.
+        Files.writeString(recording, turn);
+        failure = SandboxBattleRunner.afterStartFailure(
+                "sandbox_crash", "crashed", stderr, recording,
+                participants);
+        assertEquals(
+                BattleFailureException.Kind.UNATTRIBUTABLE_AFTER_START,
+                failure.kind());
+        assertEquals("sandbox_crash", failure.reason());
+        assertFalse(SandboxBattleRunner.heapEvidence(
+                stderr, recording, participants).oom());
+    }
+
+    /**
      * Issue #149: structured engine markers attribute sabotage to
      * the culprit alone, mirror pairings included; a shared
      * classname alone names nobody.

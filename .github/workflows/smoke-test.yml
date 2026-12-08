@@ -58,6 +58,12 @@ jobs:
         # must stay byte-identical (#163).
         run: python3 scripts/check-shared-copies.py
 
+      - name: Check battle-engine pin has not drifted
+        # The pinned engine version/SHA-256 is duplicated in the
+        # pom, Dockerfile, CI, CLI template and agent docs (#248);
+        # scripts/fetch-battle-engine.sh is the canonical pin.
+        run: python3 scripts/check-engine-version.py
+
       - name: Check Caddy agent-API allowlist
         # Pins the exact public routes/methods/upstreams/body caps
         # in the Caddyfile; admin/internal endpoints must stay
@@ -210,6 +216,30 @@ jobs:
           jar tf build/battle-engine.jar | grep -qx 'robocode/Robot.class'
           jar tf build/battle-engine.jar | grep -qx 'lucasslf/battle_engine/DemoBattle.class'
 
+      # Issue #246: production battles run on JRE 25
+      # (battle-service/Dockerfile), not the JDK 21 the engine
+      # targets. Re-verify the pinned jar on JDK 25 and diff the
+      # public classes in the engine's allowed JDK packages
+      # against the reviewed snapshot, so a JDK bump that widens
+      # the robot-reachable surface fails here until reviewed.
+      # The smoke job runs the same snapshot check inside the
+      # actual battle-runner image.
+      - name: Set up JDK 25 (production sandbox runtime)
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          java-version: "25"
+          distribution: temurin
+
+      - name: Verify pinned battle-engine on JDK 25
+        run: |
+          java -version
+          jar tf build/battle-engine.jar | grep -qx 'robocode/Robot.class'
+          javac --release 21 -d build/allowed-jdk-packages \
+            scripts/AllowedJdkPackages.java
+          java -cp build/allowed-jdk-packages AllowedJdkPackages \
+            build/battle-engine.jar \
+            scripts/allowed-jdk-packages-jdk25.txt
+
   battle-service-tests:
     name: Battle-service tests
     runs-on: ubuntu-latest
@@ -237,6 +267,20 @@ jobs:
         # Cannot run locally on this project's dev VM: Maven cannot reach
         # Maven Central there (Java HTTP clients are blocked from the
         # egress proxy). CI is the verification for this suite.
+        run: mvn -B -f battle-service/pom.xml test
+
+      # Issue #246: battle-service and its sandbox JVM run on
+      # JRE 25 in production, so the suite must pass there too,
+      # not only on the JDK 21 the code targets. Same job (the
+      # job name is a required status check), second leg.
+      - name: Set up JDK 25 (production runtime)
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          java-version: "25"
+          distribution: temurin
+          cache: maven
+
+      - name: Test battle-service on JDK 25
         run: mvn -B -f battle-service/pom.xml test
 
       - name: Upload JaCoCo coverage report
@@ -271,7 +315,7 @@ jobs:
           distribution: temurin
 
       # No separate battle-service build step: its Dockerfile is
-      # multi-stage and builds the jar itself with Maven on JDK 21.
+      # multi-stage and builds the jar itself with Maven on JDK 25.
       - name: Fetch pinned battle-engine
         run: sh scripts/fetch-battle-engine.sh build/battle-engine.jar
 
@@ -413,6 +457,27 @@ jobs:
         env:
           IMAGE_TAG: ${{ github.sha }}
         run: docker compose up -d --build
+
+      # Issue #246: run the allowed-JDK-packages snapshot check
+      # inside the actual battle-runner image (production JRE 25,
+      # digest-pinned in battle-service/Dockerfile), not just on
+      # CI's JDK 25 -- the image is what robots actually face.
+      # The checker is compiled --release 21 on the host JDK and
+      # mounted read-only; the engine jar is the image's own.
+      - name: Check allowed JDK packages in battle-runner image
+        env:
+          IMAGE_TAG: ${{ github.sha }}
+        run: |
+          mkdir -p build/allowed-jdk-packages
+          javac --release 21 -d build/allowed-jdk-packages \
+            scripts/AllowedJdkPackages.java
+          cp scripts/allowed-jdk-packages-jdk25.txt \
+            build/allowed-jdk-packages/
+          docker run --rm --entrypoint java \
+            -v "$PWD/build/allowed-jdk-packages:/check:ro" \
+            "lucasslf/battle-service:$IMAGE_TAG" \
+            -cp /check AllowedJdkPackages \
+            /battle-engine.jar /check/allowed-jdk-packages-jdk25.txt
 
       - name: Run smoke test
         run: bash scripts/smoke-test.sh

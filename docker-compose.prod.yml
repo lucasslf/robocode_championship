@@ -93,7 +93,10 @@ services:
         security_opt: ["no-new-privileges:true"]
         read_only: true
         tmpfs: [/tmp]
-        mem_limit: 512m
+        # 768m (#247): the jar-scan child process pool lives in this
+        # container alongside the worker; 512m left no headroom for
+        # pool children plus concurrent scrypt logins.
+        mem_limit: 768m
         pids_limit: 256
         restart: unless-stopped
         logging: *default-logging
@@ -122,6 +125,14 @@ services:
             # it via GET /auth/contact-config.
             - SUPPORT_CONTACT=${SUPPORT_CONTACT:-}
             - LOGIN_RATE_LIMIT_PER_MINUTE=${LOGIN_RATE_LIMIT_PER_MINUTE:-20}
+            - LOGIN_IP_RATE_LIMIT_PER_MINUTE=${LOGIN_IP_RATE_LIMIT_PER_MINUTE:-100}
+            # Failed logins per account per minute before failed
+            # attempts get a progressive 429; a correct password is
+            # never blocked by this bucket (GHSA-579m-cx82-74gj).
+            - LOGIN_ACCOUNT_RATE_LIMIT_PER_MINUTE=${LOGIN_ACCOUNT_RATE_LIMIT_PER_MINUTE:-30}
+            # Jar scans run in this many child processes, off the
+            # request threads/GIL (#247); 0 scans in-process.
+            - JAR_SCAN_WORKERS=${JAR_SCAN_WORKERS:-2}
             - REGISTER_RATE_LIMIT_PER_HOUR=${REGISTER_RATE_LIMIT_PER_HOUR:-20}
             - API_KEY_RATE_LIMIT_PER_MINUTE=${API_KEY_RATE_LIMIT_PER_MINUTE:-600}
             # Upload rate limit + per-user quotas (defaults match

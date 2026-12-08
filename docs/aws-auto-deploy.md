@@ -181,3 +181,59 @@ battles continue):
    (`recordings/<battleId>.jsonl.gz`, rejected recordings under
    `quarantine/`).
 5. Rollback: set `RECORDING_STORE=mongo` in `.env` and redeploy.
+
+## Digest-pinned deploys (planned, #248)
+
+Today the host rebuilds every image (`compose up -d --build` in
+`scripts/deploy-host.sh`), so what ships is not byte-for-byte
+what CI built or tested, and Maven/pip/npm dependencies are
+resolved again on the host. The target state is: CI builds the
+images once, pushes them to a registry, and the host deploys
+the exact digests CI produced. This section is the scoped plan;
+it is **not implemented yet** and the host build remains
+load-bearing until every step below lands together.
+
+Already in place (prep): images are tagged per-SHA
+(`IMAGE_TAG=<sha>` in compose), base images are digest-pinned,
+deploys are gated on CI success for the exact SHA, and rollback
+keeps the previous SHA's images on the host.
+
+Remaining work, in order:
+
+1. **Registry choice (owner decision):** GHCR
+   (`ghcr.io/lucasslf/...`, `packages: write` on the build job,
+   host pulls with a read-only token) or ECR (host pulls via its
+   instance role, no stored token; CI pushes via the existing
+   OIDC role with a scoped ECR policy). ECR avoids a long-lived
+   pull credential on the host; GHCR needs no new AWS resources.
+2. **CI build/push job:** after the Smoke test workflow passes
+   for a master SHA, build the four app images
+   (robot-service, championship-service, battle-service, web)
+   with the same Dockerfiles/compose build args, push tagged by
+   SHA, and record the resulting `name@sha256:...` digests as a
+   workflow artifact/output keyed by SHA. Battle-service and
+   battle-runner share one image, as today.
+3. **Deploy by digest:** `deploy.yml` passes the digest set for
+   the SHA to `deploy-host.sh`, which writes a compose override
+   (or env vars consumed by `docker-compose.prod.yml`) pinning
+   each service `image:` to its digest, runs
+   `compose pull` + `compose up -d --no-build`, and keeps the
+   existing backup, deep health check and rollback behaviour
+   unchanged. Rollback redeploys the previous SHA's digest set
+   (still on the host / in the registry), never a rebuild.
+4. **Fail-closed rules:** if the digest set for the target SHA
+   is missing or a pull fails, abort before checkout/compose
+   changes (current stack untouched); never fall back to
+   `--build` silently, or the guarantee is void.
+5. **Retention:** registry lifecycle policy keeping at least
+   the current and previous deployed digest sets (plus a small
+   window for manual rollback), mirroring the on-host image
+   pruning that already exists.
+6. **Verification:** first digest deploy is a no-op redeploy of
+   the current master SHA; confirm `docker compose images`
+   digests match the CI-recorded set, health checks pass, and
+   a forced-failure drill rolls back to the previous digests.
+
+Until then, dependency resolution on the host is the accepted
+risk; the pinned engine jar is checksum-verified on every build
+(`scripts/fetch-battle-engine.sh`) regardless.

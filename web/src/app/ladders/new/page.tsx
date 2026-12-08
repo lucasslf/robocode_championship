@@ -3,6 +3,7 @@ import Link from "next/link";
 
 import { LadderForm, type RobotWithVersions } from "@/components/LadderForm";
 import { listRobots, listVersionsBatch } from "@/lib/api";
+import { errorMessageForCode } from "@/lib/error-codes";
 import { requireUser } from "@/lib/session";
 
 export const metadata: Metadata = { title: "New private ladder" };
@@ -39,7 +40,7 @@ export default async function NewLadderPage({
         battles per pairing, then stops. Only participants can see it.
       </p>
       <LadderForm
-        initialError={error}
+        initialError={errorMessageForCode(error)}
         others={withVersions.filter(({ robot }) => robot.owner_id !== user.id)}
         own={withVersions.filter(({ robot }) => robot.owner_id === user.id)}
         userId={user.id}

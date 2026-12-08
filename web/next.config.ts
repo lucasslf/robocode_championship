@@ -3,8 +3,10 @@ import type { NextConfig } from "next";
 const nextConfig: NextConfig = {
   // Small self-contained server bundle for the Docker image.
   output: "standalone",
-  // Security headers (issue #99). CSP allows self + inline styles/
-  // scripts Next needs; framing denied.
+  // Static security headers (issue #99); framing denied. The
+  // Content-Security-Policy is NOT here: it is nonce-based per
+  // request (issue #249) and set by src/proxy.ts, since headers()
+  // cannot generate nonces.
   async headers() {
     return [{
       source: "/:path*",
@@ -12,8 +14,6 @@ const nextConfig: NextConfig = {
         { key: "X-Content-Type-Options", value: "nosniff" },
         { key: "X-Frame-Options", value: "DENY" },
         { key: "Referrer-Policy", value: "no-referrer" },
-        { key: "Content-Security-Policy",
-          value: "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'" },
       ],
     }];
   },

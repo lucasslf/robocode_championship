@@ -4,6 +4,7 @@ import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 
 import { ApiError, currentUser, type User } from "./api";
+import type { ErrorCode } from "./error-codes";
 import { safeNextPath } from "./next-path";
 
 const COOKIE_NAME = "robocode_session";
@@ -105,6 +106,11 @@ export function errorMessage(error: unknown): string {
   return "Something went wrong. Try again.";
 }
 
-export function withError(path: string, error: unknown): string {
-  return `${path}?error=${encodeURIComponent(errorMessage(error))}`;
+/**
+ * Redirect target carrying an error *code* (issue #250): pages map
+ * it to a fixed message via errorMessageForCode, so no free text —
+ * backend or attacker-crafted — is ever rendered from the URL.
+ */
+export function withError(path: string, code: ErrorCode): string {
+  return `${path}?error=${code}`;
 }

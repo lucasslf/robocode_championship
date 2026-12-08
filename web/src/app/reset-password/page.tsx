@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 
 import { ResetPasswordForm } from "@/components/AuthForms";
+import { errorMessageForCode } from "@/lib/error-codes";
 
 export const metadata: Metadata = { title: "Reset password" };
 
@@ -19,7 +20,7 @@ export default async function ResetPasswordPage({
         Enter the one-time reset token an admin gave you. It expires
         one hour after it was created.
       </p>
-      <ResetPasswordForm initialError={error} />
+      <ResetPasswordForm initialError={errorMessageForCode(error)} />
       <p>
         Remembered it? <Link href="/login">Log in</Link>
       </p>
