@@ -144,6 +144,16 @@ _DENYLIST_CLASSES = frozenset({
     'java/util/Timer',
     'java/util/TimerTask',
     'java/util/stream/StreamSupport',
+    # Gatherers.mapConcurrent (JDK 24+) runs tasks on virtual
+    # threads outside the robot's ThreadGroup, escaping the
+    # per-turn CPU accounting; Gatherer goes too, so a descriptor
+    # naming the gatherer type cannot smuggle one in. The sandbox
+    # runs a newer JDK than the class-version cap, and a class
+    # compiled -source/-target 21 without --release can still
+    # reference these APIs (cross-repo engine advisory
+    # GHSA-97x2-pr5f-f9hp; the engine loader mirrors this).
+    'java/util/stream/Gatherers',
+    'java/util/stream/Gatherer',
     'java/awt/EventQueue',
     'java/lang/Process',
     'java/lang/ProcessBuilder',
@@ -225,7 +235,17 @@ def _is_denied_class(cls):
                                # ForkJoinTask subclasses: fork()
                                # runs them on the pool.
                                'RecursiveTask', 'RecursiveAction',
-                               'CountedCompleter')):
+                               'CountedCompleter',
+                               # SubmissionPublisher.offer() runs
+                               # subscribers on the common pool
+                               # (uncharged on JDK 25, where the
+                               # workers sit in their own group);
+                               # StructuredTaskScope forks virtual
+                               # threads. Both escape the robot
+                               # thread-group CPU accounting
+                               # (GHSA-97x2-pr5f-f9hp).
+                               'SubmissionPublisher',
+                               'StructuredTaskScope')):
             return True
     return False
 

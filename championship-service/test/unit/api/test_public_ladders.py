@@ -715,6 +715,33 @@ class TestScheduler:
             assert opponent['forfeit_reasons'] == [
                 'redelivered_after_start']
 
+    def test_heap_exhaustion_battles_tracked_per_version(self, app):
+        # F2 / GHSA-569m-fg9g-3mh7: heap_exhaustion involvement
+        # is counted per current robot version in robot details
+        # (summary + per opponent), so a version repeatedly
+        # involved in shared-heap deaths is visible.
+        robots = [_robot('A'), _robot('B'), _robot('C')]
+        public_ladders.sync_memberships(robots)
+        producer = FakeProducer()
+        summary = public_ladders.schedule_battles(
+            producer, config=LadderConfig(battles_per_pairing=1),
+            sync=False)
+        by_pair = {frozenset((b['robot_1'], b['robot_2'])): b
+                   for b in summary['battles']}
+        a, b, c = (r['id'] for r in robots)
+        _finish(by_pair[frozenset((a, b))], 0, 0,
+                forfeit_reason='heap_exhaustion')
+        _finish(by_pair[frozenset((a, c))], 750, 250)
+        _finish(by_pair[frozenset((b, c))], 750, 250)
+        details = public_ladders.robot_details('human', a)
+        assert details['summary']['heap_exhaustion_battles'] == 1
+        by_opponent = {o['robot_id']: o
+                       for o in details['opponents']}
+        assert by_opponent[b]['heap_exhaustion_battles'] == 1
+        assert by_opponent[c]['heap_exhaustion_battles'] == 0
+        details_c = public_ladders.robot_details('human', c)
+        assert details_c['summary']['heap_exhaustion_battles'] == 0
+
 
 class TestPromotion:
     def _field(self, count=4):
