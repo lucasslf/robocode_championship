@@ -82,7 +82,10 @@ export default async function HelpPage() {
             faced, out of the other robots in the division (battles
             against the other division do not count toward pairings);
             <strong> battles</strong> counts individual counted battles
-            in the ladder.
+            in the ladder. Robots owned by the same account never
+            fight each other in the public ladders and such battles
+            never count toward APS or pairings, so your own robots
+            are excluded from that denominator.
           </li>
           <li>
             <strong>Provisional</strong> means provisional until faced at
