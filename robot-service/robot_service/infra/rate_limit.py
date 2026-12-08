@@ -7,7 +7,7 @@ must move to a shared store (Redis/DB) or each instance will enforce
 its own separate quota -- that, plus per-worker startup init
 (migrations/sweep/seed in app.py), is why #247's worker increase
 waits on shared state; the GIL stall itself is addressed by moving
-jar scanning to a process pool (infra.scanner) and adding threads.
+CPU-bound work to a process pool and adding threads.
 Limits are configured by environment in the API modules; a limit of
 0 disables that bucket.
 """
