@@ -128,6 +128,21 @@ done
 [ "$FINISHED" = "finished" ] || { echo "private ladder battle never finished"; exit 1; }
 
 echo "== public ladders: schedule and standings =="
+# Same-owner pairings are never scheduled or counted in public
+# ladders (GHSA-3r25-xw3r-mr49), and every smoke robot so far
+# belongs to the admin — so register a second user (via an admin
+# invite) and give them a robot, or the scheduler correctly
+# schedules nothing.
+INVITE_CODE=$($CURL "${AUTH[@]}" -X POST -H 'Content-Type: application/json' \
+  -d '{}' "$ROBOT_URL/auth/invites" | json_field "['invite_code']")
+PLAYER_TOKEN=$($CURL -X POST -H 'Content-Type: application/json' \
+  -d "{\"username\":\"smoke-player\",\"password\":\"smoke-player-password\",\"invite_code\":\"$INVITE_CODE\"}" \
+  "$ROBOT_URL/auth/register" | json_field "['token']")
+PLAYER_ROBOT_ID=$($CURL -H "Authorization: Bearer $PLAYER_TOKEN" \
+  -F "name=SmokeBotC" -F "ai_built=false" \
+  -F "file=@smoke-test/smoke.SmokeBotC_1.0.jar" "$ROBOT_URL/robots/" \
+  | json_field "['id']")
+echo "second owner's robot: $PLAYER_ROBOT_ID"
 SCHEDULED=$($CURL "${AUTH[@]}" -X POST -H 'Content-Type: application/json' \
   -d '{"limit":1}' "$CHAMP_URL/public-ladders/schedule" | json_field "['scheduled']")
 echo "scheduled public ladder battles: $SCHEDULED"
@@ -151,7 +166,7 @@ echo "== visualizer: battle replay page =="
 # briefly in case the summary lags the standings.
 BATTLE_ID=""
 for _ in $(seq 1 30); do
-  for ROBOT_ID in "$ROBOT_A_ID" "$ROBOT_B_ID" "$ROBOT_C_ID"; do
+  for ROBOT_ID in "$ROBOT_A_ID" "$ROBOT_B_ID" "$ROBOT_C_ID" "$PLAYER_ROBOT_ID"; do
     BATTLE_ID=$($CURL "$CHAMP_URL/public-ladders/human/robots/$ROBOT_ID" \
       | python3 -c "import sys,json; print(json.load(sys.stdin)['summary'].get('latest_battle_id') or '')" \
       2>/dev/null || true)

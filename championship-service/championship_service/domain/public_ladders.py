@@ -12,6 +12,14 @@ Battles are tagged with every ladder they count for at schedule time:
 human-vs-human counts for human + mega, AI-vs-AI for AI + mega, cross
 battles for mega only. The scheduler therefore never needs to run the
 same pairing twice for two ladders.
+
+Same-owner pairings never count (GHSA-3r25-xw3r-mr49): an owner's
+feeder robots could recognise their main robot and throw those games,
+inflating its APS. The scheduler does not plan same-owner pairings,
+and already-fought same-owner battles are excluded from APS,
+standings, promotion, robot details and pairing coverage, so
+historical feeder results do not keep counting. Unclaimed robots
+(owner null) are not same-owner with anyone, including each other.
 """
 
 import logging
@@ -117,6 +125,16 @@ def next_promotion_at(state, config):
 
 def ladders_for_robot(ai_built):
     return (LADDER_AI if ai_built else LADDER_HUMAN, LADDER_MEGA)
+
+
+def _same_owner(entry_1, entry_2):
+    """Both robots belong to the same account. Unclaimed robots
+    (owner null/empty) share no owner, so they still pair and
+    count against everyone, including other unclaimed robots."""
+    owner_1 = getattr(entry_1, 'owner_id', None)
+    owner_2 = getattr(entry_2, 'owner_id', None)
+    return bool(owner_1) and bool(owner_2) and \
+        str(owner_1) == str(owner_2)
 
 
 def battle_contexts(primary_ladder, robot_1_ai, robot_2_ai):
@@ -317,6 +335,11 @@ def _counted_battles(ladder, entries_by_robot, records=None,
 
     A battle counts only when both sides' version ids still match the
     memberships, so a new version starts with a clean record.
+    Same-owner battles never count (see module docstring): this is
+    the single filter behind standings/APS, promotion, robot
+    details and linked recordings, so historical feeder results
+    stop counting everywhere at once. Ownership is the memberships'
+    current owner, the same snapshot the scheduler plans from.
     Callers computing several ladders pass one shared records list
     instead of re-querying/re-scanning every finished battle per
     ladder (all_standings, promotion). Without shared records the
@@ -345,6 +368,8 @@ def _counted_battles(ladder, entries_by_robot, records=None,
         if record.robot_1_version_id != entry_1.version_id or \
                 record.robot_2_version_id != entry_2.version_id:
             continue
+        if _same_owner(entry_1, entry_2):
+            continue
         battles.append(record)
     return battles
 
@@ -357,7 +382,10 @@ def ladder_standings(ladder, records=None, entries=None, config=None):
     scored pairing yet (all battles 0-0, e.g. double forfeits —
     see no_score_battles). Pairings, coverage and the provisional
     flag count only opponents currently in the same division (of
-    this ladder); cross-division counted battles (dual counting,
+    this ladder), excluding same-owner division mates from both
+    the faced count and pairings_possible (they are never
+    scheduled or counted, so they must not hold coverage down);
+    cross-division counted battles (dual counting,
     promotion/relegation history) still feed APS/battles but cannot
     inflate pairings past the division size. Rows split `battles`
     into `division_battles` + `cross_division_battles` so the total
@@ -413,6 +441,12 @@ def ladder_standings(ladder, records=None, entries=None, config=None):
                 1 for opponent_id, scores in row['vs'].items()
                 if division_by_robot.get(opponent_id) == division
                 and (scores[0] or 0) + (scores[1] or 0) > 0)
+            # Denominator matches what can ever be faced/counted:
+            # division mates owned by someone else (or unclaimed).
+            possible = sum(
+                1 for other in members
+                if other.robot_id != entry.robot_id
+                and not _same_owner(entry, other))
             rows.append({
                 'robot_id': entry.robot_id,
                 'robot_name': entry.robot_name,
@@ -426,7 +460,7 @@ def ladder_standings(ladder, records=None, entries=None, config=None):
                 'division': division,
                 **aps_module.standing_fields(
                     row['vs'], row['battles'], row['total_score'],
-                    possible=len(members) - 1,
+                    possible=possible,
                     pairings=division_pairings,
                     no_score_battles=row['no_score_battles'],
                     scored_division_pairings=(
@@ -534,6 +568,7 @@ def robot_details(ladder, robot_id):
             'own_bullet_damage': 0.0, 'opponent_bullet_damage': 0.0,
             'no_score_battles': 0, 'forfeits': 0,
             'opponent_forfeits': 0, 'forfeit_reasons': set(),
+            'heap_exhaustion_battles': 0,
             'latest_battle_at': None, 'latest_battle_id': None,
         })
         row['battles'] += 1
@@ -541,6 +576,19 @@ def robot_details(ladder, robot_id):
             row['no_score_battles'] += 1
         row['own_score'] += own_score or 0
         row['opponent_score'] += opponent_score or 0
+        # Shared-heap exhaustion involvement (F2 /
+        # GHSA-569m-fg9g-3mh7), per current robot version
+        # (counted battles are version-filtered): either side
+        # carrying the heap_exhaustion forfeit reason marks the
+        # battle, so a version repeatedly involved in heap
+        # deaths is visible even when the loss was charged to
+        # the robot behind on score-so-far. Standings stay on
+        # light columns (issue #98); this detail view already
+        # loads the result payloads.
+        if any(isinstance(result, dict)
+               and result.get('forfeit_reason') == 'heap_exhaustion'
+               for result in (own_result, opponent_result)):
+            row['heap_exhaustion_battles'] += 1
         for prefix, result in (('own', own_result),
                                ('opponent', opponent_result)):
             row[f'{prefix}_survival'] += (
@@ -606,6 +654,7 @@ def robot_details(ladder, robot_id):
             'forfeits': row['forfeits'],
             'opponent_forfeits': row['opponent_forfeits'],
             'forfeit_reasons': sorted(row['forfeit_reasons']),
+            'heap_exhaustion_battles': row['heap_exhaustion_battles'],
             'latest_battle_at': _iso(row['latest_battle_at']),
             'latest_battle_id': row['latest_battle_id'],
             'opponent_aps': opponent.get('aps'),
@@ -638,6 +687,9 @@ def robot_details(ladder, robot_id):
             'bullet_damage': mean_share('bullet_damage'),
             'latest_battle_at': _iso(latest_battle_at),
             'latest_battle_id': latest_battle_id,
+            'heap_exhaustion_battles': sum(
+                row['heap_exhaustion_battles']
+                for row in opponents.values()),
         },
         'opponents': opponent_rows,
     }
@@ -721,6 +773,11 @@ def _pairing_counts_by_ladder(memberships):
             if record.robot_1_version_id != entry_1.version_id or \
                     record.robot_2_version_id != entry_2.version_id:
                 continue
+            if _same_owner(entry_1, entry_2):
+                # Never scheduled again and never counted; a
+                # leftover same-owner battle must not inflate
+                # pairing counts or per-robot scheduler load.
+                continue
             # One finished 0-0 battle does not satisfy the pairing:
             # infra double-forfeits (e.g. invalid_recording) would
             # otherwise leave it permanently unscored at low
@@ -785,13 +842,23 @@ def plan_battles(config, limit):
             # Plain ids alongside entries: the scan below runs per
             # planned battle, and SQLAlchemy attribute access on
             # every pairing dominated the profile.
+            # Same-owner pairings are never scheduled: feeder
+            # robots must not get games against their owner's
+            # main robot at all (and they would not count).
             pairings = [(entry_1.robot_id, entry_2.robot_id,
                          entry_1, entry_2)
-                        for entry_1, entry_2 in combinations(members, 2)]
+                        for entry_1, entry_2 in combinations(members, 2)
+                        if not _same_owner(entry_1, entry_2)]
             if not pairings:
                 continue
             faced = {entry.robot_id: 0 for entry in members}
+            # Per-robot denominator: division mates it can ever
+            # face, i.e. excluding its owner's other robots.
+            opponents_possible = {entry.robot_id: 0
+                                  for entry in members}
             for id_1, id_2, _, _ in pairings:
+                opponents_possible[id_1] += 1
+                opponents_possible[id_2] += 1
                 if counts[ladder].get((id_1, id_2), 0) > 0:
                     faced[id_1] += 1
                     faced[id_2] += 1
@@ -801,7 +868,7 @@ def plan_battles(config, limit):
                 'division_index': division_index,
                 'pairings': pairings,
                 'possible': len(pairings),
-                'opponents_possible': len(members) - 1,
+                'opponents_possible': opponents_possible,
                 'faced': faced,
                 'load_sum': sum(
                     counts[ladder].get((id_1, id_2), 0)
@@ -824,9 +891,13 @@ def plan_battles(config, limit):
                 loads = robot_loads[ladder]
                 degree = (loads.get(id_1, 0) + loads.get(id_2, 0),
                           max(loads.get(id_1, 0), loads.get(id_2, 0)))
-                coverage = min(data['faced'][id_1],
-                               data['faced'][id_2]) / \
-                    data['opponents_possible']
+                # Both robots appear in this pairing, so each
+                # has at least one possible opponent.
+                coverage = min(
+                    data['faced'][id_1]
+                    / data['opponents_possible'][id_1],
+                    data['faced'][id_2]
+                    / data['opponents_possible'][id_2])
                 key = (count, coverage, load,
                        data['division_index'], degree, pairing)
                 if best is None or key < best[0]:
