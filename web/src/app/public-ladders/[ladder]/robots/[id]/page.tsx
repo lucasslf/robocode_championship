@@ -8,6 +8,7 @@ import { ResponsiveTable } from "@/components/ResponsiveTable";
 import { shouldShowAiMarkers } from "@/lib/ai-marker";
 import { ApiError, getPublicLadderRobotDetails } from "@/lib/api";
 import { attributionLabel } from "@/lib/attribution";
+import { describeBattleSplit } from "@/lib/battles";
 import { formatUtc } from "@/lib/format-time";
 
 export const metadata: Metadata = { title: "Robot standings detail" };
@@ -115,7 +116,7 @@ export default async function PublicLadderRobotPage({
             </tr>
             <tr>
               <th scope="row">Battles</th>
-              <td>{robot.battles}</td>
+              <td>{describeBattleSplit(robot)}</td>
             </tr>
             {(robot.no_score_battles ?? 0) > 0 ? (
               <tr>
@@ -186,7 +187,15 @@ export default async function PublicLadderRobotPage({
               forfeits) give no APS.
             </dd>
             <dt>Battles</dt>
-            <dd>Individual counted battles fought in this ladder.</dd>
+            <dd>
+              Individual counted battles fought in this ladder,
+              split into division battles (against current-division
+              opponents, lining up with pairings) plus
+              cross-division battles (dual-counted or
+              promotion/relegation history, still feeding APS). The
+              scheduler caps battles per pairing at 10, so 110
+              division battles across 11 pairings is expected.
+            </dd>
             <dt>Total score</dt>
             <dd>
               Raw accumulated battle score. APS, not total score, drives

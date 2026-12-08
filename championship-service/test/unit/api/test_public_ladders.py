@@ -561,6 +561,9 @@ class TestScheduler:
         assert row_a['pairings_possible'] == 4
         assert row_a['coverage'] == 0.5
         assert row_a['aps'] == 75.0 and row_a['battles'] == 5
+        # Split lines up with pairings: 2 division + 3 cross.
+        assert row_a['division_battles'] == 2
+        assert row_a['cross_division_battles'] == 3
         assert row_a['rank_score'] == 62.5
         assert row_a['provisional'] is False
         # B faced only A in its division: under half, provisional.
@@ -575,6 +578,9 @@ class TestScheduler:
         assert row_f['pairings_possible'] == 2
         assert row_f['coverage'] == 0.0
         assert row_f['aps'] == 25.0 and row_f['rank_score'] == 50.0
+        assert row_f['battles'] == 1
+        assert row_f['division_battles'] == 0
+        assert row_f['cross_division_battles'] == 1
         assert row_f['provisional'] is True
         # In mega everyone is still access, so all 5 opponents are
         # division opponents there.
@@ -583,6 +589,8 @@ class TestScheduler:
                       if r['robot_id'] == a)
         assert mega_a['pairings'] == 5
         assert mega_a['pairings_possible'] == 7
+        assert mega_a['division_battles'] == 5
+        assert mega_a['cross_division_battles'] == 0
 
     def test_robot_details_opponent_breakdown(self, app):
         robots = [_robot('A'), _robot('B'), _robot('C')]

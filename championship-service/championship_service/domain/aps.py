@@ -31,7 +31,12 @@ disagree. Rules:
   reset when it changes division; those battles just cannot inflate
   its division pairing coverage (previously an access robot could
   show e.g. 10/8 pairings and lose its provisional flag without
-  facing half its division).
+  facing half its division). `division_battles` (vs current-division
+  opponents, lining up with pairings) plus
+  `cross_division_battles` (the rest) split `battles` so the total
+  never reads as unexplained next to pairings; the scheduler caps
+  battles per pairing (10 by default), so e.g. 110 division battles
+  across 11 pairings is the cap working, not a rerun loop.
 """
 
 PROVISIONAL_COVERAGE = 0.5
@@ -84,7 +89,8 @@ def is_provisional(aps, pairings, possible):
 
 
 def standing_fields(vs, battles, total_score, possible, pairings=None,
-                    no_score_battles=0, scored_division_pairings=None):
+                    no_score_battles=0, scored_division_pairings=None,
+                    division_battles=None):
     """APS/coverage fields shared by every standings row.
 
     `vs` covers every counted opponent (it drives APS), while
@@ -93,6 +99,12 @@ def standing_fields(vs, battles, total_score, possible, pairings=None,
     divisions (private ladders) omit `pairings` and every opponent
     counts. Pairings are clamped to [0, possible] so the displayed
     x/(n-1) can never exceed its denominator.
+
+    `division_battles` splits `battles` into battles vs
+    current-division opponents (the ones pairings counts) and
+    `cross_division_battles` (dual-counted / promotion history);
+    callers with no divisions omit it and every battle is a
+    division battle. APS still covers all of them either way.
 
     `scored_pairings` counts the defined (non-0-0) pairings in
     `vs` — like APS it covers cross-division opponents too — and
@@ -113,6 +125,10 @@ def standing_fields(vs, battles, total_score, possible, pairings=None,
         # every faced pairing scored (public ladders pass the
         # exact scored count).
         scored_division_pairings = pairings
+    battles = max(0, battles)
+    if division_battles is None:
+        division_battles = battles
+    division_battles = max(0, min(division_battles, battles))
     pairings = max(0, min(pairings, possible))
     scored_division_pairings = max(
         0, min(scored_division_pairings, pairings))
@@ -134,6 +150,8 @@ def standing_fields(vs, battles, total_score, possible, pairings=None,
         'no_score_pairings': len(vs) - scored_pairings,
         'no_score_battles': max(0, no_score_battles),
         'battles': battles,
+        'division_battles': division_battles,
+        'cross_division_battles': battles - division_battles,
         'total_score': total_score,
         'provisional': is_provisional(
             aps, scored_division_pairings, possible),

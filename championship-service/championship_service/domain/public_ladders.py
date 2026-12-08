@@ -342,7 +342,10 @@ def ladder_standings(ladder, records=None, entries=None):
     flag count only opponents currently in the same division (of
     this ladder); cross-division counted battles (dual counting,
     promotion/relegation history) still feed APS/battles but cannot
-    inflate pairings past the division size.
+    inflate pairings past the division size. Rows split `battles`
+    into `division_battles` + `cross_division_battles` so the total
+    lines up with pairings (scheduler cap: 10 battles per pairing
+    by default, so 110 across 11 pairings is expected).
     """
     all_entries = (entries if entries is not None
                    else _entries(ladder, active_only=False))
@@ -350,7 +353,10 @@ def ladder_standings(ladder, records=None, entries=None):
     active = [entry for entry in all_entries if entry.active]
     battles = _counted_battles(ladder, by_robot, records=records)
 
-    stats = {entry.robot_id: {'battles': 0, 'total_score': 0, 'vs': {},
+    division_by_robot = {entry.robot_id: entry.division
+                         for entry in active}
+    stats = {entry.robot_id: {'battles': 0, 'division_battles': 0,
+                              'total_score': 0, 'vs': {},
                               'no_score_battles': 0}
              for entry in active}
     for battle in battles:
@@ -364,6 +370,9 @@ def ladder_standings(ladder, records=None, entries=None):
                 continue
             row = stats[robot_id]
             row['battles'] += 1
+            if division_by_robot.get(opponent_id) == \
+                    division_by_robot[robot_id]:
+                row['division_battles'] += 1
             if not (own or 0) and not (opponent or 0):
                 # Finished 0-0: a double forfeit (or, vanishingly
                 # rarely, a fought shutout both ways). Counted so
@@ -374,8 +383,6 @@ def ladder_standings(ladder, records=None, entries=None):
             versus[0] += own or 0
             versus[1] += opponent or 0
 
-    division_by_robot = {entry.robot_id: entry.division
-                         for entry in active}
     divisions = {}
     for division in DIVISIONS:
         members = [e for e in active if e.division == division]
@@ -406,7 +413,8 @@ def ladder_standings(ladder, records=None, entries=None):
                     pairings=division_pairings,
                     no_score_battles=row['no_score_battles'],
                     scored_division_pairings=(
-                        scored_division_pairings)),
+                        scored_division_pairings),
+                    division_battles=row['division_battles']),
             })
         rows.sort(key=aps_module.sort_key)
         # Unscored rows (aps/rank_score null) are unranked: rank

@@ -1,4 +1,5 @@
 import type { PublicLadders } from "./api";
+import { battleSplit, describeBattleSplit } from "./battles.ts";
 
 export type RobotLadderStatus = {
   ladder: string;
@@ -9,6 +10,8 @@ export type RobotLadderStatus = {
   aps: number | null;
   rankScore: number | null;
   battles: number;
+  divisionBattles: number;
+  crossDivisionBattles: number;
   noScoreBattles: number;
   opponentsFaced: number;
   opponentsTotal: number;
@@ -35,6 +38,8 @@ export function robotLadderStatuses(
           aps: row.aps,
           rankScore: row.rank_score,
           battles: row.battles,
+          divisionBattles: battleSplit(row).division,
+          crossDivisionBattles: battleSplit(row).crossDivision,
           noScoreBattles: row.no_score_battles ?? 0,
           opponentsFaced: row.pairings,
           opponentsTotal: row.pairings_possible,
@@ -59,7 +64,11 @@ export function describeStatus(status: RobotLadderStatus): string {
   const progress =
     status.battles === 0
       ? "no battles yet — battles are scheduled automatically"
-      : `${status.battles} battle${status.battles === 1 ? "" : "s"}, ` +
+      : `${describeBattleSplit({
+          battles: status.battles,
+          division_battles: status.divisionBattles,
+          cross_division_battles: status.crossDivisionBattles,
+        })}, ` +
         `faced ${status.opponentsFaced}/${status.opponentsTotal} opponents`;
   const provisional = status.provisional ? " · provisional" : "";
   // Battles fought but none scored (all 0-0, e.g. double

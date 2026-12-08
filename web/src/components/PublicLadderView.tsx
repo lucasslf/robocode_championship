@@ -3,6 +3,7 @@ import Link from "next/link";
 import type { PublicLadder, PublicLadderStanding } from "@/lib/api";
 import { shouldShowAiMarkers } from "@/lib/ai-marker";
 import { attributionLabel } from "@/lib/attribution";
+import { describeBattleSplit, formatBattleSplit } from "@/lib/battles";
 
 import { AiBuiltMarker } from "./AiBuiltMarker";
 import { EmptyState } from "./PageState";
@@ -139,7 +140,15 @@ function DivisionTable({
                   <td className="num">
                     {row.pairings}/{row.pairings_possible}
                   </td>
-                  <td className="num">{row.battles}</td>
+                  <td
+                    className="num"
+                    title={`${describeBattleSplit(row)}; division battles line up with pairings, cross-division battles are dual-counted/promotion history and still feed APS`}
+                  >
+                    {formatBattleSplit(row)}
+                    <span className="visually-hidden">
+                      {` (${describeBattleSplit(row)})`}
+                    </span>
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -210,7 +219,16 @@ export function PublicLadderView({
             APS yet, however many opponents it has faced.
           </dd>
           <dt>Battles</dt>
-          <dd>Individual counted battles fought in this ladder.</dd>
+          <dd>
+            Individual counted battles fought in this ladder, shown
+            as division battles + cross-division battles (for
+            example 28+147). Division battles are against
+            current-division opponents and line up with pairings;
+            cross-division battles are dual-counted or
+            promotion/relegation history and still feed APS. The
+            scheduler caps battles per pairing at 10, so 110
+            division battles across 11 pairings is expected.
+          </dd>
           {markers ? (
             <>
               <dt>

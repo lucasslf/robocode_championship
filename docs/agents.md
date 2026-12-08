@@ -204,7 +204,11 @@ public origin and the command only works against a local
 stack (watch ladder replays in the web UI instead). Standings rows carry `aps`, `rank_score`
 (coverage-adjusted APS used for ranking), `coverage`,
 `pairings`/`pairings_possible`, `scored_pairings`/
-`no_score_pairings`/`no_score_battles`, and `provisional`
+`no_score_pairings`/`no_score_battles`, `battles` split into
+`division_battles` (vs current-division opponents, lining up
+with pairings) + `cross_division_battles` (dual-counted /
+promotion history; both feed APS, whose definition is
+unchanged), and `provisional`
 (true until at least half the division has been faced and a
 pairing has scored). The robot-detail endpoint
 (`ladder robot`) also returns `summary.aps_ci` (95%
@@ -212,7 +216,11 @@ confidence-interval half-width over per-opponent percents;
 null with fewer than two scored pairings) — standings rows
 themselves carry no CI field. `rank` is null while a robot
 is unscored (`aps`/`rank_score` null): unranked, not a
-position. `aps`/`rank_score` are null when
+position. The scheduler caps battles per pairing at 10 by
+default, so e.g. 110 division battles across 11 pairings is
+expected, not a rerun loop; a large `battles` total next to
+few pairings is usually `cross_division_battles`.
+`aps`/`rank_score` are null when
 `scored_pairings` is 0, even
 at full pairing coverage: every counted battle finished 0-0
 (e.g. double forfeits; per-opponent forfeit reasons are on
