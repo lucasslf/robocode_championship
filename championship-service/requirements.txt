@@ -13,7 +13,7 @@ cffi==2.1.1 ; platform_python_implementation != 'PyPy'
     # via cryptography
 click==8.5.1
     # via flask
-cryptography==51.0.0
+cryptography==51.0.1
     # via -r /tmp/direct-requirements.txt
 flask==3.1.3
     # via
@@ -43,7 +43,7 @@ pycparser==3.12 ; implementation_name != 'PyPy' and platform_python_implementati
     # via cffi
 pymysql==1.2.4
     # via -r /tmp/direct-requirements.txt
-sqlalchemy==2.1.9
+sqlalchemy==2.1.10
     # via
     #   -r /tmp/direct-requirements.txt
     #   alembic
