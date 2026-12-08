@@ -231,7 +231,7 @@ jobs:
           sh scripts/fetch-battle-engine.sh build/battle-engine.jar
           mvn -B install:install-file -Dfile=build/battle-engine.jar \
             -DgroupId=lucasslf -DartifactId=battle-engine \
-            -Dversion=1.1.1 -Dpackaging=jar -DgeneratePom=true
+            -Dversion=1.1.2 -Dpackaging=jar -DgeneratePom=true
 
       - name: Test battle-service
         # Cannot run locally on this project's dev VM: Maven cannot reach
