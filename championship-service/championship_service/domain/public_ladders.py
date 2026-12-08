@@ -568,6 +568,7 @@ def robot_details(ladder, robot_id):
             'own_bullet_damage': 0.0, 'opponent_bullet_damage': 0.0,
             'no_score_battles': 0, 'forfeits': 0,
             'opponent_forfeits': 0, 'forfeit_reasons': set(),
+            'heap_exhaustion_battles': 0,
             'latest_battle_at': None, 'latest_battle_id': None,
         })
         row['battles'] += 1
@@ -575,6 +576,19 @@ def robot_details(ladder, robot_id):
             row['no_score_battles'] += 1
         row['own_score'] += own_score or 0
         row['opponent_score'] += opponent_score or 0
+        # Shared-heap exhaustion involvement (F2 /
+        # GHSA-569m-fg9g-3mh7), per current robot version
+        # (counted battles are version-filtered): either side
+        # carrying the heap_exhaustion forfeit reason marks the
+        # battle, so a version repeatedly involved in heap
+        # deaths is visible even when the loss was charged to
+        # the robot behind on score-so-far. Standings stay on
+        # light columns (issue #98); this detail view already
+        # loads the result payloads.
+        if any(isinstance(result, dict)
+               and result.get('forfeit_reason') == 'heap_exhaustion'
+               for result in (own_result, opponent_result)):
+            row['heap_exhaustion_battles'] += 1
         for prefix, result in (('own', own_result),
                                ('opponent', opponent_result)):
             row[f'{prefix}_survival'] += (
@@ -640,6 +654,7 @@ def robot_details(ladder, robot_id):
             'forfeits': row['forfeits'],
             'opponent_forfeits': row['opponent_forfeits'],
             'forfeit_reasons': sorted(row['forfeit_reasons']),
+            'heap_exhaustion_battles': row['heap_exhaustion_battles'],
             'latest_battle_at': _iso(row['latest_battle_at']),
             'latest_battle_id': row['latest_battle_id'],
             'opponent_aps': opponent.get('aps'),
@@ -672,6 +687,9 @@ def robot_details(ladder, robot_id):
             'bullet_damage': mean_share('bullet_damage'),
             'latest_battle_at': _iso(latest_battle_at),
             'latest_battle_id': latest_battle_id,
+            'heap_exhaustion_battles': sum(
+                row['heap_exhaustion_battles']
+                for row in opponents.values()),
         },
         'opponents': opponent_rows,
     }
