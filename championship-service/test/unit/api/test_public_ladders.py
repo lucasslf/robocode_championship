@@ -716,6 +716,140 @@ class TestScheduler:
                 'redelivered_after_start']
 
 
+class TestSameOwnerPairings:
+    """GHSA-3r25-xw3r-mr49: same-owner feeder robots must not be
+    scheduled against their owner's main robot, and already-fought
+    same-owner battles must not count toward APS/standings/
+    promotion/coverage. Unclaimed robots (owner null) pair and
+    count normally, including against each other."""
+
+    def _field(self, feeders=2):
+        owner = str(uuid4())
+        main = _robot('Main')
+        main['owner_id'] = owner
+        feeder_robots = []
+        for index in range(feeders):
+            feeder = _robot(f'Feeder{index}')
+            feeder['owner_id'] = owner
+            feeder_robots.append(feeder)
+        rival = _robot('Rival')
+        robots = [main, *feeder_robots, rival]
+        public_ladders.sync_memberships(robots)
+        return main, feeder_robots, rival
+
+    def _record(self, robot_1, robot_2, score_1, score_2):
+        battle_id = str(uuid4())
+        now = public_ladders._utcnow()
+        db.session.add(results.BattleResultRecord(
+            battle_id=battle_id, championship_id=str(uuid4()),
+            robot_1=robot_1['id'], robot_2=robot_2['id'],
+            status='finished', score_1=score_1, score_2=score_2,
+            result_1={'score': str(score_1)},
+            result_2={'score': str(score_2)},
+            ladder_contexts=['human', 'mega'],
+            robot_1_version_id=robot_1['active_version_id'],
+            robot_2_version_id=robot_2['active_version_id'],
+            created_at=now, finished_at=now))
+        db.session.commit()
+        return battle_id
+
+    def test_scheduler_never_plans_same_owner_pairings(self, app):
+        main, feeders, rival = self._field()
+        producer = FakeProducer()
+        config = LadderConfig(battles_per_pairing=1,
+                              scheduler_max_pending=100)
+        summary = public_ladders.schedule_battles(
+            producer, config=config, sync=False)
+        # Only the three pairings against the rival (human+mega
+        # dual-counted); the three same-owner pairings among
+        # Main/Feeder0/Feeder1 are never planned.
+        assert summary['scheduled'] == 3
+        own_ids = {main['id'], *(f['id'] for f in feeders)}
+        for battle in summary['battles']:
+            assert rival['id'] in (battle['robot_1'],
+                                   battle['robot_2'])
+            assert not {battle['robot_1'],
+                        battle['robot_2']} <= own_ids
+        # Nothing same-owner left to top up either.
+        again = public_ladders.schedule_battles(
+            producer, config=config, sync=False)
+        assert again['scheduled'] == 0
+
+    def test_historical_feeder_results_do_not_count(self, app):
+        main, feeders, rival = self._field(feeders=3)
+        feeder_battles = [
+            self._record(main, feeder, 1000, 0) for feeder in feeders]
+        rival_battle = self._record(main, rival, 500, 500)
+        rows = {row['robot_id']: row for row in
+                public_ladders.ladder_standings(
+                    'human')['divisions']['access']}
+        # Even against the only honest rival: APS 50, not ~99.9
+        # from three thrown feeder games.
+        row_main = rows[main['id']]
+        assert row_main['aps'] == 50.0
+        assert row_main['battles'] == 1
+        assert row_main['pairings'] == 1
+        # Denominator excludes the owner's other robots: the
+        # rival is the only division opponent Main can ever face.
+        assert row_main['pairings_possible'] == 1
+        assert row_main['coverage'] == 1.0
+        assert row_main['rank_score'] == 50.0
+        assert row_main['provisional'] is False
+        # Feeders have no counted battles; their only possible
+        # opponent is likewise the rival.
+        for feeder in feeders:
+            row = rows[feeder['id']]
+            assert row['aps'] is None and row['battles'] == 0
+            assert row['pairings_possible'] == 1
+        assert rows[rival['id']]['pairings_possible'] == 4
+        # Mega applies the same exclusion (dual-counted battles).
+        mega = {row['robot_id']: row for row in
+                public_ladders.ladder_standings(
+                    'mega')['divisions']['access']}
+        assert mega[main['id']]['aps'] == 50.0
+        assert mega[main['id']]['pairings_possible'] == 1
+        # Robot details and Watch-link retention agree: feeders
+        # are not opponents and their recordings are not linked.
+        details = public_ladders.robot_details('human', main['id'])
+        assert [o['robot_id'] for o in details['opponents']] == [
+            rival['id']]
+        linked = public_ladders.linked_recording_battle_ids()
+        assert rival_battle in linked
+        assert not set(feeder_battles) & set(linked)
+
+    def test_feeder_results_do_not_promote(self, app):
+        main, feeders, rival = self._field(feeders=3)
+        for feeder in feeders:
+            self._record(main, feeder, 1000, 0)
+        # Main honestly loses to the rival; counting the thrown
+        # feeder games would promote Main instead.
+        self._record(main, rival, 400, 600)
+        result = public_ladders.run_promotion(
+            config=LadderConfig(main_cap=1, promotion_count=1),
+            force=True, sync=False)
+        human = [c for c in result['changes']
+                 if c['ladder'] == 'human' and c['to'] == 'main']
+        assert [c['robot_id'] for c in human] == [rival['id']]
+
+    def test_unclaimed_robots_are_not_same_owner(self, app):
+        robots = [_robot('LegacyA'), _robot('LegacyB')]
+        for robot in robots:
+            robot['owner_id'] = None
+            robot['owner_username'] = None
+        public_ladders.sync_memberships(robots)
+        producer = FakeProducer()
+        summary = public_ladders.schedule_battles(
+            producer, config=LadderConfig(battles_per_pairing=1),
+            sync=False)
+        assert summary['scheduled'] == 1
+        _finish(summary['battles'][0], 750, 250)
+        rows = public_ladders.ladder_standings(
+            'human')['divisions']['access']
+        assert sorted(row['aps'] for row in rows) == [25.0, 75.0]
+        assert all(row['pairings_possible'] == 1 for row in rows)
+        assert all(row['battles'] == 1 for row in rows)
+
+
 class TestPromotion:
     def _field(self, count=4):
         robots = [_robot(f'H{i}') for i in range(count)]
