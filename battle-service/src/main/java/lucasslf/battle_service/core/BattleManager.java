@@ -870,6 +870,18 @@ public class BattleManager {
                             String.valueOf(e.getMessage())),
                     onTerminalSignalSent);
             return;
+        } catch (OutOfMemoryError e) {
+            // Shared-heap exhaustion (F2): no score-so-far is
+            // known in-process, so a tracked double forfeit —
+            // and the Error must not escape and kill the
+            // battle-service thread.
+            handleBattleFailure(battle, robot1, robot2,
+                    battleConfig.rounds(),
+                    BattleFailureException.unattributable(
+                            SandboxBattleRunner.HEAP_EXHAUSTION_REASON,
+                            String.valueOf(e.getMessage())),
+                    onTerminalSignalSent);
+            return;
         } catch (IOException | RuntimeException e) {
             // Anything else after start is a double forfeit.
             // Never void.
