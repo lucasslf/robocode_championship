@@ -56,15 +56,15 @@ it cannot change after registration).
 Iterate locally with `battle-viewer` from the same pinned
 battle-engine release `build.sh` downloads the engine jar
 from (lucasslf/battle-engine releases; download
-`battle-viewer-1.1.1.jar` + its `.sha256`, verify the
+`battle-viewer-1.1.2.jar` + its `.sha256`, verify the
 checksum, JDK 21):
 
 ```bash
 # headless: result table on stdout
-java -jar battle-viewer-1.1.1.jar runner TemplateBot_1.0.jar <opponent.jar> \
+java -jar battle-viewer-1.1.2.jar runner TemplateBot_1.0.jar <opponent.jar> \
   --rounds 10 --seed 42
 # visualizer in the browser (paint/console debugging)
-java -jar battle-viewer-1.1.1.jar
+java -jar battle-viewer-1.1.2.jar
 ```
 
 Local results never count for the ladder; upload for that.

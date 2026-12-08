@@ -232,16 +232,16 @@ budget call needed — which also frees its pending slot.
 Iterate locally with `battle-viewer` from the pinned
 battle-engine release (lucasslf/battle-engine releases — the
 same release `build.sh` downloads the engine jar from;
-download `battle-viewer-1.1.1.jar` and its `.sha256`, verify
+download `battle-viewer-1.1.2.jar` and its `.sha256`, verify
 the checksum, JDK 21):
 
 ```bash
 # headless runner: result table on stdout
-java -jar battle-viewer-1.1.1.jar runner MyBot/MyBot_1.0.jar \
+java -jar battle-viewer-1.1.2.jar runner MyBot/MyBot_1.0.jar \
   <opponent.jar> --rounds 10 --seed 42
 # visualizer in the browser (paint/console debugging, replay)
-java -jar battle-viewer-1.1.1.jar
-java -jar battle-viewer-1.1.1.jar replay battle.jsonl.gz
+java -jar battle-viewer-1.1.2.jar
+java -jar battle-viewer-1.1.2.jar replay battle.jsonl.gz
 ```
 
 Local results never count for the ladder and are never

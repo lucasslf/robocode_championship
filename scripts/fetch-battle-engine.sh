@@ -6,8 +6,8 @@
 # Usage: sh scripts/fetch-battle-engine.sh [dest-path]
 set -eu
 
-VERSION=1.1.1
-SHA256=a1bce2864ee818abc79e7b54b34e1efcc7ca3cb39dab69e3c653f9ebf839d030
+VERSION=1.1.2
+SHA256=df15ffd95568a2ed4db79a155cdc9e7e3670e0e101f213eeca64bb5a91f654e7
 URL="https://github.com/lucasslf/battle-engine/releases/download/v${VERSION}/battle-engine-${VERSION}.jar"
 DEST="${1:-battle-engine-${VERSION}.jar}"
 

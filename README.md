@@ -400,7 +400,7 @@ python -m pytest cli/test -q
 # Battle-service unit tests need the pinned engine jar installed first
 sh scripts/fetch-battle-engine.sh build/battle-engine.jar
 mvn -B install:install-file -Dfile=build/battle-engine.jar \
-  -DgroupId=lucasslf -DartifactId=battle-engine -Dversion=1.1.1 \
+  -DgroupId=lucasslf -DartifactId=battle-engine -Dversion=1.1.2 \
   -Dpackaging=jar -DgeneratePom=true
 mvn -B -f battle-service/pom.xml test
 ```
