@@ -466,6 +466,58 @@ class TestScanRobotJar:
             scan_robot_jar(Unseekable())
 
 
+class TestScanProcessPool:
+    """#247: scan_robot_jar runs in a bounded child-process pool."""
+
+    def test_clean_and_malicious_via_pool(self, monkeypatch):
+        monkeypatch.delenv('JAR_SCAN_WORKERS', raising=False)
+        scan_robot_jar(_file_storage(
+            _jar_bytes('BenignUtilRobot.jar'), 'benign.jar'))
+        with pytest.raises(RejectedJarError, match='java/net/Socket'):
+            scan_robot_jar(_file_storage(
+                _jar_bytes('NetworkRobot.jar'), 'evil.jar'))
+
+    def test_zero_workers_scans_in_process(self, monkeypatch):
+        monkeypatch.setenv('JAR_SCAN_WORKERS', '0')
+
+        def _no_pool(workers):
+            raise AssertionError('pool must not be created')
+
+        monkeypatch.setattr(scanner_module, '_get_scan_pool', _no_pool)
+        scan_robot_jar(_file_storage(
+            _jar_bytes('BenignUtilRobot.jar'), 'benign.jar'))
+
+    def test_full_queue_raises_busy(self, monkeypatch):
+        import threading
+        monkeypatch.setenv('JAR_SCAN_WORKERS', '1')
+        slots = threading.BoundedSemaphore(1)
+        assert slots.acquire(blocking=False)
+        monkeypatch.setattr(scanner_module, '_scan_pool', object())
+        monkeypatch.setattr(scanner_module, '_scan_slots', slots)
+        with pytest.raises(scanner_module.ScanBusyError):
+            scan_robot_jar(_file_storage(
+                _jar_bytes('BenignUtilRobot.jar'), 'benign.jar'))
+
+    def test_timeout_raises_and_fails_closed(self, monkeypatch):
+        import threading
+        from concurrent.futures import Future
+        monkeypatch.setenv('JAR_SCAN_WORKERS', '1')
+        monkeypatch.setenv('JAR_SCAN_TIMEOUT_SECONDS', '0.01')
+
+        class _NeverDonePool:
+            def submit(self, fn, *args, **kwargs):
+                return Future()  # never completes
+
+        monkeypatch.setattr(
+            scanner_module, '_scan_pool', _NeverDonePool())
+        monkeypatch.setattr(
+            scanner_module, '_scan_slots',
+            threading.BoundedSemaphore(1))
+        with pytest.raises(scanner_module.ScanTimeoutError):
+            scan_robot_jar(_file_storage(
+                _jar_bytes('BenignUtilRobot.jar'), 'benign.jar'))
+
+
 class TestLegacyImportEntryLimit:
 
     def test_mega_bot_entry_count_passes_publicly(self):
