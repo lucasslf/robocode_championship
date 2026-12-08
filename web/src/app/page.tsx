@@ -93,22 +93,31 @@ export default async function HomePage({
               {publicLadders.config.access_rounds} rounds, main battles{" "}
               {publicLadders.config.main_rounds}.
             </p>
+            <p className="standings-meta">
+              {formatUtc(publicLadders.next_promotion_at) ? (
+                <>
+                  <strong>
+                    Next promotion:{" "}
+                    {formatUtc(publicLadders.next_promotion_at)}
+                  </strong>
+                  {new Date(
+                    publicLadders.next_promotion_at as string,
+                  ).getTime() <= Date.now()
+                    ? " (due now; runs on the next scheduler tick)"
+                    : ""}
+                  {formatUtc(publicLadders.last_promotion_at)
+                    ? ` · last promotion ${formatUtc(publicLadders.last_promotion_at)}`
+                    : ""}
+                  .
+                </>
+              ) : (
+                "No promotion has run yet; the promotion clock starts at the first scheduler check."
+              )}
+            </p>
             <p className="muted standings-meta">
               {formatUtc(publicLadders.last_schedule_at)
-                ? `Standings updated ${formatUtc(publicLadders.last_schedule_at)}. `
-                : "No battles scheduled yet. "}
-              {formatUtc(publicLadders.last_promotion_at)
-                ? `Last promotion ${formatUtc(publicLadders.last_promotion_at)}; next promotion around ${formatUtc(
-                    new Date(
-                      new Date(publicLadders.last_promotion_at as string).getTime() +
-                        publicLadders.config.promotion_interval_days *
-                          24 *
-                          60 *
-                          60 *
-                          1000,
-                    ).toISOString(),
-                  )}.`
-                : "No promotion has run yet."}
+                ? `Standings updated ${formatUtc(publicLadders.last_schedule_at)}.`
+                : "No battles scheduled yet."}
             </p>
             <StandingsExplorer
               currentUserId={user?.id ?? null}

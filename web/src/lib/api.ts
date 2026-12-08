@@ -620,6 +620,8 @@ export type PublicLadderStanding = {
 export type PublicLadder = {
   ladder: string;
   name: string;
+  last_promotion_at?: string | null;
+  next_promotion_at?: string | null;
   divisions: {
     main: PublicLadderStanding[];
     access: PublicLadderStanding[];
@@ -636,6 +638,11 @@ export type PublicLadders = {
     battles_per_pairing: number;
   };
   last_promotion_at: string | null;
+  /** last_promotion_at + promotion_interval_days, computed
+   * server-side from the same due time the scheduler gates on.
+   * Null until the promotion clock starts; may be in the past
+   * if due but not yet ticked. Absent on older payloads. */
+  next_promotion_at?: string | null;
   last_schedule_at: string | null;
   ladders: PublicLadder[];
 };
