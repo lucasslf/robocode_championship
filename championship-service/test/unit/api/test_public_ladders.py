@@ -749,8 +749,24 @@ class TestPromotion:
         self._field(2)
         config = LadderConfig(main_cap=1, promotion_count=1,
                               promotion_interval_days=7)
+        # No clock yet: next promotion unknown, not guessed.
+        assert public_ladders.all_standings(
+            config=config)['next_promotion_at'] is None
         first = public_ladders.run_promotion(config=config, sync=False)
         assert first['ran'] is False  # clock starts, no instant promote
+        standings = public_ladders.all_standings(config=config)
+        last = standings['last_promotion_at']
+        assert last is not None
+        # Next due = anchor + interval, same gate run_promotion
+        # uses; exposed on all-standings and per-ladder payloads.
+        from datetime import datetime
+        expected = (datetime.fromisoformat(last.removesuffix('Z'))
+                    + timedelta(days=7)).isoformat() + 'Z'
+        assert standings['next_promotion_at'] == expected
+        ladder = public_ladders.ladder_standings(
+            'human', config=config)
+        assert ladder['next_promotion_at'] == expected
+        assert ladder['last_promotion_at'] == last
         later = public_ladders._utcnow() + timedelta(days=8)
         second = public_ladders.run_promotion(
             config=config, now=later, sync=False)

@@ -220,6 +220,11 @@ position. The scheduler caps battles per pairing at 10 by
 default, so e.g. 110 division battles across 11 pairings is
 expected, not a rerun loop; a large `battles` total next to
 few pairings is usually `cross_division_battles`.
+Standings payloads also carry `last_promotion_at` and
+`next_promotion_at` (UTC; last + configured interval, the
+same due time the scheduler gates on; null until the
+promotion clock starts, possibly past if due but not yet
+ticked).
 `aps`/`rank_score` are null when
 `scored_pairings` is 0, even
 at full pairing coverage: every counted battle finished 0-0

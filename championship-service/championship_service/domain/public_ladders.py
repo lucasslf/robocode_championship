@@ -98,6 +98,23 @@ def _state():
     return state
 
 
+def next_promotion_at(state, config):
+    """When the next automatic promotion becomes due.
+
+    Anchored on the persisted last_promotion_at (the moment the
+    last cycle ran, or the first scheduler check started the
+    clock) plus the configured interval -- the same due time
+    run_promotion gates on. None until that clock exists. May
+    be in the past if the scheduler has not ticked since it
+    came due (or membership sync is failing); it then runs on
+    the next successful tick.
+    """
+    if state.last_promotion_at is None:
+        return None
+    return state.last_promotion_at + timedelta(
+        days=config.promotion_interval_days)
+
+
 def ladders_for_robot(ai_built):
     return (LADDER_AI if ai_built else LADDER_HUMAN, LADDER_MEGA)
 
@@ -332,7 +349,7 @@ def _counted_battles(ladder, entries_by_robot, records=None,
     return battles
 
 
-def ladder_standings(ladder, records=None, entries=None):
+def ladder_standings(ladder, records=None, entries=None, config=None):
     """Division standings with APS, pairings/battles, provisional flag.
 
     APS/ranking come from domain.aps: ranking uses coverage-adjusted
@@ -429,9 +446,13 @@ def ladder_standings(ladder, records=None, entries=None):
                 row['rank'] = rank
         divisions[division] = rows
 
+    config = config or LadderConfig.from_env()
+    state = _state()
     return {
         'ladder': ladder,
         'name': LADDER_NAMES[ladder],
+        'last_promotion_at': _iso(state.last_promotion_at),
+        'next_promotion_at': _iso(next_promotion_at(state, config)),
         'divisions': divisions,
     }
 
@@ -444,8 +465,10 @@ def all_standings(config=None):
     return {
         'config': config.to_dict(),
         'last_promotion_at': _iso(state.last_promotion_at),
+        'next_promotion_at': _iso(next_promotion_at(state, config)),
         'last_schedule_at': _iso(state.last_schedule_at),
-        'ladders': [ladder_standings(ladder, records=records)
+        'ladders': [ladder_standings(ladder, records=records,
+                                     config=config)
                     for ladder in LADDERS],
     }
 
@@ -1015,8 +1038,7 @@ def run_promotion(config=None, force=False, now=None, sync=True):
                 db.session.commit()
                 return {'ran': False, 'reason': 'interval not elapsed',
                         'changes': []}
-            due = state.last_promotion_at + timedelta(
-                days=config.promotion_interval_days)
+            due = next_promotion_at(state, config)
             if now < due:
                 return {'ran': False, 'reason': 'interval not elapsed',
                         'changes': []}
