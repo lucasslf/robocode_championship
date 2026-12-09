@@ -162,3 +162,107 @@ def test_deactivated_github_account_denied(client, monkeypatch):
         user.is_active = False
         db.session.commit()
     assert _exchange(client).status_code == 403
+
+
+def test_partial_or_insecure_config_disables(client, monkeypatch):
+    monkeypatch.setenv('GITHUB_OAUTH_CLIENT_ID', 'cid')
+    assert auth_service.github_oauth_enabled() is False
+    monkeypatch.setenv('GITHUB_OAUTH_CLIENT_SECRET', 's')
+    monkeypatch.setenv(
+        'GITHUB_OAUTH_CALLBACK_URL', 'http://example.test/cb')
+    assert auth_service.github_oauth_enabled() is False
+    monkeypatch.setenv(
+        'GITHUB_OAUTH_CALLBACK_URL', 'http://localhost:3000/cb')
+    assert auth_service.github_oauth_enabled() is True
+
+
+def test_github_http_json_round_trip_and_failure(monkeypatch):
+    import io
+    import json as json_module
+    import urllib.error
+
+    class Response(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    seen = {}
+
+    def fake_urlopen(request, timeout):
+        seen['auth'] = request.headers.get('Authorization')
+        seen['data'] = request.data
+        return Response(json_module.dumps({'ok': True}).encode())
+
+    monkeypatch.setattr(
+        auth_service.urllib.request, 'urlopen', fake_urlopen)
+    assert auth_service._github_http_json(
+        'https://api.github.com/user', access_token='tok') == {'ok': True}
+    assert seen['auth'] == 'Bearer tok'
+    assert auth_service._github_http_json(
+        'https://github.com/login/oauth/access_token',
+        form={'code': 'x'}) == {'ok': True}
+    assert b'code=x' in seen['data']
+
+    def broken(request, timeout):
+        raise urllib.error.URLError('down')
+
+    monkeypatch.setattr(
+        auth_service.urllib.request, 'urlopen', broken)
+    with pytest.raises(auth_service.AuthError):
+        auth_service._github_http_json('https://api.github.com/user')
+
+
+def test_bad_token_and_profile_rejected(client, monkeypatch):
+    monkeypatch.setenv('GITHUB_OAUTH_CLIENT_ID', 'cid')
+    monkeypatch.setenv('GITHUB_OAUTH_CLIENT_SECRET', 's')
+    monkeypatch.setenv('GITHUB_OAUTH_CALLBACK_URL', CALLBACK)
+    monkeypatch.setattr(
+        auth_service, '_github_http_json',
+        lambda url, form=None, access_token=None: {'error': 'bad'})
+    assert _exchange(client).status_code == 401
+    monkeypatch.setattr(
+        auth_service, '_github_http_json',
+        lambda url, form=None, access_token=None:
+            {'access_token': 't'} if form else {'id': 'x'})
+    assert _exchange(client).status_code == 502
+    assert _exchange(client, body={'code': ''}).status_code == 400
+
+
+def test_reserved_and_short_github_logins_suffixed(client, monkeypatch):
+    monkeypatch.setenv('REGISTRATION_INVITE_REQUIRED', 'false')
+    _enable(monkeypatch, {'id': 9, 'login': 'admin'})
+    resp = _exchange(client)
+    assert resp.status_code == 201, resp.data
+    assert resp.get_json()['user']['username'] == 'admin-2'
+    _enable(monkeypatch, {'id': 10, 'login': 'ab'})
+    resp = _exchange(client)
+    assert resp.get_json()['user']['username'] == 'ab-gh'
+
+
+def test_login_refreshes_github_login(client, monkeypatch):
+    monkeypatch.setenv('REGISTRATION_INVITE_REQUIRED', 'false')
+    _enable(monkeypatch, {'id': 42, 'login': 'OctoCat'})
+    assert _exchange(client).status_code == 201
+    _enable(monkeypatch, {'id': 42, 'login': 'OctoCatRenamed'})
+    resp = _exchange(client)
+    assert resp.get_json()['user']['github_login'] == 'OctoCatRenamed'
+    assert resp.get_json()['user']['username'] == 'octocat'
+
+
+def test_api_key_cannot_link(client, monkeypatch):
+    monkeypatch.setenv('REGISTRATION_INVITE_REQUIRED', 'false')
+    token = client.post('/auth/register', json={
+        'username': 'player1',
+        'password': 'player-password-1'}).get_json()['token']
+    key = client.post(
+        '/auth/api-keys', json={'name': 'k'},
+        headers={'Authorization': 'Bearer ' + token},
+    ).get_json()['api_key']
+    _enable(monkeypatch, {'id': 42, 'login': 'OctoCat'})
+    resp = client.post(
+        '/auth/github/exchange',
+        json={'code': 'c', 'redirect_uri': CALLBACK},
+        headers={'Authorization': 'Bearer ' + key})
+    assert resp.status_code == 401
