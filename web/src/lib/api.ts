@@ -519,12 +519,20 @@ export type Standing = {
   coverage: number;
   pairings: number;
   pairings_possible: number;
-  /** Defined (non-0-0) pairings and finished 0-0 battles (double
-   * forfeits included). aps/rank_score are null when
-   * scored_pairings is 0, even at full pairing coverage; absent
-   * on older payloads. */
+  /** Scored (non-0-0) and no-score split of `pairings` (they sum
+   * to it), plus finished 0-0 battles (double forfeits included).
+   * On public ladders pairings are current-division only, so
+   * scored_pairings never exceeds pairings_possible and coverage
+   * is scored_pairings / pairings_possible; cross-division
+   * opponents are counted separately below and still feed APS,
+   * so aps can be non-null with scored_pairings 0 (cross-only
+   * scored pairing). aps/rank_score are null only when no
+   * counted pairing anywhere scored. Absent on older payloads. */
   scored_pairings?: number;
+  scored_division_pairings?: number;
   no_score_pairings?: number;
+  cross_division_pairings?: number;
+  scored_cross_division_pairings?: number;
   no_score_battles?: number;
   battles: number;
   /** Split of `battles`: vs current-division opponents (lines up
@@ -600,12 +608,20 @@ export type PublicLadderStanding = {
   coverage: number;
   pairings: number;
   pairings_possible: number;
-  /** Defined (non-0-0) pairings and finished 0-0 battles (double
-   * forfeits included). aps/rank_score are null when
-   * scored_pairings is 0, even at full pairing coverage; absent
-   * on older payloads. */
+  /** Scored (non-0-0) and no-score split of `pairings` (they sum
+   * to it), plus finished 0-0 battles (double forfeits included).
+   * On public ladders pairings are current-division only, so
+   * scored_pairings never exceeds pairings_possible and coverage
+   * is scored_pairings / pairings_possible; cross-division
+   * opponents are counted separately below and still feed APS,
+   * so aps can be non-null with scored_pairings 0 (cross-only
+   * scored pairing). aps/rank_score are null only when no
+   * counted pairing anywhere scored. Absent on older payloads. */
   scored_pairings?: number;
+  scored_division_pairings?: number;
   no_score_pairings?: number;
+  cross_division_pairings?: number;
+  scored_cross_division_pairings?: number;
   no_score_battles?: number;
   battles: number;
   /** Split of `battles`: vs current-division opponents (lines up

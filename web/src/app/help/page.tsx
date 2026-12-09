@@ -78,9 +78,10 @@ export default async function HelpPage() {
             no scored battles yet, are unranked.
           </li>
           <li>
-            <strong>Pairings</strong> counts distinct division opponents
-            faced, out of the other robots in the division (battles
-            against the other division do not count toward pairings);
+            <strong>Pairings</strong> counts distinct eligible division
+            opponents faced, out of the division opponents a robot
+            can face (battles against the other division do not
+            count toward pairings, though they still feed APS);
             <strong> battles</strong> counts individual counted battles
             in the ladder. Robots owned by the same account never
             fight each other in the public ladders and such battles
@@ -88,9 +89,9 @@ export default async function HelpPage() {
             are excluded from that denominator.
           </li>
           <li>
-            <strong>Provisional</strong> means provisional until faced at
-            least half of division opponents and at least one pairing
-            has scored; below that threshold its rank is still mostly
+            <strong>Provisional</strong> means provisional until scored
+            against at least half of eligible division opponents;
+            below that threshold its rank is still mostly
             the coverage adjustment. Battles finished 0-0 (for example
             double forfeits, shown as &ldquo;no scored battles&rdquo;)
             give no APS, however many opponents were faced; the robot

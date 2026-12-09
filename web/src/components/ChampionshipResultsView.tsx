@@ -199,14 +199,14 @@ export function ChampionshipResultsView({
                           title={
                             row.aps === null && row.battles > 0
                               ? `Provisional: no scored pairing yet (${row.no_score_battles ?? row.battles} battle(s) finished 0-0, e.g. double forfeit), so APS is undefined despite facing ${row.pairings}/${possible} opponents`
-                              : `Provisional until faced at least half of opponents (${row.pairings}/${possible})`
+                              : `Provisional until scored against at least half of opponents (${row.scored_pairings ?? row.pairings}/${possible} scored)`
                           }
                         >
                           provisional
                           <span className="visually-hidden">
                             {row.aps === null && row.battles > 0
                               ? `: provisional, no scored pairing yet (${row.no_score_battles ?? row.battles} battle(s) finished 0-0, e.g. double forfeit); APS is undefined until a battle scores`
-                              : `: provisional until faced at least half of opponents (${row.pairings}/${possible})`}
+                              : `: provisional until scored against at least half of opponents (${row.scored_pairings ?? row.pairings}/${possible} scored)`}
                           </span>
                         </span>
                       </>

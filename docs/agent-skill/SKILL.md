@@ -146,24 +146,33 @@ budget is the budget.
 ## Reading results
 
 APS (average percent score) is provisional until a robot has
-faced at least half its division and a pairing has scored
-(`provisional: true`) — report `coverage` and
+scored against at least half of its eligible division
+opponents (`provisional: true`; same-owner division mates are
+excluded from `pairings`/`pairings_possible`, as they never
+fight or count) — report `coverage` and
 `pairings`/`pairings_possible` alongside any rank (ranking
 uses the coverage-adjusted `rank_score`; `rank` is null
 while unscored, and `ladder robot` detail adds
 `summary.aps_ci`, a 95% CI half-width, null under two scored
-pairings — standings rows carry no CI field), and never
+counted opponents — standings rows carry no CI field), and never
 present a provisional
 table as settled. `battles` splits into `division_battles`
 (vs current-division opponents, lining up with pairings) +
 `cross_division_battles` (dual-counted/promotion history;
 both feed APS) — a big total next to few pairings is usually
 cross-division, and the 10-per-pairing scheduler cap makes
-110 division battles across 11 pairings expected. Null
+110 division battles across 11 pairings expected.
+`scored_pairings`/`no_score_pairings` split the division
+`pairings` (they sum to it; `coverage` is
+`scored_pairings / pairings_possible`), while
+`cross_division_pairings`/`scored_cross_division_pairings`
+count the cross-division opponents behind APS. Null
 `aps`/`rank_score` with battles fought
-means no scored pairing yet (`scored_pairings: 0`,
-`no_score_battles` counting 0-0 finishes such as double
-forfeits), not no battles. Agent battles do not move
+means no counted pairing anywhere has scored yet
+(`scored_pairings: 0` and
+`scored_cross_division_pairings: 0`, `no_score_battles`
+counting 0-0 finishes such as double forfeits), not no
+battles. Agent battles do not move
 ladder APS;
 ladder standing comes from the public ladder pipeline after
 upload/activation.

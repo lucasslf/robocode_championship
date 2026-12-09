@@ -24,19 +24,35 @@ disagree. Rules:
   provisional, not full coverage at that pairing's APS.
   `scored_pairings`/`no_score_pairings`/`no_score_battles` make
   that state explicit instead of looking like "no battles yet".
-- Pairings/coverage count only opponents in the robot's current
-  division. APS/battles/total score still cover every counted
-  battle in the ladder, including cross-division battles left by
-  dual counting or promotion/relegation, so a robot's APS does not
-  reset when it changes division; those battles just cannot inflate
-  its division pairing coverage (previously an access robot could
-  show e.g. 10/8 pairings and lose its provisional flag without
-  facing half its division). `division_battles` (vs current-division
+- Pairings/coverage count only eligible opponents in the robot's
+  current division (public ladders exclude same-owner division
+  mates from both the faced count and `pairings_possible`: they
+  are never scheduled or counted). `scored_pairings` and
+  `no_score_pairings` are division-scoped too, so they always sum
+  to `pairings`, never exceed `pairings_possible`, and
+  `coverage` is `scored_pairings / pairings_possible`.
+  APS/battles/total score still cover every counted battle in
+  the ladder, including cross-division battles left by dual
+  counting or promotion/relegation, so a robot's APS does not
+  reset when it changes division; those battles just cannot
+  inflate its division pairing coverage (previously an access
+  robot could show e.g. 10/8 pairings and lose its provisional
+  flag without facing half its division, and a main robot with
+  cross-division history could show more scored pairings than
+  `pairings_possible`). The cross-division side is explicit:
+  `cross_division_pairings` (distinct counted opponents outside
+  the current division) and
+  `scored_cross_division_pairings` (the scored subset), so
+  `pairings + cross_division_pairings` is every counted opponent
+  faced and `scored_pairings +
+  scored_cross_division_pairings` is the number of defined
+  percents behind APS. `division_battles` (vs current-division
   opponents, lining up with pairings) plus
-  `cross_division_battles` (the rest) split `battles` so the total
-  never reads as unexplained next to pairings; the scheduler caps
-  battles per pairing (10 by default), so e.g. 110 division battles
-  across 11 pairings is the cap working, not a rerun loop.
+  `cross_division_battles` (the rest) split `battles` the same
+  way, so the total never reads as unexplained next to pairings;
+  the scheduler caps battles per pairing (10 by default), so
+  e.g. 110 division battles across 11 pairings is the cap
+  working, not a rerun loop.
 """
 
 PROVISIONAL_COVERAGE = 0.5
@@ -106,25 +122,33 @@ def standing_fields(vs, battles, total_score, possible, pairings=None,
     callers with no divisions omit it and every battle is a
     division battle. APS still covers all of them either way.
 
-    `scored_pairings` counts the defined (non-0-0) pairings in
-    `vs` — like APS it covers cross-division opponents too — and
-    `no_score_battles` is the caller's count of finished battles
-    that ended 0-0 (double forfeits included), which the aggregated
-    `vs` cannot recover once a later battle vs the same opponent
-    scores.
+    `scored_pairings`/`no_score_pairings` split `pairings` (the
+    current-division opponents faced) into scored and 0-0-only,
+    so they sum to `pairings`; cross-division opponents are
+    reported separately (`cross_division_pairings` /
+    `scored_cross_division_pairings`) even though they still
+    feed APS. Callers with no divisions omit `pairings`, every
+    opponent is a division opponent, and the cross counts are
+    zero. `no_score_battles` is the caller's count of finished
+    battles that ended 0-0 (double forfeits included), which
+    the aggregated `vs` cannot recover once a later battle vs
+    the same opponent scores. Note APS is null only when no
+    counted pairing anywhere scored, so a robot whose only
+    scored pairing is cross-division has an APS with
+    `scored_pairings` 0.
     """
     aps = compute_aps(vs)
     possible = max(0, possible)
-    scored_pairings = len(pairing_percents(vs))
+    scored_total = len(pairing_percents(vs))
     if pairings is None:
         pairings = len(vs)
         if scored_division_pairings is None:
-            scored_division_pairings = scored_pairings
+            scored_division_pairings = scored_total
     elif scored_division_pairings is None:
         # Legacy callers that only know opponents faced: assume
-        # every faced pairing scored (public ladders pass the
-        # exact scored count).
-        scored_division_pairings = pairings
+        # faced pairings scored, but never more than the defined
+        # pairings in `vs` (public ladders pass the exact count).
+        scored_division_pairings = min(pairings, scored_total)
     battles = max(0, battles)
     if division_battles is None:
         division_battles = battles
@@ -132,6 +156,13 @@ def standing_fields(vs, battles, total_score, possible, pairings=None,
     pairings = max(0, min(pairings, possible))
     scored_division_pairings = max(
         0, min(scored_division_pairings, pairings))
+    # Cross-division pairings are the counted opponents outside
+    # the current division; deriving them from `vs` keeps
+    # pairings + cross = opponents faced even under clamping.
+    cross_division_pairings = max(0, len(vs) - pairings)
+    scored_cross_division_pairings = max(
+        0, min(scored_total - scored_division_pairings,
+               cross_division_pairings))
     # Coverage, rank shrinkage and provisional status measure
     # scored division pairings, not merely faced ones: a 0-0
     # pairing (double forfeit) carries no ranking information, so
@@ -145,9 +176,12 @@ def standing_fields(vs, battles, total_score, possible, pairings=None,
             coverage(scored_division_pairings, possible), 4),
         'pairings': pairings,
         'pairings_possible': possible,
-        'scored_pairings': scored_pairings,
+        'scored_pairings': scored_division_pairings,
         'scored_division_pairings': scored_division_pairings,
-        'no_score_pairings': len(vs) - scored_pairings,
+        'no_score_pairings': pairings - scored_division_pairings,
+        'cross_division_pairings': cross_division_pairings,
+        'scored_cross_division_pairings': (
+            scored_cross_division_pairings),
         'no_score_battles': max(0, no_score_battles),
         'battles': battles,
         'division_battles': division_battles,

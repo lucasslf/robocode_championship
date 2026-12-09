@@ -72,7 +72,15 @@ class TestCoverageRanking:
         assert fields['pairings_possible'] == 4
         assert fields['coverage'] == 0.5
         assert fields['rank_score'] == 62.5
-        # Exactly half the division faced: no longer provisional.
+        # Scored/no-score split the division pairings, not every
+        # counted opponent: the 3 cross-division opponents are
+        # reported separately, so scored can never exceed the
+        # pairings denominator.
+        assert fields['scored_pairings'] == 2
+        assert fields['no_score_pairings'] == 0
+        assert fields['cross_division_pairings'] == 3
+        assert fields['scored_cross_division_pairings'] == 3
+        # Exactly half the division scored: no longer provisional.
         assert fields['provisional'] is False
 
     def test_battles_split_division_plus_cross_division(self):
@@ -101,13 +109,14 @@ class TestCoverageRanking:
     def test_provisional_threshold_boundary(self):
         # Under half is provisional; at least half is not, including
         # the odd-denominator boundary (4/9 vs 5/9).
-        vs = {'a': [750, 250]}
         for pairings, possible, provisional in (
                 (1, 4, True), (2, 4, False),
                 (4, 9, True), (5, 9, False),
                 (0, 8, True), (4, 8, False)):
+            vs = {f'o{i}': [750, 250] for i in range(pairings)}
             fields = aps.standing_fields(
-                vs, 1, 750, possible=possible, pairings=pairings)
+                vs, pairings, 750 * pairings,
+                possible=possible, pairings=pairings)
             assert fields['provisional'] is provisional, (
                 pairings, possible)
 
@@ -136,9 +145,12 @@ class TestCoverageRanking:
         assert fields['aps'] is None
         assert fields['rank_score'] is None
         assert fields['pairings'] == 11
-        assert fields['coverage'] == round(11 / 12, 4)
+        # Faced 11/12 but scored none: coverage is scored-based.
+        assert fields['coverage'] == 0.0
         assert fields['scored_pairings'] == 0
         assert fields['no_score_pairings'] == 11
+        assert fields['cross_division_pairings'] == 0
+        assert fields['scored_cross_division_pairings'] == 0
         assert fields['no_score_battles'] == 11
         assert fields['provisional'] is True
 
@@ -159,9 +171,48 @@ class TestScoredCoverage:
         assert fields['provisional'] is True
         assert fields['pairings'] == 12
         assert fields['scored_division_pairings'] == 1
+        assert fields['scored_pairings'] == 1
+        assert fields['no_score_pairings'] == 11
 
     def test_private_ladder_scored_coverage(self):
         fields = aps.standing_fields(
             {'a': [600, 0], 'b': [0, 0]}, 2, 600, possible=9)
         assert fields['coverage'] == round(1 / 9, 4)
         assert fields['provisional'] is True
+        # No divisions: scored/no-score cover every opponent and
+        # the cross-division counts are zero.
+        assert fields['pairings'] == 2
+        assert fields['scored_pairings'] == 1
+        assert fields['no_score_pairings'] == 1
+        assert fields['cross_division_pairings'] == 0
+        assert fields['scored_cross_division_pairings'] == 0
+
+    def test_mega_main_shape_counts_are_consistent(self):
+        # Live mega-main shape after same-owner exclusion: 48 in
+        # division, 2 same-owner mates, so 45 eligible opponents,
+        # all faced, 44 scored and 1 no-score; plus 2 scored
+        # cross-division opponents behind 12 cross battles.
+        # Previously scored_pairings counted the cross opponents
+        # too (46 > 45 possible) while no_score_pairings did not
+        # line up with the division pairings.
+        vs = {f'd{i}': [600, 400] for i in range(44)}
+        vs['d-no-score'] = [0, 0]
+        vs.update({f'x{i}': [600, 400] for i in range(2)})
+        fields = aps.standing_fields(
+            vs, 173, 0, possible=45, pairings=45,
+            no_score_battles=1, scored_division_pairings=44,
+            division_battles=161)
+        assert fields['pairings'] == 45
+        assert fields['pairings_possible'] == 45
+        assert fields['scored_pairings'] == 44
+        assert fields['scored_division_pairings'] == 44
+        assert fields['no_score_pairings'] == 1
+        assert fields['scored_pairings'] + \
+            fields['no_score_pairings'] == fields['pairings']
+        assert fields['cross_division_pairings'] == 2
+        assert fields['scored_cross_division_pairings'] == 2
+        assert fields['coverage'] == round(44 / 45, 4)
+        assert fields['battles'] == 173
+        assert fields['division_battles'] == 161
+        assert fields['cross_division_battles'] == 12
+        assert fields['provisional'] is False

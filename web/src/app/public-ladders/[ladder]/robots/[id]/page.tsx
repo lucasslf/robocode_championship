@@ -70,7 +70,7 @@ export default async function PublicLadderRobotPage({
               : `unranked (no scored battles yet: ${robot.no_score_battles ?? robot.battles} finished 0-0, e.g. double forfeit)`
             : `rank #${robot.rank} by rank score ${robot.rank_score.toFixed(1)} (coverage-adjusted APS)`}{" "}
           · owner / author {attributionLabel(robot)}
-          {robot.provisional && robot.rank_score !== null ? ` · provisional until faced at least half of division opponents (${robot.pairings}/${robot.pairings_possible})` : ""}
+          {robot.provisional && robot.rank_score !== null ? ` · provisional until scored against at least half of eligible division opponents (${robot.scored_pairings ?? robot.pairings}/${robot.pairings_possible} scored)` : ""}
         </p>
         <p className="tip">
           APS and PWIN compare this robot with each opponent (50 is even).
@@ -179,12 +179,16 @@ export default async function PublicLadderRobotPage({
             </dd>
             <dt>Pairings</dt>
             <dd>
-              Distinct division opponents faced, out of the other robots
-              in the division. Battles against the other division do
-              not count toward pairings. Provisional until faced at
-              least half of division opponents and at least one
-              pairing has scored; battles finished 0-0 (e.g. double
-              forfeits) give no APS.
+              Distinct eligible division opponents faced, out of the
+              division opponents this robot can face: robots owned
+              by the same account never fight or count against each
+              other, so they are excluded from both numbers.
+              Battles against the other division do not count
+              toward pairings (they still feed APS, and those
+              opponents are listed below). Provisional until scored
+              against at least half of eligible division opponents;
+              battles finished 0-0 (e.g. double forfeits) give no
+              APS.
             </dd>
             <dt>Battles</dt>
             <dd>

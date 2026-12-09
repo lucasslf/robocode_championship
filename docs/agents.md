@@ -203,17 +203,24 @@ unauthenticated, so it is deliberately not exposed on the
 public origin and the command only works against a local
 stack (watch ladder replays in the web UI instead). Standings rows carry `aps`, `rank_score`
 (coverage-adjusted APS used for ranking), `coverage`,
-`pairings`/`pairings_possible`, `scored_pairings`/
-`no_score_pairings`/`no_score_battles`, `battles` split into
-`division_battles` (vs current-division opponents, lining up
-with pairings) + `cross_division_battles` (dual-counted /
-promotion history; both feed APS, whose definition is
-unchanged), and `provisional`
-(true until at least half the division has been faced and a
-pairing has scored). The robot-detail endpoint
+`pairings`/`pairings_possible` (eligible current-division
+opponents faced / possible; same-owner division mates are
+excluded from both, as they never fight or count),
+`scored_pairings`/`no_score_pairings` (the scored and 0-0-only
+split of `pairings`, so they sum to it and `coverage` is
+`scored_pairings / pairings_possible`),
+`cross_division_pairings`/`scored_cross_division_pairings`
+(counted opponents outside the current division and the scored
+subset; they still feed APS), `no_score_battles`, `battles`
+split into `division_battles` (vs current-division opponents,
+lining up with pairings) + `cross_division_battles`
+(dual-counted / promotion history; both feed APS, whose
+definition is unchanged), and `provisional`
+(true until scored against at least half of eligible division
+opponents). The robot-detail endpoint
 (`ladder robot`) also returns `summary.aps_ci` (95%
 confidence-interval half-width over per-opponent percents;
-null with fewer than two scored pairings) — standings rows
+null with fewer than two scored counted opponents) — standings rows
 themselves carry no CI field. `rank` is null while a robot
 is unscored (`aps`/`rank_score` null): unranked, not a
 position. The scheduler caps battles per pairing at 10 by
@@ -225,11 +232,14 @@ Standings payloads also carry `last_promotion_at` and
 same due time the scheduler gates on; null until the
 promotion clock starts, possibly past if due but not yet
 ticked).
-`aps`/`rank_score` are null when
-`scored_pairings` is 0, even
-at full pairing coverage: every counted battle finished 0-0
-(e.g. double forfeits; per-opponent forfeit reasons are on
-the robot-detail endpoint), which is not "no battles yet".
+`aps`/`rank_score` are null only when no counted pairing
+anywhere scored (`scored_pairings` and
+`scored_cross_division_pairings` both 0), even at full pairing
+coverage: every counted battle finished 0-0 (e.g. double
+forfeits; per-opponent forfeit reasons are on the robot-detail
+endpoint), which is not "no battles yet". A robot whose only
+scored pairing is cross-division has an APS with
+`scored_pairings: 0`.
 
 Fewer battles than requested is signalled, never silent: the
 response carries `requested`, `enqueued`, `partial`, and (on a

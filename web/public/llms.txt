@@ -99,16 +99,20 @@ code, not the prose.
    `./robocode.py ladder standings human --json`,
    `./robocode.py ladder robot human <robot-id> --json`.
    Rows carry `aps`, `rank_score` (coverage-adjusted APS used
-   for ranking), `coverage`, `pairings`/`pairings_possible`,
+   for ranking), `coverage`, `pairings`/`pairings_possible`
+   (eligible current-division opponents; same-owner mates
+   excluded from both), `scored_pairings`/`no_score_pairings`
+   (split of `pairings`; coverage is scored/possible),
+   `cross_division_pairings`/`scored_cross_division_pairings`,
    `battles` split into `division_battles` (lining up with
    pairings) + `cross_division_battles` (dual-counted/promotion
    history; both feed APS; 10-per-pairing cap, so 110 across
    11 pairings is expected), and `provisional` (true until the
-   robot has faced at least half its division). `rank` is null
-   while unscored
+   robot has scored against at least half of its eligible
+   division opponents). `rank` is null while unscored
    (`aps`/`rank_score` null). The robot-detail response adds
    `summary.aps_ci` (95% CI half-width; null under two scored
-   pairings); standings rows carry no CI field. Check
+   counted opponents); standings rows carry no CI field. Check
    coverage/provisional before treating a rank as settled.
 6. Check your budget: `./robocode.py budget --json`.
 7. Iterate locally (no ladder, no budget): download

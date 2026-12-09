@@ -106,14 +106,14 @@ function DivisionTable({
                           title={
                             row.aps === null && row.battles > 0
                               ? `Provisional: no scored pairing yet (${row.no_score_battles ?? row.battles} battle(s) finished 0-0, e.g. double forfeit), so APS is undefined despite facing ${row.pairings}/${row.pairings_possible} division opponents`
-                              : `Provisional until faced at least half of division opponents (${row.pairings}/${row.pairings_possible})`
+                              : `Provisional until scored against at least half of eligible division opponents (${row.scored_pairings ?? row.pairings}/${row.pairings_possible} scored)`
                           }
                         >
                           provisional
                           <span className="visually-hidden">
                             {row.aps === null && row.battles > 0
                               ? `: provisional, no scored pairing yet (${row.no_score_battles ?? row.battles} battle(s) finished 0-0, e.g. double forfeit); APS is undefined until a battle scores`
-                              : `: provisional until faced at least half of division opponents (${row.pairings}/${row.pairings_possible}); rank uses coverage-adjusted APS until coverage grows`}
+                              : `: provisional until scored against at least half of eligible division opponents (${row.scored_pairings ?? row.pairings}/${row.pairings_possible} scored); rank uses coverage-adjusted APS until coverage grows`}
                           </span>
                         </span>
                       </>
@@ -206,14 +206,17 @@ export function PublicLadderView({
           </dd>
           <dt>Pairings</dt>
           <dd>
-            Distinct division opponents faced, out of the other robots
-            in the division. Battles against the other division do not
-            count toward pairings.
+            Distinct eligible division opponents faced, out of the
+            division opponents this robot can face: robots owned by
+            the same account never fight or count against each
+            other, so they are excluded from both numbers. Battles
+            against the other division do not count toward
+            pairings (they still feed APS).
           </dd>
           <dt>Provisional</dt>
           <dd>
-            Provisional until faced at least half of division
-            opponents and at least one pairing has scored; rank uses
+            Provisional until scored against at least half of
+            eligible division opponents; rank uses
             coverage-adjusted APS until coverage grows. A robot whose
             battles all finished 0-0 (e.g. double forfeits) has no
             APS yet, however many opponents it has faced.

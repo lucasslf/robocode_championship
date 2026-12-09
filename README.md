@@ -291,10 +291,13 @@ The scheduler tops up missing pairings first, then low-count pairings
 (default target 3 battles per pairing); human-vs-human battles count
 for human + mega and AI-vs-AI for AI + mega, so no pairing runs twice.
 Access battles run 10 rounds, main battles 35. Standings show APS,
-pairings (distinct division opponents faced, out of the other robots
-in the division; cross-division battles do not count toward pairings),
-battles, and a provisional flag until a robot has faced at least half
-of its division opponents.
+pairings (distinct eligible division opponents faced, out of the
+division opponents it can face — same-owner robots never fight or
+count against each other and are excluded from both numbers;
+cross-division battles do not count toward pairings but still feed
+APS and are reported separately), battles, and a provisional flag
+until a robot has scored against at least half of its eligible
+division opponents.
 
 Endpoints: `GET /public-ladders/` and
 `GET /public-ladders/<human|ai|mega>/standings` (guest-readable);

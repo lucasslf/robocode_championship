@@ -564,6 +564,10 @@ class TestScheduler:
         # Split lines up with pairings: 2 division + 3 cross.
         assert row_a['division_battles'] == 2
         assert row_a['cross_division_battles'] == 3
+        assert row_a['scored_pairings'] == 2
+        assert row_a['no_score_pairings'] == 0
+        assert row_a['cross_division_pairings'] == 3
+        assert row_a['scored_cross_division_pairings'] == 3
         assert row_a['rank_score'] == 62.5
         assert row_a['provisional'] is False
         # B faced only A in its division: under half, provisional.
@@ -581,6 +585,12 @@ class TestScheduler:
         assert row_f['battles'] == 1
         assert row_f['division_battles'] == 0
         assert row_f['cross_division_battles'] == 1
+        # Cross-only scored pairing: APS is known while the
+        # division-scoped scored count stays 0.
+        assert row_f['scored_pairings'] == 0
+        assert row_f['no_score_pairings'] == 0
+        assert row_f['cross_division_pairings'] == 1
+        assert row_f['scored_cross_division_pairings'] == 1
         assert row_f['provisional'] is True
         # In mega everyone is still access, so all 5 opponents are
         # division opponents there.
@@ -857,6 +867,88 @@ class TestSameOwnerPairings:
         human = [c for c in result['changes']
                  if c['ladder'] == 'human' and c['to'] == 'main']
         assert [c['robot_id'] for c in human] == [rival['id']]
+
+    def test_pairing_counts_consistent_with_cross_division(self, app):
+        # Same-owner trio + two division rivals + one cross-
+        # division rival. Every pairing/battle count must line
+        # up: scored + no-score == pairings <= possible (same-
+        # owner mates excluded from both), cross-division
+        # opponents/battles reported separately, and the
+        # historical same-owner battle counted nowhere.
+        owner = str(uuid4())
+        main, sibling_1, sibling_2 = (
+            _robot(name) for name in ('Main', 'Sibling1', 'Sibling2'))
+        for robot in (main, sibling_1, sibling_2):
+            robot['owner_id'] = owner
+        rival_a, rival_b, cross = (
+            _robot(name) for name in ('RivalA', 'RivalB', 'Cross'))
+        public_ladders.sync_memberships(
+            [main, sibling_1, sibling_2, rival_a, rival_b, cross])
+        self._record(main, sibling_1, 1000, 0)  # never counts
+        self._record(main, rival_a, 600, 400)   # scored division
+        self._record(main, rival_b, 0, 0)       # no-score division
+        self._record(main, cross, 700, 300)     # scored cross
+        self._record(main, cross, 600, 400)
+        for ladder in ('human', 'mega'):
+            entry = db.session.get(
+                public_ladders.PublicLadderEntry,
+                (ladder, cross['id']))
+            entry.division = 'main'
+        db.session.commit()
+
+        divisions = public_ladders.ladder_standings(
+            'mega')['divisions']
+        access = {r['robot_id']: r for r in divisions['access']}
+        row = access[main['id']]
+        # Access holds the trio + both rivals; Main's eligible
+        # division opponents are only the two rivals.
+        assert row['pairings'] == 2
+        assert row['pairings_possible'] == 2
+        assert row['scored_pairings'] == 1
+        assert row['scored_division_pairings'] == 1
+        assert row['no_score_pairings'] == 1
+        assert row['scored_pairings'] + row['no_score_pairings'] \
+            == row['pairings']
+        assert row['cross_division_pairings'] == 1
+        assert row['scored_cross_division_pairings'] == 1
+        assert row['coverage'] == 0.5
+        assert row['battles'] == 4
+        assert row['division_battles'] == 2
+        assert row['cross_division_battles'] == 2
+        assert row['no_score_battles'] == 1
+        # APS covers the scored division (60) and cross (65)
+        # pairings; the 0-0 and same-owner battles add nothing.
+        assert row['aps'] == 62.5
+        assert row['provisional'] is False
+        # Siblings: same denominator, no counted battles at all.
+        for sibling in (sibling_1, sibling_2):
+            sibling_row = access[sibling['id']]
+            assert sibling_row['pairings'] == 0
+            assert sibling_row['pairings_possible'] == 2
+            assert sibling_row['scored_pairings'] == 0
+            assert sibling_row['no_score_pairings'] == 0
+            assert sibling_row['cross_division_pairings'] == 0
+            assert sibling_row['battles'] == 0
+            assert sibling_row['aps'] is None
+        # Cross rival alone in main: only cross-division counts.
+        cross_row = divisions['main'][0]
+        assert cross_row['robot_id'] == cross['id']
+        assert cross_row['pairings'] == 0
+        assert cross_row['pairings_possible'] == 0
+        assert cross_row['scored_pairings'] == 0
+        assert cross_row['no_score_pairings'] == 0
+        assert cross_row['cross_division_pairings'] == 1
+        assert cross_row['scored_cross_division_pairings'] == 1
+        assert cross_row['battles'] == 2
+        assert cross_row['division_battles'] == 0
+        assert cross_row['cross_division_battles'] == 2
+        assert cross_row['aps'] == 35.0
+        # Robot detail agrees: opponents are the two rivals plus
+        # the cross rival, never a sibling.
+        details = public_ladders.robot_details('mega', main['id'])
+        assert {o['robot_id'] for o in details['opponents']} == {
+            rival_a['id'], rival_b['id'], cross['id']}
+        assert details['robot']['scored_pairings'] == 1
 
     def test_unclaimed_robots_are_not_same_owner(self, app):
         robots = [_robot('LegacyA'), _robot('LegacyB')]

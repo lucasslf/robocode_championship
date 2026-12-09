@@ -481,19 +481,25 @@ def _ladder_standings_uncached(ladder, records=None, entries=None,
     """Division standings with APS, pairings/battles, provisional flag.
 
     APS/ranking come from domain.aps: ranking uses coverage-adjusted
-    APS, provisional means under half the division faced or no
-    scored pairing yet (all battles 0-0, e.g. double forfeits —
-    see no_score_battles). Pairings, coverage and the provisional
-    flag count only opponents currently in the same division (of
-    this ladder), excluding same-owner division mates from both
-    the faced count and pairings_possible (they are never
-    scheduled or counted, so they must not hold coverage down);
-    cross-division counted battles (dual counting,
-    promotion/relegation history) still feed APS/battles but cannot
-    inflate pairings past the division size. Rows split `battles`
-    into `division_battles` + `cross_division_battles` so the total
-    lines up with pairings (scheduler cap: 10 battles per pairing
-    by default, so 110 across 11 pairings is expected).
+    APS, provisional means scored division pairings under half of
+    pairings_possible or no scored pairing yet (all battles 0-0,
+    e.g. double forfeits — see no_score_battles). Pairings,
+    scored/no-score pairings, coverage and the provisional flag
+    count only eligible opponents currently in the same division
+    (of this ladder), excluding same-owner division mates from
+    both the faced count and pairings_possible (they are never
+    scheduled or counted, so they must not hold coverage down):
+    scored_pairings + no_score_pairings == pairings <=
+    pairings_possible and coverage == scored_pairings /
+    pairings_possible. Cross-division counted battles (dual
+    counting, promotion/relegation history, opponents no longer
+    active in the division) still feed APS/battles but cannot
+    inflate pairings past the eligible division size; they are
+    reported as cross_division_pairings /
+    scored_cross_division_pairings, and rows split `battles`
+    into `division_battles` + `cross_division_battles` so the
+    total lines up with pairings (scheduler cap: 10 battles per
+    pairing by default, so 110 across 11 pairings is expected).
     """
     all_entries = (entries if entries is not None
                    else _entries(ladder, active_only=False))
