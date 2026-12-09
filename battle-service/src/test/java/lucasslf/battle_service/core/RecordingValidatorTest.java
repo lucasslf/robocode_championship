@@ -241,6 +241,107 @@ class RecordingValidatorTest {
     }
 
     @Test
+    void bulletMissedConsumesWallCrosserNotNearWallSurvivor(
+            @TempDir Path dir) throws Exception {
+        // AugurLab vs Shadow (2026-12-09): on the bullet_missed
+        // turn a surviving bullet ends at y=596.97, inside the
+        // validator's +0.05 wall tolerance but short of the
+        // engine's exact 597 margin, while a second bullet
+        // crosses the margin and is the one that missed.
+        // First-match consumption ate the survivor's tracked
+        // shot; its snapshot bullet then matched nothing and a
+        // legal battle voided as invalid_recording.
+        String id = BATTLE_ID.toString();
+        BattleConfig config = BattleConfig.builder()
+                .seed(42).rounds(1).battlefieldWidth(800)
+                .battlefieldHeight(600).initialEnergy(10)
+                .maxTurnsPerRound(76).build();
+        List<String> lines = new ArrayList<>();
+        lines.add(battleStarted(configJson(1, 76, 10, 10)));
+        lines.add("{\"type\":\"round_started\",\"battleId\":\"" + id
+                + "\",\"round\":1}");
+        for (int turn = 0; turn < 76; turn++) {
+            if (turn == 30 || turn == 46) {
+                double power = turn == 30 ? 3 : 0.9667;
+                lines.add(String.format(Locale.ROOT,
+                        "{\"type\":\"shot\",\"battleId\":\"%s\","
+                                + "\"round\":1,\"turn\":%d,"
+                                + "\"robot\":\"test.A\",\"power\":%.4f,"
+                                + "\"x\":400,\"y\":101.97,\"heading\":0}",
+                        id, turn, power));
+            }
+            if (turn == 74 || turn == 75) {
+                lines.add("{\"type\":\"bullet_missed\",\"battleId\":\""
+                        + id + "\",\"round\":1,\"turn\":" + turn
+                        + ",\"shooter\":\"test.A\"}");
+            }
+            double heatA;
+            if (turn < 30) {
+                heatA = Math.max(0, 3 - 0.1 * (turn + 1));
+            } else if (turn < 46) {
+                heatA = Math.max(0, 1.5 - 0.1 * (turn - 30));
+            } else {
+                heatA = Math.max(0,
+                        1 + 0.9667 / 5 - 0.1 - 0.1 * (turn - 46));
+            }
+            double heatB = Math.max(0, 3 - 0.1 * (turn + 1));
+            double energyA = turn < 30 ? 10
+                    : turn < 46 ? 7 : 10 - 3 - 0.9667;
+            StringBuilder bullets = new StringBuilder();
+            if (turn >= 30 && turn <= 74) {
+                // Survivor: power 3, speed 11, y=596.97 at turn 74.
+                double y = 101.97 + 11.0 * (turn - 29);
+                bullets.append(String.format(Locale.ROOT,
+                        "{\"owner\":\"test.A\",\"x\":400,\"y\":%.4f,"
+                                + "\"prevX\":400,\"prevY\":%.4f,"
+                                + "\"heading\":0,\"power\":3}",
+                        y, y - 11));
+            }
+            if (turn >= 46 && turn <= 73) {
+                // Crosser: power 0.9667, speed 17.0999, crosses
+                // y=597 on turn 74 and is gone from the snapshot.
+                double y = 101.97 + (20 - 3 * 0.9667) * (turn - 45);
+                if (bullets.length() > 0) {
+                    bullets.append(',');
+                }
+                bullets.append(String.format(Locale.ROOT,
+                        "{\"owner\":\"test.A\",\"x\":400,\"y\":%.4f,"
+                                + "\"prevX\":400,\"prevY\":%.4f,"
+                                + "\"heading\":0,\"power\":0.9667}",
+                        y, y - (20 - 3 * 0.9667)));
+            }
+            lines.add(String.format(Locale.ROOT,
+                    "{\"type\":\"turn\",\"battleId\":\"%s\",\"round\":1,"
+                            + "\"turn\":%d,\"robots\":["
+                            + "{\"name\":\"test.A\",\"alive\":true,"
+                            + "\"x\":400,\"y\":101.97,\"heading\":0,"
+                            + "\"gunHeading\":0,\"radarHeading\":0,"
+                            + "\"velocity\":0,\"energy\":%.4f,"
+                            + "\"gunHeat\":%.4f,\"score\":0},"
+                            + "{\"name\":\"test.B\",\"alive\":true,"
+                            + "\"x\":100,\"y\":100,\"heading\":0,"
+                            + "\"gunHeading\":0,\"radarHeading\":0,"
+                            + "\"velocity\":0,\"energy\":10,"
+                            + "\"gunHeat\":%.4f,\"score\":0}],"
+                            + "\"bullets\":[%s]}",
+                    id, turn, energyA, heatA, heatB, bullets));
+        }
+        lines.add("{\"type\":\"round_ended\",\"battleId\":\"" + id
+                + "\",\"round\":1,\"turns\":76,\"winner\":null}");
+        lines.add("{\"type\":\"battle_ended\",\"battleId\":\"" + id
+                + "\",\"endReason\":\"completed\",\"results\":["
+                + resultJson("test.A", 50, 50, 0, 0, 0, 0, 1, 0)
+                + ","
+                + resultJson("test.B", 50, 50, 0, 0, 0, 0, 1, 0)
+                + "]}");
+        List<BattleResult> stdout = List.of(
+                new BattleResult(id, "test.A", 50, 50, 0, 0, 0, 0, 1, 0),
+                new BattleResult(id, "test.B", 50, 50, 0, 0, 0, 0, 1, 0));
+        assertEquals(2, validate(writeRecording(dir, lines),
+                config, stdout).size());
+    }
+
+    @Test
     void schemaV1RejectsCaptureEvents(@TempDir Path dir) throws Exception {
         List<String> lines = new ArrayList<>(validRecording());
         lines.add(2, "{\"type\":\"console\",\"battleId\":\""

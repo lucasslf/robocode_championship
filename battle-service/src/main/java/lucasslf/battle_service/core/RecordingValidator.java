@@ -1032,13 +1032,35 @@ final class RecordingValidator {
             String shooter = text(event, "shooter");
             requireParticipant(shooter, line, "bullet_missed");
             long turn = longField(event, "turn", line);
-            consumeShot(shooter, -1, line, "bullet_missed", shot -> {
+            // Ambiguity: a surviving bullet can end this turn
+            // just short of the exact wall margin (e.g. y=596.96
+            // vs margin 597) yet inside the +0.05 recording
+            // tolerance below, while another bullet of the same
+            // shooter actually crosses the margin and is the one
+            // that missed. First-match consumption then eats the
+            // survivor's tracked shot and its snapshot bullet
+            // matches nothing -> invalid_recording for a legal
+            // battle (AugurLab vs Shadow, 2026-12-09; same class
+            // as the bullet_hit ambiguity). Consume the candidate
+            // with the greatest penetration past the exact margin
+            // instead: the bullet that really reached the wall.
+            consumeShotBest(shooter, line, "bullet_missed", shot -> {
                 double[] to = shot.positionAfter(turn - shot.turn() + 1);
                 double margin = config.bulletWallMargin() + 0.05;
                 return to[0] <= margin
                         || to[0] >= config.battlefieldWidth() - margin
                         || to[1] <= margin
                         || to[1] >= config.battlefieldHeight() - margin;
+            }, shot -> {
+                double[] to = shot.positionAfter(turn - shot.turn() + 1);
+                double margin = config.bulletWallMargin();
+                return Math.max(
+                        Math.max(margin - to[0],
+                                to[0] - (config.battlefieldWidth()
+                                        - margin)),
+                        Math.max(margin - to[1],
+                                to[1] - (config.battlefieldHeight()
+                                        - margin)));
             }, "bullet_missed trajectory does not reach a wall");
         }
 
@@ -2385,6 +2407,44 @@ final class RecordingValidator {
             }
             throw fail(line, geometryFailure + " (" + type + " by "
                     + owner + ")");
+        }
+
+        /**
+         * Like {@link #consumeShot} (any power), but when several
+         * tracked shots satisfy {@code geometry} the one with the
+         * highest {@code score} is consumed, not the first: the
+         * event names only the shooter, so the best geometric
+         * match is the bullet that actually produced it.
+         */
+        private void consumeShotBest(String owner, long line,
+                                     String type,
+                                     java.util.function.Predicate<ShotState>
+                                             geometry,
+                                     java.util.function.ToDoubleFunction<ShotState>
+                                             score,
+                                     String geometryFailure)
+                throws IOException {
+            List<ShotState> shots = unmatchedShots.get(owner);
+            ShotState best = null;
+            double bestScore = Double.NEGATIVE_INFINITY;
+            if (shots != null) {
+                for (ShotState shot : shots) {
+                    if (geometry.test(shot)
+                            && score.applyAsDouble(shot) > bestScore) {
+                        best = shot;
+                        bestScore = score.applyAsDouble(shot);
+                    }
+                }
+            }
+            if (best == null) {
+                if (shots == null || shots.isEmpty()) {
+                    throw fail(line, type + " by " + owner
+                            + " has no unmatched shot");
+                }
+                throw fail(line, geometryFailure + " (" + type + " by "
+                        + owner + ")");
+            }
+            shots.remove(best);
         }
 
         /** Segment vs axis-aligned box (engine bullet rule). */
