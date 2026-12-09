@@ -226,6 +226,21 @@ class RecordingValidatorTest {
     }
 
     @Test
+    void trailingCaptureAfterBattleEndedTolerated(@TempDir Path dir)
+            throws Exception {
+        // Capture events race battle_ended from robot threads;
+        // a console line landing after it must not void the
+        // battle as invalid_recording (Augur vs KurtBot feedback).
+        List<String> lines = schemaV2Recording();
+        lines.add(consoleLine("test.A", "late print"));
+        assertEquals(2, validate(writeRecording(dir, lines),
+                CONFIG, stdoutResults()).size());
+        // Non-capture events after battle_ended still reject.
+        lines.add(lines.get(1));
+        assertRejected(dir, lines, "event after battle_ended");
+    }
+
+    @Test
     void schemaV1RejectsCaptureEvents(@TempDir Path dir) throws Exception {
         List<String> lines = new ArrayList<>(validRecording());
         lines.add(2, "{\"type\":\"console\",\"battleId\":\""

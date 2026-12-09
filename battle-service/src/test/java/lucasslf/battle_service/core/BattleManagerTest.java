@@ -40,6 +40,17 @@ import static org.mockito.Mockito.*;
 @ExtendWith(MockitoExtension.class)
 class BattleManagerTest {
 
+    @Test
+    void forfeitNameIsFullClassnameNotDisplayName() {
+        // Normal results carry lucasslf.Augur-style identities;
+        // forfeits used the short display name (Augur/KurtBot).
+        Robot legacy = new Robot(UUID.randomUUID(), "KurtBot",
+                "/_uploads/robots/dev.kurtw.KurtBot_0.3-abc.jar");
+        assertEquals("dev.kurtw.KurtBot",
+                BattleManager.displayName(legacy));
+    }
+
+
     @Mock
     RobotRepository robotRepository;
 

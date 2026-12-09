@@ -1038,7 +1038,7 @@ final class SandboxBattleRunner {
         return List.of(name1, name2);
     }
 
-    private static String robotClassName(Path jarPath) throws IOException {
+    static String robotClassName(Path jarPath) throws IOException {
         String found = null;
         try (JarFile jar = new JarFile(jarPath.toFile())) {
             Enumeration<JarEntry> entries = jar.entries();
