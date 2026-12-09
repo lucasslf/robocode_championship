@@ -206,14 +206,23 @@ class _Msg:
         self.headers = headers or []
 
 
+_TEST_PRIVATE_KEYS = {
+    'championship-service': 'Y0KN1cE5ECLLP9UvB_NFgvFIMOf-jdgapWm7SAMDuD8',
+    'battle-service': 'qUee1F3KNaqKV478qV8V9ekJuPRh1uMrY527VfV8tmA',
+    'robot-service': '1xyTLIdN55vuZv_gSqXY3vTkYHasY4TgA5Yf6N_1fMU',
+}
+
+
 def _signed_msg(payload, key_id):
-    # Issue #83: the live listener verifies HMAC headers over the
+    # Issue #83/F3: the live listener verifies Ed25519 headers
     # raw payload bytes before trusting it, so supervision tests
     # feed it signed byte messages like real producers emit.
     from championship_service.infra.event_signing import sign_headers
     from championship_service.utils.serializer import dumps
     raw = dumps(payload).encode('utf-8')
-    return _Msg(raw, sign_headers(raw, key_id=key_id))
+    return _Msg(raw, sign_headers(
+        raw, key_id=key_id,
+        private_key=_TEST_PRIVATE_KEYS[key_id]))
 
 
 class TestSupervision:

@@ -222,17 +222,41 @@ Configuration via environment (compose passes these through from
   Java jar — it does not wire Phase 2 into battles or
   scheduling, non-Java uploads are still rejected, and Phase 1
   behaviour is unchanged either way.
-- `EVENT_SIGNING_KEYS` — per-service Kafka event signing keys
-  (issue #83): comma-separated `key-id=secret` pairs, one per
-  service (`championship-service`, `battle-service`,
-  `robot-service`). Producers HMAC-sign event payloads; consumers
-  reject unsigned/forged events and events signed by the wrong
-  service. Compose carries dev-only defaults for local/smoke;
-  production requires real secrets in `.env` (source them from
-  SSM like `AUTH_SECRET_KEY`). Rotate by adding
-  `<service>/v2=<new secret>` everywhere, flipping that service's
-  `EVENT_SIGNING_KEY_ID` (set per-service in compose), then
-  dropping the old entry.
+- `EVENT_SIGNING_PRIVATE_KEY_<SERVICE>` +
+  `EVENT_VERIFY_PUBLIC_KEYS` — per-producer Ed25519 Kafka event
+  signing (issue #83, advisory F3). Generate with
+  `python3 scripts/event-signing-keys.py --generate`. Compose
+  maps each `EVENT_SIGNING_PRIVATE_KEY_CHAMPIONSHIP_SERVICE` /
+  `_BATTLE_SERVICE` / `_ROBOT_SERVICE` into only that service's
+  container (as `EVENT_SIGNING_PRIVATE_KEY`); every service
+  gets the public-key ring `EVENT_VERIFY_PUBLIC_KEYS`
+  (comma-separated `key-id=base64url-public-key`), so consumers
+  can verify but cannot forge another producer's events.
+  Signed headers bind a timestamp + nonce; consumers reject
+  events older than `EVENT_SIGNING_MAX_AGE_SECONDS` (default
+  48h) as replays. Compose carries dev-only default keys for
+  local/smoke; production requires real keys in `.env` (source
+  them from SSM like `AUTH_SECRET_KEY`). Rotate by adding
+  `<service>/v2=<new public key>` to the ring everywhere,
+  flipping that producer's private key + `EVENT_SIGNING_KEY_ID`
+  (set per-service in compose), then dropping the old entry.
+  **Migrating from the old HMAC ring** (`EVENT_SIGNING_KEYS`,
+  which every service held, so any one could forge any event):
+  1. Before deploying this change, add the generated
+     `EVENT_SIGNING_PRIVATE_KEY_*` + `EVENT_VERIFY_PUBLIC_KEYS`
+     lines to the host `.env`/SSM, keep the existing
+     `EVENT_SIGNING_KEYS`, and set
+     `EVENT_SIGNING_ALLOW_LEGACY_HMAC=true`. Deploying without
+     the new keys and without the flag stops event flow
+     (producers refuse to emit unsigned, consumers reject).
+  2. Deploy; producers sign Ed25519, consumers accept both
+     while in-flight HMAC events drain. Legacy accepts are
+     logged (`Accepted ... via legacy HMAC`).
+  3. Once no legacy accepts appear, set
+     `EVENT_SIGNING_ALLOW_LEGACY_HMAC=false`, remove
+     `EVENT_SIGNING_KEYS` from `.env`/SSM, and restart/redeploy.
+     Until this step, any holder of the old ring can still
+     forge any producer — do not leave the flag on.
 
 ### Robots and ownership
 
@@ -358,7 +382,8 @@ docker compose -f docker-compose.yml -f docker-compose.prod.yml \
 
 Required `.env` values: `DOMAIN`, `AUTH_SECRET_KEY` (32+ chars,
 robot-service only), `AUTH_VERIFY_PUBLIC_KEY` (see `scripts/auth-keys.py`),
-`EVENT_SIGNING_KEYS` (per-service Kafka signing keys, see above),
+`EVENT_SIGNING_PRIVATE_KEY_*` + `EVENT_VERIFY_PUBLIC_KEYS`
+(per-producer Ed25519 Kafka signing, see above),
 `MYSQL_ROOT_PASSWORD`, `MYSQL_DATABASE`, `MYSQL_USER`,
 `MYSQL_PASSWORD` (compose fails fast if one is missing). Optional:
 `ADMIN_USERNAME`/`ADMIN_PASSWORD` to seed the first admin (remove the

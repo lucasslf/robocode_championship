@@ -98,9 +98,13 @@ services:
             # battle-runner reads; keep them in sync via .env.
             - PHASE2_ROBOTS_ENABLED=${PHASE2_ROBOTS_ENABLED:-false}
             - SUPPORT_CONTACT=${SUPPORT_CONTACT:-}
-            # Kafka event signing (issue #83): dev-only default
-            # keys; production requires real ones via .env.
-            - EVENT_SIGNING_KEYS=${EVENT_SIGNING_KEYS:-championship-service=dev-championship-secret-change-me,battle-service=dev-battle-secret-change-me-0000,robot-service=dev-robot-secret-change-me-00000}
+            # Kafka event signing (#83, F3): Ed25519, this
+            # service's private key only + public-key ring.
+            # Dev-only default keys; prod requires real ones.
+            - EVENT_SIGNING_PRIVATE_KEY=${EVENT_SIGNING_PRIVATE_KEY_ROBOT_SERVICE:-M-Ym76iNKECHykJKB78Ct7XCvAdewv4BitxeK2alxE4}
+            - EVENT_VERIFY_PUBLIC_KEYS=${EVENT_VERIFY_PUBLIC_KEYS:-championship-service=yhzh2knZCBULffik_EE6zPT2-CEXj4V-9attQ-GQfVI,battle-service=eCKcvl_gUemddwiNLzSRHta8446hWZTXCFWySPxH_wg,robot-service=mfcOUypZvzoTlU7slStYcYJxenYXr1B2T1xEMiyejjk}
+            - EVENT_SIGNING_ALLOW_LEGACY_HMAC=${EVENT_SIGNING_ALLOW_LEGACY_HMAC:-false}
+            - EVENT_SIGNING_MAX_AGE_SECONDS=${EVENT_SIGNING_MAX_AGE_SECONDS:-}
             - EVENT_SIGNING_KEY_ID=robot-service
             - DATABASE_URL=mysql+pymysql://${MYSQL_USER:-robot-service}:${MYSQL_PASSWORD:-robotsarecool}@database:3306/${MYSQL_DATABASE:-robot-service}
             - ADMIN_USERNAME=${ADMIN_USERNAME:-}
@@ -127,9 +131,13 @@ services:
             # Verify-only Ed25519 public key (#94): validates JWTs
             # but cannot mint them. Derive with scripts/auth-keys.py.
             - AUTH_VERIFY_PUBLIC_KEY=${AUTH_VERIFY_PUBLIC_KEY:-}
-            # Kafka event signing (issue #83): dev-only default
-            # keys; production requires real ones via .env.
-            - EVENT_SIGNING_KEYS=${EVENT_SIGNING_KEYS:-championship-service=dev-championship-secret-change-me,battle-service=dev-battle-secret-change-me-0000,robot-service=dev-robot-secret-change-me-00000}
+            # Kafka event signing (#83, F3): Ed25519, this
+            # service's private key only + public-key ring.
+            # Dev-only default keys; prod requires real ones.
+            - EVENT_SIGNING_PRIVATE_KEY=${EVENT_SIGNING_PRIVATE_KEY_CHAMPIONSHIP_SERVICE:-uqTDo2ZPKXgpNwuTYoQRgmuYmIzSNgEbsLUHFDQraN4}
+            - EVENT_VERIFY_PUBLIC_KEYS=${EVENT_VERIFY_PUBLIC_KEYS:-championship-service=yhzh2knZCBULffik_EE6zPT2-CEXj4V-9attQ-GQfVI,battle-service=eCKcvl_gUemddwiNLzSRHta8446hWZTXCFWySPxH_wg,robot-service=mfcOUypZvzoTlU7slStYcYJxenYXr1B2T1xEMiyejjk}
+            - EVENT_SIGNING_ALLOW_LEGACY_HMAC=${EVENT_SIGNING_ALLOW_LEGACY_HMAC:-false}
+            - EVENT_SIGNING_MAX_AGE_SECONDS=${EVENT_SIGNING_MAX_AGE_SECONDS:-}
             - EVENT_SIGNING_KEY_ID=championship-service
             # Private-ladder permission checks ask robot-service
             # directly (app slice 5).
@@ -242,7 +250,10 @@ services:
             # Enabling it today only unblocks the slice-1 codec;
             # it does not wire Phase 2 into battles.
             - PHASE2_ROBOTS_ENABLED=${PHASE2_ROBOTS_ENABLED:-false}
-            - EVENT_SIGNING_KEYS=${EVENT_SIGNING_KEYS:-championship-service=dev-championship-secret-change-me,battle-service=dev-battle-secret-change-me-0000,robot-service=dev-robot-secret-change-me-00000}
+            - EVENT_SIGNING_PRIVATE_KEY=${EVENT_SIGNING_PRIVATE_KEY_BATTLE_SERVICE:-VM86aGVXqKFu-nN9iAED0B6EI8dRd6aty1NmJkHiI3A}
+            - EVENT_VERIFY_PUBLIC_KEYS=${EVENT_VERIFY_PUBLIC_KEYS:-championship-service=yhzh2knZCBULffik_EE6zPT2-CEXj4V-9attQ-GQfVI,battle-service=eCKcvl_gUemddwiNLzSRHta8446hWZTXCFWySPxH_wg,robot-service=mfcOUypZvzoTlU7slStYcYJxenYXr1B2T1xEMiyejjk}
+            - EVENT_SIGNING_ALLOW_LEGACY_HMAC=${EVENT_SIGNING_ALLOW_LEGACY_HMAC:-false}
+            - EVENT_SIGNING_MAX_AGE_SECONDS=${EVENT_SIGNING_MAX_AGE_SECONDS:-}
             - EVENT_SIGNING_KEY_ID=battle-service
             # Slice 5 + #85 sandbox OS hardening: per-battle
             # leased UID pool (10001-10064), network namespace if
