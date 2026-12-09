@@ -323,7 +323,9 @@ of its division opponents.
 Endpoints: `GET /public-ladders/` and
 `GET /public-ladders/<human|ai|mega>/standings` (guest-readable);
 `POST /public-ladders/sync|schedule|promote` (admin triggers; schedule
-takes an optional `limit`, promote an optional `force`). Compose sets
+takes an optional `limit`, promote an optional `force`);
+`GET /public-ladders/admin/feeder-report` (admin-only feeder/throw
+flags, see docs/feeder-detection.md). Compose sets
 `PUBLIC_LADDER_SCHEDULER_INTERVAL_SECONDS=3600` so the stack schedules
 hourly and promotes when due. Other knobs:
 `PUBLIC_LADDER_MAIN_CAP`, `PUBLIC_LADDER_PROMOTION_COUNT`,

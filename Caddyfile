@@ -184,7 +184,7 @@
 	# /public-ladders/<ladder>/robots/<id> without the JSON
 	# Accept header) deliberately fall through to web below.
 	@blocked_backend {
-		path /auth/* /admin/* /championship /championship/* /battle/* /health /_uploads/* /openapi.json /budget /battles /public-ladders /public-ladders/ /public-ladders/sync /public-ladders/schedule /public-ladders/promote /public-ladders/linked-recordings /robots/versions
+		path /auth/* /admin/* /championship /championship/* /battle/* /health /_uploads/* /openapi.json /budget /battles /public-ladders /public-ladders/ /public-ladders/sync /public-ladders/schedule /public-ladders/promote /public-ladders/linked-recordings /public-ladders/admin/feeder-report /robots/versions
 	}
 	handle @blocked_backend {
 		respond 404
