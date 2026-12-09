@@ -35,6 +35,30 @@ class TestSlidingWindowRateLimiter:
         limiter = SlidingWindowRateLimiter(0, 60)
         for _ in range(100):
             limiter.check('a')
+        assert limiter.record('a') == 0
+
+    def test_record_counts_and_clear_forgets(self):
+        now = [1000.0]
+        limiter = SlidingWindowRateLimiter(
+            2, 60, clock=lambda: now[0])
+        assert limiter.record('a') == 1
+        assert limiter.record('a') == 2
+        assert limiter.record('a') == 3  # past limit: counted, no raise
+        assert limiter.record('b') == 1
+        limiter.clear('a')
+        assert limiter.record('a') == 1
+        now[0] += 61
+        assert limiter.record('a') == 1  # window slid
+
+    def test_record_stored_hits_are_capped(self):
+        # A distributed flood against one key must not grow the
+        # deque without bound inside the window.
+        limiter = SlidingWindowRateLimiter(2, 60)
+        count = 0
+        for _ in range(10_000):
+            count = limiter.record('a')
+        assert count == 2 + 64
+        assert len(limiter._hits['a']) == 2 + 64
 
     def test_key_cardinality_is_capped_with_lru_eviction(self):
         # #146: fresh keys are unbounded inside a window unless the
@@ -173,17 +197,48 @@ class TestAuthRateLimits:
             headers={'X-Forwarded-For': '198.51.100.10, 203.0.113.7'},
         ).status_code == 429
 
-    def test_login_account_bucket_across_ips(self, client, monkeypatch):
+    def test_login_account_bucket_counts_failures_only(
+            self, client, monkeypatch):
+        # GHSA-579m-cx82-74gj: the per-account bucket used to count
+        # every attempt and reject before the password check, so
+        # junk logins from many IPs locked the owner out. Now only
+        # failures count, failed attempts past the limit get a
+        # progressive 429, and the correct password always works.
         monkeypatch.setenv('TRUST_PROXY_HEADERS', 'true')
         monkeypatch.setenv('LOGIN_RATE_LIMIT_PER_MINUTE', '0')
+        monkeypatch.setenv('LOGIN_IP_RATE_LIMIT_PER_MINUTE', '0')
         monkeypatch.setenv('LOGIN_ACCOUNT_RATE_LIMIT_PER_MINUTE', '2')
-        for ip in ('203.0.113.1', '203.0.113.2'):
-            assert _login(
-                client, password='wrong-password',
-                headers={'X-Forwarded-For': ip}).status_code == 401
+        statuses = [
+            _login(client, password='wrong-password',
+                   headers={'X-Forwarded-For': f'203.0.113.{i}'})
+            for i in range(1, 6)
+        ]
+        assert [r.status_code for r in statuses] == \
+            [401, 401, 429, 429, 429]
+        # Progressive Retry-After on the failed attempts: 1, 2, 4.
+        assert [int(r.headers['Retry-After']) for r in statuses[2:]] \
+            == [1, 2, 4]
+        # The owner, from their own address, is not locked out.
         assert _login(
-            client, headers={'X-Forwarded-For': '203.0.113.3'},
-        ).status_code == 429
+            client, headers={'X-Forwarded-For': '198.51.100.1'},
+        ).status_code == 200
+        # Success cleared the bucket: a fresh failure is a plain 401.
+        assert _login(
+            client, password='wrong-password',
+            headers={'X-Forwarded-For': '203.0.113.9'},
+        ).status_code == 401
+
+    def test_login_correct_passwords_never_count_toward_account(
+            self, client, monkeypatch):
+        monkeypatch.setenv('TRUST_PROXY_HEADERS', 'true')
+        monkeypatch.setenv('LOGIN_RATE_LIMIT_PER_MINUTE', '0')
+        monkeypatch.setenv('LOGIN_IP_RATE_LIMIT_PER_MINUTE', '0')
+        monkeypatch.setenv('LOGIN_ACCOUNT_RATE_LIMIT_PER_MINUTE', '2')
+        for i in range(1, 6):
+            assert _login(
+                client,
+                headers={'X-Forwarded-For': f'203.0.113.{i}'},
+            ).status_code == 200
 
     def test_login_long_username_flood_bounded_and_harmless(self, client):
         # #146: rotating ~100 KB usernames used to grow the limiter

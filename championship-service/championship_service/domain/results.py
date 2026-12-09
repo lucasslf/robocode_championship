@@ -430,6 +430,11 @@ def _record_battle_event_once(event: BattleEvent):
     if championship is not None:
         championship.updated_at = _utcnow()
     db.session.commit()
+    if event.event == 'BattleFinished':
+        # Standings cache (#255): a finish changes APS/pairings.
+        # Lazy import: public_ladders imports this module.
+        from championship_service.domain import public_ladders
+        public_ladders.invalidate_standings_cache()
     return record
 
 

@@ -12,6 +12,7 @@ import {
   listRobots,
   type ChampionshipResults,
 } from "@/lib/api";
+import { errorMessageForCode } from "@/lib/error-codes";
 import { requireUser } from "@/lib/session";
 
 export const metadata: Metadata = { title: "Private ladder" };
@@ -26,6 +27,7 @@ export default async function LadderPage({
   const { id } = await params;
   const { user, token } = await requireUser(`/ladders/${id}`);
   const { error, started } = await searchParams;
+  const errorText = errorMessageForCode(error);
   let payload: ChampionshipResults;
   try {
     payload = await getChampionshipResults(id, token);
@@ -57,7 +59,7 @@ export default async function LadderPage({
       <p>
         <Link href="/ladders">← My private ladders</Link>
       </p>
-      {error ? <p className="alert error" role="alert">{error}</p> : null}
+      {errorText ? <p className="alert error" role="alert">{errorText}</p> : null}
       {started ? <p className="alert success" role="status">Ladder started.</p> : null}
       {championship.status === "pending" ||
       championship.status === "started" ? (

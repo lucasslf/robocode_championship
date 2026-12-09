@@ -33,7 +33,7 @@ def init_db(app):
     db.init_app(app)
     # Import models so create_all sees them.
     from championship_service.domain import (  # noqa: F401
-        agent_battles, public_ladders, results)
+        agent_battles, dead_letter, public_ladders, results)
     from championship_service.infra import leader_lock  # noqa: F401
 
     with app.app_context():

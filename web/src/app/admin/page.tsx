@@ -14,6 +14,7 @@ import {
   listAdminUsers,
 } from "@/lib/api";
 import { attributionLabel } from "@/lib/attribution";
+import { errorMessageForCode } from "@/lib/error-codes";
 import { getCurrentUser, sessionToken } from "@/lib/session";
 
 import {
@@ -122,6 +123,7 @@ export default async function AdminPage({
   searchParams: Promise<{ error?: string; saved?: string }>;
 }) {
   const { error, saved } = await searchParams;
+  const errorText = errorMessageForCode(error);
   const user = await getCurrentUser().catch(() => null);
   // Admin-only page: everyone else gets a 404, and the nav link is
   // only rendered for admins. Backend endpoints re-check the role.
@@ -172,7 +174,7 @@ export default async function AdminPage({
         </a>{" "}
         <a href="#admin-invites">Invite codes{invites ? ` (${invites.length})` : ""}</a>
       </p>
-      {error ? <p className="alert error" role="alert">{error}</p> : null}
+      {errorText ? <p className="alert error" role="alert">{errorText}</p> : null}
       {saved && SAVED_MESSAGES[saved] ? (
         <p className="alert success" role="status">{SAVED_MESSAGES[saved]}</p>
       ) : null}
