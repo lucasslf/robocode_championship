@@ -3,7 +3,7 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 
 import { LoginForm } from "@/components/AuthForms";
-import { registrationInviteRequired } from "@/lib/api";
+import { registrationConfig } from "@/lib/api";
 import { safeNextPath } from "@/lib/next-path";
 import { registerLinkLabel } from "@/lib/registration";
 import { errorMessageForCode } from "@/lib/error-codes";
@@ -21,7 +21,8 @@ export default async function LoginPage({
   if (await getCurrentUser().catch(() => null)) {
     redirect(nextPath ?? "/robots");
   }
-  const inviteRequired = await registrationInviteRequired();
+  const { inviteRequired, githubOAuthEnabled } =
+    await registrationConfig();
 
   return (
     <section className="card">
@@ -32,6 +33,20 @@ export default async function LoginPage({
         </p>
       ) : null}
       <LoginForm initialError={errorMessageForCode(error)} nextPath={nextPath} />
+      {githubOAuthEnabled ? (
+        <p>
+          <Link
+            className="button secondary"
+            href={
+              nextPath
+                ? `/login/github?next=${encodeURIComponent(nextPath)}`
+                : "/login/github"
+            }
+          >
+            Continue with GitHub
+          </Link>
+        </p>
+      ) : null}
       <p>
         No account?{" "}
         <Link href="/register">{registerLinkLabel(inviteRequired)}</Link>

@@ -86,6 +86,11 @@ services:
             # card on the ladder page. Set DONATIONS_URL in the
             # host .env to the provider's https page to enable.
             - DONATIONS_URL=${DONATIONS_URL:-}
+            # GitHub OAuth (#270): client id + callback only in
+            # web; the secret stays in robot-service. Empty =
+            # button hidden. See docs/github-oauth.md.
+            - GITHUB_OAUTH_CLIENT_ID=${GITHUB_OAUTH_CLIENT_ID:-}
+            - GITHUB_OAUTH_CALLBACK_URL=${GITHUB_OAUTH_CALLBACK_URL:-}
         # Behind Caddy only; not published directly.
         ports: !override []
 
@@ -124,6 +129,12 @@ services:
             # (docs/public-launch-checklist.md section 3). Web UI
             # follows via GET /auth/registration-config.
             - REGISTRATION_INVITE_REQUIRED=${REGISTRATION_INVITE_REQUIRED:-true}
+            # GitHub OAuth (#270): all three or disabled. New
+            # OAuth accounts still need an invite while the flag
+            # above is true; flip both at launch (checklist s.3).
+            - GITHUB_OAUTH_CLIENT_ID=${GITHUB_OAUTH_CLIENT_ID:-}
+            - GITHUB_OAUTH_CLIENT_SECRET=${GITHUB_OAUTH_CLIENT_SECRET:-}
+            - GITHUB_OAUTH_CALLBACK_URL=${GITHUB_OAUTH_CALLBACK_URL:-}
             # Phase 2 kill-switch (default false): upload-side
             # gate for Phase 2 runtime declarations, same flag
             # as battle-runner (docs/phase-1.5-agentic.md).

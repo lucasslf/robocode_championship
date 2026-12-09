@@ -6,7 +6,11 @@ import { CreateApiKeyForm } from "@/components/ApiKeyForms";
 import { ChangePasswordForm } from "@/components/AuthForms";
 import { ResponsiveTable } from "@/components/ResponsiveTable";
 import { SubmitButton } from "@/components/SubmitButton";
-import { listApiKeys, type ApiKey } from "@/lib/api";
+import {
+  listApiKeys,
+  registrationConfig,
+  type ApiKey,
+} from "@/lib/api";
 import { errorMessageForCode } from "@/lib/error-codes";
 import { getCurrentUser, sessionToken } from "@/lib/session";
 
@@ -17,6 +21,7 @@ export const metadata: Metadata = { title: "Account" };
 const SAVED_MESSAGES: Record<string, string> = {
   "1": "Password changed. Other sessions have been signed out.",
   "key-revoked": "API key revoked. It can no longer be used.",
+  "github-linked": "GitHub account linked. You can sign in with GitHub.",
 };
 
 function keyStatus(key: ApiKey): string {
@@ -39,6 +44,7 @@ export default async function AccountPage({
   const { error, saved } = await searchParams;
   const errorText = errorMessageForCode(error);
   const token = await sessionToken();
+  const { githubOAuthEnabled } = await registrationConfig();
   // A key-list failure must not lock the user out of changing their
   // password, so degrade this section instead of failing the page.
   let apiKeys: ApiKey[] = [];
@@ -68,6 +74,24 @@ export default async function AccountPage({
             {errorText}
           </p>
         ) : null}
+        <h2>GitHub</h2>
+        {user.github_login ? (
+          <p className="muted">
+            Linked to GitHub user {user.github_login}. You can sign
+            in with GitHub.
+          </p>
+        ) : githubOAuthEnabled ? (
+          <p>
+            <Link
+              className="button secondary"
+              href="/login/github?link=1&next=%2Faccount"
+            >
+              Link GitHub account
+            </Link>
+          </p>
+        ) : (
+          <p className="muted">GitHub sign-in is not enabled yet.</p>
+        )}
         <h2>Change password</h2>
         <p className="muted">
           Changing your password signs out other sessions and revokes

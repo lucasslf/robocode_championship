@@ -23,10 +23,14 @@ from robot_service.infra.errors import ApiError
 
 import hashlib
 import ipaddress
+import json
 import logging
 import os
 import re
 import secrets
+import urllib.error
+import urllib.parse
+import urllib.request
 from datetime import datetime, timedelta, timezone
 from functools import wraps
 
@@ -321,7 +325,9 @@ def login(username, password):
         'login', '%s:%s' % (client_ip, normalized),
         _env_int('LOGIN_RATE_LIMIT_PER_MINUTE', 20), 60)
     user = get_user_by_username(normalized)
-    password_hash = user.password_hash if user else _DUMMY_HASH
+    # OAuth-only accounts have no password hash; dummy keeps timing.
+    password_hash = (user.password_hash if user and user.password_hash
+                     else _DUMMY_HASH)
     account_limit = _env_int(
         'LOGIN_ACCOUNT_RATE_LIMIT_PER_MINUTE', 30)
     if not check_password_hash(password_hash, password) \
@@ -344,6 +350,8 @@ def login(username, password):
             raise AuthError(
                 'too many requests, try again later', status=429,
                 retry_after=min(60, 2 ** min(excess - 1, 6)))
+        raise AuthError('invalid username or password', status=401)
+    if not user.password_hash:
         raise AuthError('invalid username or password', status=401)
     clear_rate_limit(
         'login-account', normalized, account_limit, 60)
@@ -390,6 +398,7 @@ def change_password(user: User, current_password, new_password):
         _env_int('CHANGE_PASSWORD_RATE_LIMIT_PER_HOUR', 10), 3600)
     if not isinstance(current_password, str) \
             or len(current_password) > MAX_PASSWORD_LENGTH \
+            or not user.password_hash \
             or not check_password_hash(
                 user.password_hash, current_password):
         raise AuthError('current password is incorrect', status=401)
@@ -671,6 +680,230 @@ def require_admin(view):
                            code='forbidden'), 403
         return view(*args, **kwargs)
     return wrapped
+
+
+# --- GitHub OAuth (#270) -------------------------------------------
+# Public-launch auth: GitHub OAuth first (owner decision
+# 2026-12-09; non-developer audience is not a concern because
+# standings/recordings are guest-readable). Disabled unless
+# GITHUB_OAUTH_CLIENT_ID, GITHUB_OAUTH_CLIENT_SECRET and
+# GITHUB_OAUTH_CALLBACK_URL are all set, so the invite-era
+# username/password flow is unchanged during the soak. The web
+# tier owns the browser redirect + CSRF state cookie and posts
+# the code here server-side; the client secret never leaves this
+# service. No OAuth scopes are requested: the token only reads
+# the public profile (numeric id + login) from GET /user, and is
+# discarded after the exchange (never stored).
+
+GITHUB_TOKEN_URL = 'https://github.com/login/oauth/access_token'
+GITHUB_USER_URL = 'https://api.github.com/user'
+
+
+def github_oauth_config():
+    client_id = os.environ.get('GITHUB_OAUTH_CLIENT_ID', '').strip()
+    client_secret = os.environ.get(
+        'GITHUB_OAUTH_CLIENT_SECRET', '').strip()
+    callback = os.environ.get(
+        'GITHUB_OAUTH_CALLBACK_URL', '').strip()
+    if not (client_id and client_secret and callback):
+        return None
+    parsed = urllib.parse.urlparse(callback)
+    if parsed.scheme != 'https' and parsed.hostname not in (
+            'localhost', '127.0.0.1'):
+        logger.warning(
+            'GITHUB_OAUTH_CALLBACK_URL must be https; OAuth disabled')
+        return None
+    return {'client_id': client_id, 'client_secret': client_secret,
+            'callback_url': callback}
+
+
+def github_oauth_enabled() -> bool:
+    return github_oauth_config() is not None
+
+
+def _github_http_json(url, form=None, access_token=None):
+    """One GitHub API call; isolated so tests can stub it."""
+    data = urllib.parse.urlencode(form).encode() if form else None
+    request = urllib.request.Request(url, data=data, headers={
+        'Accept': 'application/json',
+        'User-Agent': 'robocode-championship',
+        **({'Authorization': 'Bearer ' + access_token}
+           if access_token else {}),
+    })
+    try:
+        with urllib.request.urlopen(request, timeout=10) as response:
+            return json.loads(response.read().decode('utf-8'))
+    except (urllib.error.URLError, ValueError, UnicodeDecodeError) \
+            as error:
+        raise AuthError(
+            'GitHub sign-in failed, try again', status=502,
+            code='github_oauth_failed') from error
+
+
+def _github_username(login, github_id):
+    """Ladder username for a new GitHub account.
+
+    GitHub login lowercased/truncated; collisions (including a
+    pre-existing password account with the same name -- never
+    auto-linked, that would be an account-takeover path) and
+    reserved names get a numeric suffix.
+    """
+    base = re.sub(r'[^a-z0-9_.-]', '-', login.lower()).strip('.-_')
+    base = base[:32] or 'github-user'
+    if len(base) < 3:
+        base = (base + '-gh')[:32]
+    candidate = base
+    suffix = 1
+    while candidate in RESERVED_USERNAMES or candidate.startswith(
+            RESERVED_USERNAME_PREFIXES) or \
+            get_user_by_username(candidate) is not None:
+        suffix += 1
+        tail = '-%d' % suffix
+        candidate = base[:32 - len(tail)] + tail
+        if suffix > 100:  # pathological; fall back to the id
+            tail = '-%d' % github_id
+            candidate = base[:32 - len(tail)] + tail
+            break
+    return candidate
+
+
+def _claim_invite(invite_code, user):
+    """Validate + atomically consume an invite for `user` (#94
+    claim semantics, shared with register()). Caller commits;
+    on failure the caller rolls back the pending user."""
+    now = _utcnow()
+    if not invite_code or not isinstance(invite_code, str):
+        raise AuthError(
+            'an invite code is required', status=403,
+            code='invite_required')
+    invite = db.session.execute(
+        db.select(InviteCode).where(
+            InviteCode.code_hash == _hash_secret(invite_code.strip()))
+    ).scalar_one_or_none()
+    if invite is None or invite.used_at is not None:
+        raise AuthError('invalid invite code', status=403,
+                        code='invite_required')
+    if invite.expires_at is not None and invite.expires_at <= now:
+        raise AuthError('invite code expired', status=403,
+                        code='invite_required')
+    claimed = db.session.execute(
+        db.update(InviteCode)
+        .where(
+            InviteCode.id == invite.id,
+            InviteCode.used_at.is_(None),
+            db.or_(InviteCode.expires_at.is_(None),
+                   InviteCode.expires_at > now),
+        )
+        .values(used_by=user.id, used_at=now)
+    ).rowcount
+    if claimed != 1:
+        raise AuthError('invalid invite code', status=403,
+                        code='invite_required')
+
+
+def exchange_github_code(code, redirect_uri, invite_code=None,
+                         link_user=None):
+    """Exchange an OAuth code for a session.
+
+    Returns (user, created, linked). Identity is the GitHub
+    numeric id: a known id logs its account in (login name
+    refreshed); an unknown id creates an account -- still
+    invite-gated while REGISTRATION_INVITE_REQUIRED is on, so
+    enabling OAuth during the soak does not bypass invites --
+    unless link_user (an authenticated session) is linking it
+    to their existing account.
+    """
+    config = github_oauth_config()
+    if config is None:
+        raise AuthError(
+            'GitHub sign-in is not configured', status=503,
+            code='github_oauth_unavailable')
+    _rate_limit(
+        'github-oauth', _client_ip(),
+        _env_int('GITHUB_OAUTH_RATE_LIMIT_PER_HOUR', 60), 3600)
+    if not code or not isinstance(code, str) or len(code) > 512:
+        raise AuthError('GitHub sign-in failed, try again',
+                        status=400, code='github_oauth_failed')
+    if redirect_uri != config['callback_url']:
+        raise AuthError('GitHub sign-in failed, try again',
+                        status=400, code='github_oauth_failed')
+    token_body = _github_http_json(GITHUB_TOKEN_URL, form={
+        'client_id': config['client_id'],
+        'client_secret': config['client_secret'],
+        'code': code,
+        'redirect_uri': redirect_uri,
+    })
+    access_token = token_body.get('access_token') \
+        if isinstance(token_body, dict) else None
+    if not access_token:
+        raise AuthError('GitHub sign-in failed, try again',
+                        status=401, code='github_oauth_failed')
+    profile = _github_http_json(
+        GITHUB_USER_URL, access_token=access_token)
+    github_id = profile.get('id') if isinstance(profile, dict) else None
+    github_login = profile.get('login') \
+        if isinstance(profile, dict) else None
+    if not isinstance(github_id, int) or isinstance(github_id, bool) \
+            or not isinstance(github_login, str) or not github_login:
+        raise AuthError('GitHub sign-in failed, try again',
+                        status=502, code='github_oauth_failed')
+    github_login = github_login[:64]
+
+    existing = db.session.execute(
+        db.select(User).where(User.github_id == github_id)
+    ).scalar_one_or_none()
+    if link_user is not None:
+        if existing is not None and existing.id != link_user.id:
+            raise AuthError(
+                'that GitHub account is already linked to another '
+                'account', status=409, code='github_already_linked')
+        if not link_user.is_active:
+            raise AuthError('account is deactivated', status=403)
+        linked = link_user.github_id != github_id
+        link_user.github_id = github_id
+        link_user.github_login = github_login
+        try:
+            db.session.commit()
+        except IntegrityError as error:
+            db.session.rollback()
+            raise AuthError(
+                'that GitHub account is already linked to another '
+                'account', status=409,
+                code='github_already_linked') from error
+        return link_user, False, linked
+    if existing is not None:
+        if not existing.is_active:
+            raise AuthError('account is deactivated', status=403)
+        if existing.github_login != github_login:
+            existing.github_login = github_login
+            db.session.commit()
+        return existing, False, False
+
+    user = User(
+        username=_github_username(github_login, github_id),
+        password_hash=None,
+        role=ROLE_PLAYER,
+        github_id=github_id,
+        github_login=github_login,
+    )
+    db.session.add(user)
+    try:
+        db.session.flush()
+        if registration_invite_required():
+            _claim_invite(invite_code, user)
+        db.session.commit()
+    except AuthError:
+        db.session.rollback()
+        raise
+    except IntegrityError as error:
+        # Username/github-id race: unique constraints are the
+        # authority; the loser retries and lands on the winner.
+        db.session.rollback()
+        raise AuthError(
+            'GitHub sign-in failed, try again', status=409,
+            code='github_oauth_failed') from error
+    return user, True, False
+
 
 
 def seed_admin_from_env():

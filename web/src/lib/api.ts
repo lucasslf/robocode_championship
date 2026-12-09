@@ -3,13 +3,17 @@
 import { headers } from "next/headers";
 import { ApiError } from "./errors";
 import { supportContactFromConfig } from "./contact";
-import { inviteRequiredFromConfig } from "./registration";
+import {
+  githubOAuthEnabledFromConfig,
+  inviteRequiredFromConfig,
+} from "./registration";
 import { chunkIds, collectPages } from "./pagination";
 export { ApiError } from "./errors";
 export type User = {
   id: string;
   username: string;
   role: "admin" | "player";
+  github_login?: string | null;
 };
 
 export type RobotVersion = {
@@ -203,13 +207,49 @@ export function login(username: string, password: string) {
  * (invite field shown) if robot-service is unreachable or returns
  * anything unexpected; the backend enforces the gate either way.
  */
-export async function registrationInviteRequired(): Promise<boolean> {
+export async function registrationConfig(): Promise<{
+  inviteRequired: boolean;
+  githubOAuthEnabled: boolean;
+}> {
   try {
     const data = await request<unknown>("/auth/registration-config");
-    return inviteRequiredFromConfig(data);
+    return {
+      inviteRequired: inviteRequiredFromConfig(data),
+      githubOAuthEnabled: githubOAuthEnabledFromConfig(data),
+    };
   } catch {
-    return true;
+    return { inviteRequired: true, githubOAuthEnabled: false };
   }
+}
+
+export async function registrationInviteRequired(): Promise<boolean> {
+  return (await registrationConfig()).inviteRequired;
+}
+
+/**
+ * Exchange a GitHub OAuth code via robot-service (#270). The
+ * client secret stays there; this tier only forwards the code
+ * after verifying its CSRF state cookie. A session token, when
+ * passed, links the GitHub identity to that account.
+ */
+export function githubExchange(
+  code: string,
+  redirectUri: string,
+  inviteCode?: string,
+  linkToken?: string,
+) {
+  return request<AuthResponse & { created: boolean; linked: boolean }>(
+    "/auth/github/exchange",
+    {
+      method: "POST",
+      token: linkToken,
+      json: {
+        code,
+        redirect_uri: redirectUri,
+        ...(inviteCode ? { invite_code: inviteCode } : {}),
+      },
+    },
+  );
 }
 
 /**

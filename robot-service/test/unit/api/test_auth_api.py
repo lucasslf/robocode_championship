@@ -166,13 +166,15 @@ class TestRegistrationInviteFlag:
     def test_config_defaults_to_invite_required(self, client):
         resp = client.get('/auth/registration-config')
         assert resp.status_code == 200
-        assert resp.get_json() == {'invite_required': True}
+        assert resp.get_json() == {
+            'invite_required': True, 'github_oauth_enabled': False}
 
     def test_explicit_true_keeps_invite_gate(self, client, monkeypatch):
         monkeypatch.setenv('REGISTRATION_INVITE_REQUIRED', 'true')
         assert client.get(
             '/auth/registration-config').get_json() == {
-                'invite_required': True}
+                'invite_required': True,
+                'github_oauth_enabled': False}
         resp = client.post('/auth/register', json={
             'username': 'player1', 'password': PLAYER_PASSWORD})
         assert resp.status_code == 403
@@ -181,7 +183,8 @@ class TestRegistrationInviteFlag:
         monkeypatch.setenv('REGISTRATION_INVITE_REQUIRED', 'maybe')
         assert client.get(
             '/auth/registration-config').get_json() == {
-                'invite_required': True}
+                'invite_required': True,
+                'github_oauth_enabled': False}
         resp = client.post('/auth/register', json={
             'username': 'player1', 'password': PLAYER_PASSWORD})
         assert resp.status_code == 403
@@ -190,7 +193,8 @@ class TestRegistrationInviteFlag:
         monkeypatch.setenv('REGISTRATION_INVITE_REQUIRED', 'false')
         assert client.get(
             '/auth/registration-config').get_json() == {
-                'invite_required': False}
+                'invite_required': False,
+                'github_oauth_enabled': False}
         resp = client.post('/auth/register', json={
             'username': 'player1', 'password': PLAYER_PASSWORD})
         assert resp.status_code == 201, resp.data

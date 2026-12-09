@@ -92,6 +92,9 @@ services:
             # .env to open registration (public launch). The web UI
             # reads the gate from GET /auth/registration-config.
             - REGISTRATION_INVITE_REQUIRED=${REGISTRATION_INVITE_REQUIRED:-true}
+            - GITHUB_OAUTH_CLIENT_ID=${GITHUB_OAUTH_CLIENT_ID:-}
+            - GITHUB_OAUTH_CLIENT_SECRET=${GITHUB_OAUTH_CLIENT_SECRET:-}
+            - GITHUB_OAUTH_CALLBACK_URL=${GITHUB_OAUTH_CALLBACK_URL:-}
             # Phase 2 kill-switch (default false): robot-service
             # rejects Phase 2 runtime declarations at upload
             # while off (docs/phase-1.5-agentic.md). Same flag the
@@ -194,6 +197,8 @@ services:
             # (default) hides the card. Set to the donation
             # provider's https page to turn it on.
             - DONATIONS_URL=${DONATIONS_URL:-}
+            - GITHUB_OAUTH_CLIENT_ID=${GITHUB_OAUTH_CLIENT_ID:-}
+            - GITHUB_OAUTH_CALLBACK_URL=${GITHUB_OAUTH_CALLBACK_URL:-}
         ports:
             - "3000:3000"
         depends_on:

@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { inviteRequiredFromConfig, registerLinkLabel } from "./registration.ts";
+import {
+  githubOAuthEnabledFromConfig,
+  inviteRequiredFromConfig,
+  registerLinkLabel,
+} from "./registration.ts";
 
 test("explicit false opens registration", () => {
   assert.equal(inviteRequiredFromConfig({ invite_required: false }), false);
@@ -18,4 +22,11 @@ test("true, missing, or malformed config fails closed", () => {
     registerLinkLabel(true),
     "Register with an invite code",
   );
+});
+
+test("github oauth only on explicit true", () => {
+  assert.equal(githubOAuthEnabledFromConfig({ github_oauth_enabled: true }), true);
+  assert.equal(githubOAuthEnabledFromConfig({ github_oauth_enabled: "true" }), false);
+  assert.equal(githubOAuthEnabledFromConfig({}), false);
+  assert.equal(githubOAuthEnabledFromConfig(null), false);
 });

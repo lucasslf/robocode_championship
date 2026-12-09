@@ -23,7 +23,7 @@ project owner unless a row says otherwise; "status" is as of the
 | --- | --- | --- | --- | --- |
 | 1 | Legacy-test cleanup + ladder-history call | owner | open — live inventory not done | #278 |
 | 2 | Public name, trademark search, domain | owner | open — still "Robocode Championship" | #276 |
-| 3 | Auth model: GitHub OAuth vs email verification | owner decides, then implement | **reopened** — 2026-12-05 "No OAuth gate" superseded, see section 3 | #270 |
+| 3 | Auth model: GitHub OAuth first | implement, then owner configures OAuth app | **decided + implemented** — disabled until env set, invite gate preserved, see section 3 | #270 |
 | 3 | Captcha / anti-abuse for open registration | implement | open — none exists | #271 |
 | 3 | Email + self-service password reset | implement | open — admin-issued tokens only | #272 |
 | 4 | Cost ceiling, unified budget, kill switches | owner + implement | open — per-source caps only | #274 |
@@ -35,8 +35,9 @@ project owner unless a row says otherwise; "status" is as of the
 | 8 | Donations provider + terms/tax note | owner | open — card hidden, no provider chosen | #273 |
 | 9 | Soak exit criteria, announcement, rollback | owner | open | #281 |
 
-Already-tracked adjacent work: feeder/throw detection (#268) and
-QA gaps (#253) are open but are not launch gates by themselves.
+Already-tracked adjacent work: feeder/throw detection (#268)
+is implemented (flag-only admin report); QA gaps (#253) remain
+open but are not a launch gate by themselves.
 
 ## 1. Legacy-test cleanup — Gate (#278)
 
@@ -119,73 +120,76 @@ No name has been chosen and no trademark search is recorded.
 Done when: the public site, domain, and docs carry the new name
 and the trademark search is on record.
 
-## 3. Accounts: open registration at launch — Decision reopened, flip is a Gate
+## 3. Accounts: GitHub OAuth at launch — Decision made, flip is a Gate
 
-Current state: username/password only. Registration is gated by
-`REGISTRATION_INVITE_REQUIRED` on robot-service (default `true`:
-single-use invite codes, 7-day default expiry,
-`robot-service/robot_service/service/auth.py`). The web UI mirrors
-the gate via `GET /auth/registration-config` (invite field and
-"invite-only" copy disappear when the flag is off), so there is no
-second knob to flip. There is no email field and no mail delivery:
+Current state: username/password plus GitHub OAuth (#270,
+`docs/github-oauth.md`), disabled until the OAuth env vars are
+set. Registration is gated by `REGISTRATION_INVITE_REQUIRED`
+on robot-service (default `true`: single-use invite codes,
+7-day default expiry). The web UI mirrors the gate via
+`GET /auth/registration-config`. No email field/mail delivery:
 password reset is an admin-issued one-time token. Sessions are
-Ed25519 JWTs; API keys are scoped, hash-stored, revocable. No OAuth
-code exists.
+Ed25519 JWTs; API keys are scoped, hash-stored, revocable.
+Standings and battle recordings are guest-readable, so
+watching needs no account.
 
-**Owner decision (2026-12-05), partly superseded 2026-12-09:**
-invite code only during tests; registration opens to the public
-at launch. The "No OAuth gate" part is **reopened**: the owner
-now thinks GitHub auth and/or email verification may be needed
-to avoid account-creation abuse once registration is completely
-public. Until that decision is re-made and implemented
-(#270), do not flip registration open on
-username/password alone without an explicit waiver.
+**Owner decision (2026-12-09, superseding 2026-12-05 "No OAuth
+gate"):** GitHub OAuth first; non-developer audience is not a
+concern. Invite flow stays until launch day; then flip to open
+registration via GitHub OAuth. Email signup later only if
+demand shows.
 
-- [ ] **Decision + implementation (#270):** GitHub
-  OAuth required, email verification required, both, or neither
-  (explicit waiver). Cover existing invite-era accounts
-  (link/grandfather), username collisions, identity data stored
-  and shown, and recovery if the external account is lost.
 - [ ] **Gate (#271):** captcha/anti-abuse challenge
   on registration, or a recorded reason the auth decision makes
   it unnecessary. Server-side verification, fail closed,
   registration-spike alerting.
 - [ ] **Gate (#272):** email collection +
-  self-service password reset, or — if GitHub-OAuth-only wins —
-  a documented recovery story that closes this as waived.
+  self-service password reset, or — GitHub-OAuth-first having
+  won — a documented recovery story that closes this as waived.
 
+- [ ] Create the GitHub OAuth app and set
+  `GITHUB_OAUTH_CLIENT_ID` / `GITHUB_OAUTH_CLIENT_SECRET` /
+  `GITHUB_OAUTH_CALLBACK_URL=https://<DOMAIN>/login/github/callback`
+  in the host `.env` (steps in `docs/github-oauth.md`);
+  redeploy and verify `github_oauth_enabled: true`, GitHub
+  login for a linked account, and that a *new* GitHub account
+  still needs an invite while the gate is on.
 - [ ] **Gate — flip at publish:** set
   `REGISTRATION_INVITE_REQUIRED=false` in the host `.env` and
   redeploy/restart robot-service as part of the launch sequence
   (section 10). Until that flip, the live site stays invite-only;
-  do not flip early just because the code supports it.
+  do not flip early just because the code supports it. Decide at
+  flip time whether username/password registration stays open
+  alongside OAuth.
 - [ ] Verify after the flip, before announcing:
   `GET /auth/registration-config` returns
-  `{"invite_required": false}`, the `/register` page shows no
-  invite-code field, and a fresh account can register with only
-  username + password (then remove or keep that probe account
-  deliberately). Also confirm flipping back to `true` re-gates
-  registration if abuse forces a retreat — outstanding invite
-  codes are not consumed while registration is open.
+  `{"invite_required": false, "github_oauth_enabled": true}`,
+  a fresh GitHub account registers with no invite, standings
+  and a battle replay load signed out, and flipping back to
+  `true` re-gates new accounts if abuse forces a retreat —
+  outstanding invite codes are not consumed while registration
+  is open.
 - [ ] Signup abuse controls tuned for open registration
-  (section 4): the register rate limit (20/hour/IP default) is
-  not a Sybil defense on its own, and every per-user quota
-  multiplies by accounts once anyone can register.
-- [ ] Recovery limitation accepted or closed: with no email
-  collection/verification, a forgotten password still means an
-  admin-issued reset token. Either publish that limitation with
-  the support contact (section 7) or build email + self-service
-  reset before announcing; do not leave it implicit.
-- [ ] Publish terms/privacy covering what account data is stored
-  (today: username, password hash, API-key hashes, robots,
-  battle history) and the `ai_built` declaration rule
-  (honor-based at launch; AI bots never enter human rankings).
+  (section 4): per-account quotas + cost kill switch still
+  apply; OAuth raises Sybil cost but does not cap compute.
+- [ ] Recovery limitation accepted or closed: GitHub accounts
+  recover via GitHub; password-only accounts still need an
+  admin-issued reset token. Publish that with the support
+  contact (section 7) or build email reset; do not leave it
+  implicit.
+- [ ] Publish terms/privacy covering what account data is
+  stored (username, password hash if set, GitHub id/login if
+  linked, API-key hashes, robots, battle history) and the
+  `ai_built` declaration rule (honor-based at launch; AI bots
+  never enter human rankings).
 - [ ] Confirm deactivation semantics are the moderation lever:
-  login stops immediately, API keys revoked, robots
-  soft-deleted; championship-service re-checks account state
-  per request. Reactivation restores login only.
+  login (password and GitHub) stops immediately, API keys
+  revoked, robots soft-deleted; championship-service
+  re-checks account state per request. Reactivation restores
+  login only.
 
-Done when: the flag is flipped at publish, open registration is
+Done when: OAuth is configured and verified invite-gated, the
+flag is flipped at publish, open GitHub registration is
 verified end to end, and the recovery limitation is explicitly
 accepted or closed.
 
@@ -455,8 +459,10 @@ written down before anyone flips a flag.
 
 1. Section 2 decision (name, #276) — it blocks domain,
    published policies, support and donations identity.
-2. Section 3 auth decision (#270) implemented, with captcha
-   (#271) and email/reset (#272) done or explicitly waived.
+2. Section 3 is decided: GitHub OAuth (#270), invite until
+   launch day; OAuth app configured + verified invite-gated,
+   with captcha (#271) and email/reset (#272) done or
+   explicitly waived.
 3. Section 5 decision (#280): Phase 1 launch vs Phase 2 wait,
    with public wording.
 4. Legacy-test cleanup (section 1, #278) and ladder-history
@@ -473,6 +479,7 @@ written down before anyone flips a flag.
 7. Launch day, in order: set `DONATIONS_URL` if donations go
    live; flip `REGISTRATION_INVITE_REQUIRED=false` in the host
    `.env`, redeploy/restart robot-service, verify open
-   registration (section 3); then announce. If abuse or cost
+   GitHub registration + guest standings/replay (section 3);
+   then announce. If abuse or cost
    forces a retreat, flip back to `true` (invite-only) and use
    the section 4 kill switches — no code change needed.
