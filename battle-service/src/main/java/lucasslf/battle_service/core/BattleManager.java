@@ -736,15 +736,37 @@ public class BattleManager {
         onTerminalSignalSent.run();
     }
 
-    private static String displayName(Robot robot) {
+    /**
+     * Name recorded on forfeit results. Normal results carry the
+     * engine identity (full classname, e.g. lucasslf.Augur), so
+     * forfeits must too — the short display name (Augur) made
+     * failure-path records look like a different robot. Derive
+     * the classname from the downloaded jar's properties (the
+     * same source the engine/validator bind to); fall back to
+     * the filename-derived name, then the display name.
+     */
+    static String displayName(Robot robot) {
+        try {
+            return SandboxBattleRunner.robotClassName(
+                    Paths.get(RobotDownloader.BASE_DIR,
+                            robot.getFileName()));
+        } catch (Exception e) {
+            // Jar missing/unreadable (e.g. unloadable_jar forfeit):
+            // filename prefix is classname_version for legacy
+            // uploads, display name otherwise.
+            try {
+                String fromFile = robot.getRobocodeName();
+                if (fromFile != null && fromFile.contains(".")) {
+                    return fromFile;
+                }
+            } catch (RuntimeException ignored) {
+                // fall through to display name
+            }
+        }
         if (robot.getName() != null && !robot.getName().isBlank()) {
             return robot.getName();
         }
-        try {
-            return robot.getRobocodeName();
-        } catch (RuntimeException e) {
-            return String.valueOf(robot.getId());
-        }
+        return String.valueOf(robot.getId());
     }
 
     /**
@@ -867,6 +889,18 @@ public class BattleManager {
                     battleConfig.rounds(),
                     BattleFailureException.robotFault(
                             e.robotIndex(), e.reason(),
+                            String.valueOf(e.getMessage())),
+                    onTerminalSignalSent);
+            return;
+        } catch (OutOfMemoryError e) {
+            // Shared-heap exhaustion (F2): no score-so-far is
+            // known in-process, so a tracked double forfeit —
+            // and the Error must not escape and kill the
+            // battle-service thread.
+            handleBattleFailure(battle, robot1, robot2,
+                    battleConfig.rounds(),
+                    BattleFailureException.unattributable(
+                            SandboxBattleRunner.HEAP_EXHAUSTION_REASON,
                             String.valueOf(e.getMessage())),
                     onTerminalSignalSent);
             return;

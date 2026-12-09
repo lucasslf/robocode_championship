@@ -1038,7 +1038,7 @@ final class SandboxBattleRunner {
         return List.of(name1, name2);
     }
 
-    private static String robotClassName(Path jarPath) throws IOException {
+    static String robotClassName(Path jarPath) throws IOException {
         String found = null;
         try (JarFile jar = new JarFile(jarPath.toFile())) {
             Enumeration<JarEntry> entries = jar.entries();
@@ -1348,6 +1348,30 @@ final class SandboxBattleRunner {
                         "invalid recording: " + e.getMessage(),
                         stderrFile, recordingFile, expectedParticipants);
             }
+            // Heap exhaustion that the battle survived (F2 /
+            // GHSA-569m-fg9g-3mh7): a robot_error
+            // OutOfMemoryError in an otherwise valid recording
+            // means one robot's thread died of heap exhaustion
+            // in the shared sandbox heap — possibly the victim
+            // of the opponent's hoard, with the hoarder's result
+            // counting. The supervisor cannot sample per-robot
+            // allocation inside the child JVM (that attribution
+            // belongs in the engine; Phase 2 per-robot processes
+            // are the structural fix), so the fought result is
+            // not accepted: the battle finishes as a
+            // heap_exhaustion forfeit, charged to the robot
+            // behind on score-so-far when the OOM hit (double
+            // forfeit when tied/unknown), which removes the
+            // erase-a-loss / starve-the-opponent payoff.
+            HeapEvidence heap = heapEvidence(
+                    stderrFile, recordingFile, expectedParticipants);
+            if (heap.oom()) {
+                quarantineRecording(battleId, recordingFile);
+                throw heapFailure(heap,
+                        "heap exhaustion during battle "
+                        + "(OutOfMemoryError in sandbox); fought "
+                        + "result not accepted");
+            }
             storeRecording(battleId, recordingFile);
             return results;
         } catch (InterruptedException e) {
@@ -1400,7 +1424,180 @@ final class SandboxBattleRunner {
         if (fault >= 0) {
             return BattleFailureException.robotFault(fault, reason, message);
         }
+        // Heap exhaustion with no culprit evidence (F2 /
+        // GHSA-569m-fg9g-3mh7): name it heap_exhaustion (so the
+        // rate is trackable per robot version downstream)
+        // instead of a generic crash, and charge the loss to
+        // the robot behind on score-so-far in the partial
+        // recording instead of double-forfeiting 0-0 — a robot
+        // behind can no longer allocate its way out of a loss.
+        // An invalid recording's snapshots are not trusted for
+        // score-so-far (the validator just proved it
+        // inconsistent), so that path stays a double forfeit.
+        HeapEvidence heap = heapEvidence(
+                stderrFile, recordingFile, expectedParticipants);
+        if (heap.oom()) {
+            if ("invalid_recording".equals(reason)) {
+                return BattleFailureException.unattributable(
+                        HEAP_EXHAUSTION_REASON, message);
+            }
+            return heapFailure(heap, message);
+        }
         return BattleFailureException.unattributable(reason, message);
+    }
+
+    /** Forfeit reason for shared-heap exhaustion (F2). */
+    static final String HEAP_EXHAUSTION_REASON = "heap_exhaustion";
+
+    /**
+     * Supervisor-visible heap-exhaustion evidence: whether an
+     * OutOfMemoryError surfaced (engine stderr or a robot_error
+     * recording event), and which robot was behind on
+     * score-so-far at that point (-1 when tied or no turn
+     * snapshot precedes it). Scores are the last turn snapshot
+     * before the first OOM event, or the last snapshot overall
+     * when the OOM is only on stderr (engine thread died).
+     */
+    record HeapEvidence(boolean oom, int behindIndex,
+                        double score0, double score1) {
+        static HeapEvidence none() {
+            return new HeapEvidence(false, -1, 0, 0);
+        }
+    }
+
+    private static BattleFailureException heapFailure(
+            HeapEvidence heap, String message) {
+        if (heap.behindIndex() >= 0) {
+            return BattleFailureException.robotFault(
+                    heap.behindIndex(), HEAP_EXHAUSTION_REASON,
+                    message + " (heap exhaustion; robot behind on "
+                    + "score-so-far " + heap.score0() + "-"
+                    + heap.score1() + " forfeits)");
+        }
+        return BattleFailureException.unattributable(
+                HEAP_EXHAUSTION_REASON, message
+                + " (heap exhaustion; score-so-far tied or "
+                + "unknown, double forfeit)");
+    }
+
+    /**
+     * Scans stderr/recording for OutOfMemoryError evidence.
+     * First pass is a cheap substring scan (this runs on every
+     * battle, including the success path); turn snapshots are
+     * parsed only when an OOM is actually present. The named
+     * robot in a robot_error OOM is never taken as the culprit
+     * — it may be the victim of the opponent's allocation.
+     * Per-robot allocation sampling
+     * (ThreadMXBean.getThreadAllocatedBytes per robot
+     * ThreadGroup) cannot be done from here: the robots run in
+     * the child sandbox JVM, so that attribution must live in
+     * the engine (follow-up there); this is the Phase 1
+     * championship-side mitigation.
+     */
+    static HeapEvidence heapEvidence(Path stderrFile,
+                                     Path recordingFile,
+                                     List<String> expectedParticipants) {
+        boolean stderrOom = readTail(stderrFile, 64 * 1024)
+                .contains("OutOfMemoryError");
+        long size = recordingFile == null ? -1
+                : sizeNoFollow(recordingFile);
+        if (size < 0 || size > MAX_RECORDING_BYTES) {
+            return stderrOom
+                    ? new HeapEvidence(true, -1, 0, 0)
+                    : HeapEvidence.none();
+        }
+        long firstOomLine = -1;
+        try (BufferedReader reader = new BufferedReader(
+                new InputStreamReader(openNoFollow(recordingFile),
+                        StandardCharsets.UTF_8))) {
+            String line;
+            long index = 0;
+            while ((line = reader.readLine()) != null) {
+                if (line.contains("\"robot_error\"")
+                        && line.contains("OutOfMemoryError")) {
+                    firstOomLine = index;
+                    break;
+                }
+                index++;
+            }
+        } catch (IOException e) {
+            return stderrOom
+                    ? new HeapEvidence(true, -1, 0, 0)
+                    : HeapEvidence.none();
+        }
+        if (!stderrOom && firstOomLine < 0) {
+            return HeapEvidence.none();
+        }
+        double[] scores = scoreSoFar(recordingFile,
+                expectedParticipants,
+                firstOomLine >= 0 ? firstOomLine : Long.MAX_VALUE);
+        if (scores == null
+                || Math.abs(scores[0] - scores[1]) <= 0.01) {
+            return new HeapEvidence(true, -1,
+                    scores == null ? 0 : scores[0],
+                    scores == null ? 0 : scores[1]);
+        }
+        return new HeapEvidence(true,
+                scores[0] < scores[1] ? 0 : 1, scores[0], scores[1]);
+    }
+
+    /**
+     * Running scores from the last turn snapshot before
+     * {@code beforeLine} whose robots match the expected
+     * participants in order, or null when there is none.
+     * Malformed snapshots (partial recording tail) are skipped.
+     */
+    private static double[] scoreSoFar(Path recordingFile,
+                                       List<String> expectedParticipants,
+                                       long beforeLine) {
+        if (expectedParticipants.size() != 2) {
+            return null;
+        }
+        double[] scores = null;
+        try (BufferedReader reader = new BufferedReader(
+                new InputStreamReader(openNoFollow(recordingFile),
+                        StandardCharsets.UTF_8))) {
+            String line;
+            long index = 0;
+            while (index < beforeLine
+                    && (line = reader.readLine()) != null) {
+                index++;
+                if (!line.contains("\"type\":\"turn\"")) {
+                    continue;
+                }
+                try {
+                    JsonNode robots = MAPPER.readTree(line)
+                            .path("robots");
+                    if (!robots.isArray() || robots.size() != 2) {
+                        continue;
+                    }
+                    double[] snapshot = new double[2];
+                    boolean valid = true;
+                    for (int i = 0; i < 2; i++) {
+                        JsonNode robot = robots.get(i);
+                        JsonNode score = robot.path("score");
+                        if (!expectedParticipants.get(i).equals(
+                                robot.path("name").asText())
+                                || !score.isNumber()
+                                || !Double.isFinite(score.asDouble())
+                                || score.asDouble() < 0) {
+                            valid = false;
+                            break;
+                        }
+                        snapshot[i] = score.asDouble();
+                    }
+                    if (valid) {
+                        scores = snapshot;
+                    }
+                } catch (IOException ignored) {
+                    // Partial/malformed snapshot: keep the last
+                    // well-formed one.
+                }
+            }
+        } catch (IOException e) {
+            return scores;
+        }
+        return scores;
     }
 
     /**
@@ -1432,10 +1629,12 @@ final class SandboxBattleRunner {
      * instantiate line onto the real stderr, print a fake
      * BattleResult onto stdout, close the engine's streams, or
      * flood them — those sabotage paths no longer reach the
-     * supervisor at all. What remains unattributable is a failure
-     * with no culprit evidence (e.g. heap exhaustion surfacing on
-     * the engine thread mid-battle): double forfeit, documented
-     * Phase-1 residual of the shared-JVM design.
+     * supervisor at all. What remains unattributable here is a
+     * failure with no culprit evidence; heap exhaustion among
+     * those is handled by {@link #heapEvidence} (score-so-far
+     * loss / tracked double forfeit, F2), the rest double
+     * forfeit — documented Phase-1 residual of the shared-JVM
+     * design.
      */
     static int faultRobotIndex(Path stderrFile, Path recordingFile,
                                List<String> expectedParticipants) {

@@ -17,6 +17,7 @@ import {
 } from "@/lib/api";
 import { supportContactHref } from "@/lib/contact";
 import { attributionLabel } from "@/lib/attribution";
+import { errorMessageForCode } from "@/lib/error-codes";
 import { getCurrentUser } from "@/lib/session";
 
 import { activateVersionAction, deleteRobotAction } from "../../actions";
@@ -37,6 +38,7 @@ export default async function RobotPage({
 }) {
   const { id } = await params;
   const { error, saved, uploaded, version } = await searchParams;
+  const errorText = errorMessageForCode(error);
   const user = await getCurrentUser().catch(() => null);
 
   let robot;
@@ -106,7 +108,7 @@ export default async function RobotPage({
             ? ` (${robot.active_version.classname})`
             : ""}
         </p>
-        {error ? <p className="alert error" role="alert">{error}</p> : null}
+        {errorText ? <p className="alert error" role="alert">{errorText}</p> : null}
         {saved ? <p className="alert success" role="status">Saved.</p> : null}
         {uploaded ? (
           <p className="alert success" role="status">

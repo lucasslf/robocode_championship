@@ -409,10 +409,10 @@ test"), five jobs in parallel:
 | Job | What it runs |
 | --- | --- |
 | Python tests | pytest for robot-service and championship-service, with coverage, plus `ruff check --select F` (pyflakes rules only) |
-| Battle-engine self-test | Fetches + checksum-verifies the pinned battle-engine release jar (engine self-test runs in its own repo CI) |
-| Battle-service tests | `mvn -f battle-service/pom.xml test` — JUnit 5 + Mockito |
+| Battle-engine self-test | Fetches + checksum-verifies the pinned battle-engine release jar on JDK 21 and 25 (production sandbox runtime), and diffs the public classes in the engine's allowed JDK packages against `scripts/allowed-jdk-packages-jdk25.txt` (#246); engine self-test runs in its own repo CI |
+| Battle-service tests | `mvn -f battle-service/pom.xml test` — JUnit 5 + Mockito, on JDK 21 and JDK 25 (production runtime, #246) |
 | Web build | `npm ci`, typecheck, and production build in `web/` |
-| Smoke test | Full stack from docker-compose (plus production-override validation): the happy path (`scripts/smoke-test.sh`), then the failure path and the 3-robot case (`scripts/smoke-test-extended.sh`) |
+| Smoke test | Full stack from docker-compose (plus production-override validation), the allowed-JDK-packages snapshot check inside the battle-runner image (#246), the happy path (`scripts/smoke-test.sh`), then the failure path and the 3-robot case (`scripts/smoke-test-extended.sh`) |
 
 Run the suites locally:
 
@@ -425,7 +425,7 @@ python -m pytest cli/test -q
 # Battle-service unit tests need the pinned engine jar installed first
 sh scripts/fetch-battle-engine.sh build/battle-engine.jar
 mvn -B install:install-file -Dfile=build/battle-engine.jar \
-  -DgroupId=lucasslf -DartifactId=battle-engine -Dversion=1.1.2 \
+  -DgroupId=lucasslf -DartifactId=battle-engine -Dversion=1.2.0 \
   -Dpackaging=jar -DgeneratePom=true
 mvn -B -f battle-service/pom.xml test
 ```

@@ -35,7 +35,8 @@ class ChampionshipKafkaListener(threading.Thread):
     MAX_BACKOFF_SECONDS = 60.0
 
     def __init__(self, kafka_consumer, kafka_producer, app, recorder=None,
-                 consumer_factory=None, sleep_fn=time.sleep):
+                 consumer_factory=None, sleep_fn=time.sleep,
+                 dead_letter_fn=None):
         self._app = app
         logger.info('Starting consumer')
         self._consumer = kafka_consumer
@@ -47,6 +48,9 @@ class ChampionshipKafkaListener(threading.Thread):
         # factory is wired (prod); tests inject a finite iterable.
         self._consumer_factory = consumer_factory
         self._sleep = sleep_fn
+        # Poison-message sink (#252); injected in tests, defaults
+        # to the dead-letter table inside the app context.
+        self._dead_letter_fn = dead_letter_fn
         self._stop_event = threading.Event()
         self._health = {
             'started_at': None,
@@ -55,6 +59,8 @@ class ChampionshipKafkaListener(threading.Thread):
             'last_error': None,
             'messages_processed': 0,
             'messages_skipped': 0,
+            'messages_dead_lettered': 0,
+            'last_dead_letter_at': None,
             'restarts': 0,
         }
         super(ChampionshipKafkaListener, self).__init__()
@@ -125,10 +131,34 @@ class ChampionshipKafkaListener(threading.Thread):
                     self._sleep(self.INITIAL_BACKOFF_SECONDS)
                 else:
                     self._health['messages_skipped'] += 1
+                    self._dead_letter(message, ex)
                     logger.exception(
                         'Skipping poison championship message after '
                         '%d attempts: %r',
                         self.MAX_MESSAGE_ATTEMPTS, message.value)
+
+    def _dead_letter(self, message, error):
+        """Persist a poison message (#252) instead of only logging.
+
+        Never raises: a DLQ failure must not kill the consumer
+        loop that just survived the poison message.
+        """
+        try:
+            if self._dead_letter_fn is not None:
+                self._dead_letter_fn(
+                    message, error, self.MAX_MESSAGE_ATTEMPTS)
+            else:
+                from championship_service.domain.dead_letter import (
+                    record_dead_letter)
+                with self._app.app_context():
+                    record_dead_letter(
+                        message, error, self.MAX_MESSAGE_ATTEMPTS)
+            self._health['messages_dead_lettered'] += 1
+            self._health['last_dead_letter_at'] = _now_iso()
+        except Exception:
+            logger.exception(
+                'ALERT dead_letter: failed to persist poison '
+                'message: %r', getattr(message, 'value', message))
 
     def handle_message(self, message):
         # Verify the HMAC signature over the raw payload before

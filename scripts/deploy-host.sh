@@ -584,6 +584,12 @@ deploy_sha() { # sha label health-deadline
   "${GIT[@]}" fetch origin master || return 1
   "${GIT[@]}" checkout -f "$1" || return 1
   export IMAGE_TAG="$1"
+  # NOTE (#248): images are still rebuilt on the host, so what
+  # ships is not byte-for-byte what CI built. The scoped plan to
+  # build in CI and deploy by digest is in
+  # docs/aws-auto-deploy.md ("Digest-pinned deploys"); until
+  # that lands, --build here is load-bearing -- do not drop it
+  # without the registry/pull side in place.
   "${COMPOSE[@]}" up -d --build || return 1
   # Required, not best-effort: without this, caddy can keep serving
   # the previous checkout's Caddyfile through the stale bind mount.

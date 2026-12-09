@@ -14,14 +14,17 @@ battles for mega only. The scheduler therefore never needs to run the
 same pairing twice for two ladders.
 """
 
+import copy
 import logging
 import math
+import os
 import threading
 import time
 from datetime import timedelta
 from itertools import combinations
 from uuid import UUID, uuid4, uuid5, NAMESPACE_URL
 
+from sqlalchemy import case, func
 from sqlalchemy.orm import load_only
 
 from championship_service.data.events import BattleEvent
@@ -48,6 +51,90 @@ LADDER_NAMES = {
 DIVISION_MAIN = 'main'
 DIVISION_ACCESS = 'access'
 DIVISIONS = (DIVISION_MAIN, DIVISION_ACCESS)
+
+# --- standings cache (#255) -------------------------------------------
+# all_standings/ladder_standings used to load every finished battle
+# and recompute APS in Python on each call. Cache the built payload
+# in-process, keyed by config, guarded by a cheap SQL fingerprint
+# (aggregate counts/sums/max timestamps -- no row materialisation)
+# so any battle finish, membership change or promotion that slips
+# past explicit invalidation still busts the cache, plus a TTL
+# backstop. Explicit invalidation fires on battle finish (results),
+# promotion and membership sync below.
+_standings_cache = {}
+_standings_cache_lock = threading.Lock()
+_standings_generation = 0
+
+
+def _standings_cache_ttl():
+    try:
+        return max(0, int(os.environ.get(
+            'DOMAIN_STANDINGS_CACHE_TTL_SECONDS', 60)))
+    except (TypeError, ValueError):
+        return 60
+
+
+def invalidate_standings_cache():
+    """Drop cached standings (battle finish / promotion / sync)."""
+    global _standings_generation
+    with _standings_cache_lock:
+        _standings_generation += 1
+        _standings_cache.clear()
+
+
+def _standings_fingerprint():
+    battles = db.session.query(
+        func.count(BattleResultRecord.battle_id),
+        func.coalesce(func.sum(BattleResultRecord.score_1), 0),
+        func.coalesce(func.sum(BattleResultRecord.score_2), 0),
+        func.max(BattleResultRecord.finished_at),
+    ).filter(
+        BattleResultRecord.status == 'finished',
+        BattleResultRecord.ladder_contexts.isnot(None)).one()
+    entries = db.session.query(
+        func.count(PublicLadderEntry.robot_id),
+        func.max(PublicLadderEntry.updated_at),
+        func.coalesce(func.sum(case(
+            (PublicLadderEntry.division == DIVISION_MAIN, 1),
+            else_=0)), 0),
+        func.coalesce(func.sum(case(
+            (PublicLadderEntry.active.is_(True), 1), else_=0)), 0),
+    ).one()
+    state = db.session.get(PublicLadderState, 1)
+    return (
+        tuple(str(value) for value in battles),
+        tuple(str(value) for value in entries),
+        str(state.last_promotion_at) if state else 'None',
+        str(state.last_schedule_at) if state else 'None',
+    )
+
+
+def _cached_standings(key, build):
+    ttl = _standings_cache_ttl()
+    if ttl <= 0:
+        return build()
+    try:
+        fingerprint = _standings_fingerprint()
+    except Exception:
+        logger.exception('standings fingerprint failed; uncached')
+        db.session.rollback()
+        return build()
+    with _standings_cache_lock:
+        generation = _standings_generation
+        hit = _standings_cache.get(key)
+        if hit is not None and hit[0] > time.monotonic() \
+                and hit[1] == fingerprint \
+                and hit[2] == generation:
+            return copy.deepcopy(hit[3])
+    payload = build()
+    with _standings_cache_lock:
+        # A finish/promotion during the build bumped the
+        # generation: do not store a possibly-stale payload.
+        if generation == _standings_generation:
+            _standings_cache[key] = (
+                time.monotonic() + ttl, fingerprint, generation,
+                copy.deepcopy(payload))
+    return payload
 
 
 
@@ -232,6 +319,7 @@ def sync_memberships(robots=None):
 
     if changed:
         db.session.commit()
+        invalidate_standings_cache()
     else:
         # Nothing to persist: end the read transaction without a
         # write so a guest GET stays read-only (#157).
@@ -350,6 +438,21 @@ def _counted_battles(ladder, entries_by_robot, records=None,
 
 
 def ladder_standings(ladder, records=None, entries=None, config=None):
+    # Only the plain read is cached; callers passing shared
+    # records/entries (promotion, robot details) compute directly.
+    if records is None and entries is None:
+        resolved = config or LadderConfig.from_env()
+        key = ('ladder', ladder,
+               tuple(sorted(resolved.to_dict().items())))
+        return _cached_standings(
+            key, lambda: _ladder_standings_uncached(
+                ladder, config=resolved))
+    return _ladder_standings_uncached(
+        ladder, records=records, entries=entries, config=config)
+
+
+def _ladder_standings_uncached(ladder, records=None, entries=None,
+                               config=None):
     """Division standings with APS, pairings/battles, provisional flag.
 
     APS/ranking come from domain.aps: ranking uses coverage-adjusted
@@ -459,6 +562,13 @@ def ladder_standings(ladder, records=None, entries=None, config=None):
 
 def all_standings(config=None):
     config = config or LadderConfig.from_env()
+    key = ('all', tuple(sorted(config.to_dict().items())))
+    return _cached_standings(
+        key, lambda: _all_standings_uncached(config))
+
+
+def _all_standings_uncached(config):
+    config = config or LadderConfig.from_env()
     state = _state()
     # One finished-battles scan shared by all three ladders.
     records = _ladder_battle_query(('finished',)).all()
@@ -534,6 +644,7 @@ def robot_details(ladder, robot_id):
             'own_bullet_damage': 0.0, 'opponent_bullet_damage': 0.0,
             'no_score_battles': 0, 'forfeits': 0,
             'opponent_forfeits': 0, 'forfeit_reasons': set(),
+            'heap_exhaustion_battles': 0,
             'latest_battle_at': None, 'latest_battle_id': None,
         })
         row['battles'] += 1
@@ -541,6 +652,19 @@ def robot_details(ladder, robot_id):
             row['no_score_battles'] += 1
         row['own_score'] += own_score or 0
         row['opponent_score'] += opponent_score or 0
+        # Shared-heap exhaustion involvement (F2 /
+        # GHSA-569m-fg9g-3mh7), per current robot version
+        # (counted battles are version-filtered): either side
+        # carrying the heap_exhaustion forfeit reason marks the
+        # battle, so a version repeatedly involved in heap
+        # deaths is visible even when the loss was charged to
+        # the robot behind on score-so-far. Standings stay on
+        # light columns (issue #98); this detail view already
+        # loads the result payloads.
+        if any(isinstance(result, dict)
+               and result.get('forfeit_reason') == 'heap_exhaustion'
+               for result in (own_result, opponent_result)):
+            row['heap_exhaustion_battles'] += 1
         for prefix, result in (('own', own_result),
                                ('opponent', opponent_result)):
             row[f'{prefix}_survival'] += (
@@ -606,6 +730,7 @@ def robot_details(ladder, robot_id):
             'forfeits': row['forfeits'],
             'opponent_forfeits': row['opponent_forfeits'],
             'forfeit_reasons': sorted(row['forfeit_reasons']),
+            'heap_exhaustion_battles': row['heap_exhaustion_battles'],
             'latest_battle_at': _iso(row['latest_battle_at']),
             'latest_battle_id': row['latest_battle_id'],
             'opponent_aps': opponent.get('aps'),
@@ -638,6 +763,9 @@ def robot_details(ladder, robot_id):
             'bullet_damage': mean_share('bullet_damage'),
             'latest_battle_at': _iso(latest_battle_at),
             'latest_battle_id': latest_battle_id,
+            'heap_exhaustion_battles': sum(
+                row['heap_exhaustion_battles']
+                for row in opponents.values()),
         },
         'opponents': opponent_rows,
     }
@@ -1036,6 +1164,7 @@ def run_promotion(config=None, force=False, now=None, sync=True):
                 # promoting an untested field immediately.
                 state.last_promotion_at = now
                 db.session.commit()
+                invalidate_standings_cache()
                 return {'ran': False, 'reason': 'interval not elapsed',
                         'changes': []}
             due = next_promotion_at(state, config)
@@ -1081,6 +1210,7 @@ def run_promotion(config=None, force=False, now=None, sync=True):
 
         state.last_promotion_at = now
         db.session.commit()
+        invalidate_standings_cache()
         return {'ran': True, 'changes': changes}
 
 
