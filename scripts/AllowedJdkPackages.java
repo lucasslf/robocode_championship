@@ -16,9 +16,10 @@
 // AllowlistClassLoader constant pool (package-shaped UTF-8
 // entries), so an engine bump that changes the allowlist also
 // shows up here instead of silently drifting from a copied list.
-// That extraction also picks up java.util.concurrent, which the
-// loader special-cases; including it only widens the reviewed
-// surface, which is the safe direction for a snapshot.
+// Since battle-engine 1.2.0 the loader allowlists
+// java.util.concurrent / java.util.stream by explicit class, not
+// whole package, so those packages no longer appear here; only
+// the concurrent.atomic / concurrent.locks subpackages remain.
 //
 // Usage:
 //   java AllowedJdkPackages <battle-engine.jar> <snapshot.txt>

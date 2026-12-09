@@ -10,14 +10,14 @@
 # jar is fetched and SHA-256-verified by
 # scripts/fetch-battle-engine.sh, then installed into the local
 # Maven repo because battle-service depends on
-# lucasslf:battle-engine:1.1.2.
+# lucasslf:battle-engine:1.2.0.
 FROM maven:3.10-eclipse-temurin-25@sha256:b4410cb65ff3657c711920266bb61a6aa66604e844a60de1524410bf90c30a3e AS build
 WORKDIR /build
 COPY scripts/fetch-battle-engine.sh scripts/
 RUN sh scripts/fetch-battle-engine.sh /build/battle-engine.jar \
     && mvn -q install:install-file -Dfile=/build/battle-engine.jar \
         -DgroupId=lucasslf -DartifactId=battle-engine \
-        -Dversion=1.1.2 -Dpackaging=jar -DgeneratePom=true
+        -Dversion=1.2.0 -Dpackaging=jar -DgeneratePom=true
 COPY battle-service/pom.xml ./
 COPY battle-service/src ./src
 RUN mvn -q package -DskipTests
