@@ -1,19 +1,44 @@
 # Public-launch checklist
 
-Status: prep document, 2026-12-05 (truth-up same day against
-`master` acb4951: quarantine pruning, custom seccomp,
-hostile-bot CI, and backup keep-count below). The system is live but unlisted
-(friends/family, invite-only). This is the gate list for announcing
-it publicly and accepting untrusted submissions. It records current
-state as of `master` on that date; re-verify each item at launch,
-because several are moving (open PRs/issues are named where they
-own the work).
+Status: prep document, first written 2026-12-05, re-audited
+2026-12-09 against `master` b4757b5 and the live-code defaults.
+The system is live but unlisted (friends/family, invite-only).
+The owner is considering a completely public launch before
+Phase 2 — no invite code, voluntary donations covering hosting —
+after a weeks-long soak. **Nothing in this document authorizes
+flipping registration open, setting `DONATIONS_URL`, or changing
+production**; those are launch-day steps in section 10, after the
+gates below close or are explicitly waived. Re-verify each item
+at launch, because several are moving.
 
 How to read: **Gate** = must be done or explicitly waived by the
 owner before public launch. **Decision** = owner call, not an
-engineering task. Everything else is launch polish.
+engineering task. Everything else is launch polish. Owner is the
+project owner unless a row says otherwise; "status" is as of the
+2026-12-09 audit.
 
-## 1. Legacy-test cleanup — Gate
+## Gate summary (2026-12-09)
+
+| # | Gate / decision | Owner | Status | Tracking |
+| --- | --- | --- | --- | --- |
+| 1 | Legacy-test cleanup + ladder-history call | owner | open — live inventory not done | #278 |
+| 2 | Public name, trademark search, domain | owner | open — still "Robocode Championship" | #276 |
+| 3 | Auth model: GitHub OAuth vs email verification | owner decides, then implement | **reopened** — 2026-12-05 "No OAuth gate" superseded, see section 3 | #270 |
+| 3 | Captcha / anti-abuse for open registration | implement | open — none exists | #271 |
+| 3 | Email + self-service password reset | implement | open — admin-issued tokens only | #272 |
+| 4 | Cost ceiling, unified budget, kill switches | owner + implement | open — per-source caps only | #274 |
+| 5 | Phase 1 containment vs wait for Phase 2 | owner | open — launch-before-Phase-2 under consideration | #280 |
+| 6 | Retention/deletion policy published | owner | open | section 6 |
+| 6 | Monitoring/alerting + backups verified live | owner | open — repo plumbing exists, host install unverified | #279 |
+| 7 | Support contact live + takedown procedure | owner | open — scaffolding only, `SUPPORT_CONTACT` unset in repo defaults | #277 |
+| 7 | Terms of use + privacy policy | owner | open — no pages exist | #275 |
+| 8 | Donations provider + terms/tax note | owner | open — card hidden, no provider chosen | #273 |
+| 9 | Soak exit criteria, announcement, rollback | owner | open | #281 |
+
+Already-tracked adjacent work: feeder/throw detection (#268) and
+QA gaps (#253) are open but are not launch gates by themselves.
+
+## 1. Legacy-test cleanup — Gate (#278)
 
 Current state: the public ladders were seeded for testing with
 legacy robots held by `legacy-test-*` users, imported by an admin
@@ -57,7 +82,7 @@ Done when: no `legacy-test-*` account or robot is visible in
 public listings/standings, and the ladder-history decision is
 recorded.
 
-## 2. Brand / trademark — Gate
+## 2. Brand / trademark — Gate (#276)
 
 Current state: the product still presents as "Robocode
 Championship" (`web/src/app/layout.tsx` title/brand, repo name,
@@ -94,7 +119,7 @@ No name has been chosen and no trademark search is recorded.
 Done when: the public site, domain, and docs carry the new name
 and the trademark search is on record.
 
-## 3. Accounts: open registration at launch — Decision made, flip is a Gate
+## 3. Accounts: open registration at launch — Decision reopened, flip is a Gate
 
 Current state: username/password only. Registration is gated by
 `REGISTRATION_INVITE_REQUIRED` on robot-service (default `true`:
@@ -107,13 +132,32 @@ password reset is an admin-issued one-time token. Sessions are
 Ed25519 JWTs; API keys are scoped, hash-stored, revocable. No OAuth
 code exists.
 
-**Owner decision (2026-12-05):** invite code only during tests;
-registration opens to the public at launch. No OAuth gate.
+**Owner decision (2026-12-05), partly superseded 2026-12-09:**
+invite code only during tests; registration opens to the public
+at launch. The "No OAuth gate" part is **reopened**: the owner
+now thinks GitHub auth and/or email verification may be needed
+to avoid account-creation abuse once registration is completely
+public. Until that decision is re-made and implemented
+(#270), do not flip registration open on
+username/password alone without an explicit waiver.
+
+- [ ] **Decision + implementation (#270):** GitHub
+  OAuth required, email verification required, both, or neither
+  (explicit waiver). Cover existing invite-era accounts
+  (link/grandfather), username collisions, identity data stored
+  and shown, and recovery if the external account is lost.
+- [ ] **Gate (#271):** captcha/anti-abuse challenge
+  on registration, or a recorded reason the auth decision makes
+  it unnecessary. Server-side verification, fail closed,
+  registration-spike alerting.
+- [ ] **Gate (#272):** email collection +
+  self-service password reset, or — if GitHub-OAuth-only wins —
+  a documented recovery story that closes this as waived.
 
 - [ ] **Gate — flip at publish:** set
   `REGISTRATION_INVITE_REQUIRED=false` in the host `.env` and
   redeploy/restart robot-service as part of the launch sequence
-  (section 8). Until that flip, the live site stays invite-only;
+  (section 10). Until that flip, the live site stays invite-only;
   do not flip early just because the code supports it.
 - [ ] Verify after the flip, before announcing:
   `GET /auth/registration-config` returns
@@ -145,7 +189,7 @@ Done when: the flag is flipped at publish, open registration is
 verified end to end, and the recovery limitation is explicitly
 accepted or closed.
 
-## 4. Rate limits, quotas, and cost — Gate
+## 4. Rate limits, quotas, and cost — Gate (#274)
 
 Current state (defaults in code; 0 disables most caps):
 
@@ -157,7 +201,8 @@ Current state (defaults in code; 0 disables most caps):
 | Robot uploads | 120/hour per user; 5 new robots/user/UTC day | robot-service |
 | Robots / versions / jar storage | 20 / 100 / 100 MiB per user | robot-service |
 | Jar size | 1 MiB (10 MiB uncompressed, 5000 entries) | scanner |
-| Private ladders | 20 creates/hour; 10 active/user; 32 entries, 10 battles/pairing, 500 battles/ladder | championship-service |
+| Private ladders | 20 creates/hour; 10 active/user; 32 entries, 10 battles/pairing, 500 battles/ladder; daily round budgets 25,000/user, 100,000/global; 512 pending global | championship-service |
+| Agent battles | 50 battles + 350 rounds/day/account; max 35 rounds; pending 4/user, 32 global (code default — `.env.example` still says 8, fix the drift); budget 0 disables | championship-service |
 | Public ladder scheduler | batch 100, max 8 pending; access 10 rounds, main 35 | championship-service |
 
 Limits are in-process sliding windows: correct for the current
@@ -172,15 +217,23 @@ limit beyond the recording endpoint's concurrency cap.
   `docker-compose.prod.yml` and `.env.example` with unchanged
   defaults; before it, only login/register/API-key and
   recording-retention knobs were reachable in production.)
-- [ ] **Gap:** no per-user battle budget counting all sources
-  (public + private + agent-requested) at enqueue time, as
-  `docs/battle-runner-service.md` and `docs/agentic-cli.md`
-  require before agent access opens. Agent-requested battles
-  have a per-account daily battle/round budget (PR #170);
-  public-ladder compute is bounded by the scheduler caps and
-  private ladders by the 500-battle cap, but no single meter
-  counts all sources, so one account can still multiply cost
-  across ladders/robots/agent battles.
+- [ ] **Gap (#274):** no per-user battle budget
+  counting all sources (public + private + agent-requested) at
+  enqueue time, and no global daily compute ceiling across
+  sources. Per-source caps now exist (agent daily budget,
+  private-ladder daily round budgets per user and global,
+  scheduler caps), but one account can still multiply cost
+  across sources, and Sybil accounts multiply every per-user
+  cap — which is why section 3's auth decision gates this.
+- [ ] **Gap (#274):** global kill switches. Today the
+  retreats are flipping the invite gate back on and zeroing the
+  agent budget. Needed, documented and exercised: pause
+  registration, uploads/new robots, agent battles,
+  private-ladder starts, and public scheduling, each without a
+  code deploy if feasible.
+- [ ] Guest-readable endpoints (standings, robot catalog,
+  recordings) get a per-client rate limit (Caddy or app);
+  today only the recording endpoint has a concurrency cap.
 - [ ] Cost model on record: runner CPU per 35-round main battle,
   recording size (~42 MB per 35-round recording before gzip),
   storage growth at expected ladder size, and the host size
@@ -200,7 +253,7 @@ Done when: production limits are set deliberately (not inherited
 defaults), the battle-budget gap is closed or explicitly waived
 for a human-only launch, and cost ceilings have an owner.
 
-## 5. Sandbox gate — Gate
+## 5. Sandbox gate — Gate (#280)
 
 Current state: battle-runner slices 1–6 are implemented
 (`docs/battle-runner-service.md`): per-battle sandbox JVM,
@@ -247,7 +300,7 @@ Done when: the Phase 1 vs Phase 2 call is recorded, production
 isolation is verified live, and each residual is closed or
 accepted in writing.
 
-## 6. Data retention — Gate
+## 6. Data retention — Gate (#279 for monitoring/backups)
 
 Current state: recordings are pruned hourly — older than
 `RECORDING_RETENTION_KEEP_DAYS` (30) or beyond the newest
@@ -308,7 +361,7 @@ rotate at 10 MB × 3.
 Done when: published policy, production settings, and deletion
 process agree.
 
-## 7. Takedown and abuse process — Gate
+## 7. Takedown and abuse process — Gate (#277, #275)
 
 Current state: admin janitor exists (deactivate user,
 soft-delete robot, revoke invite, delete private ladder), plus
@@ -323,17 +376,19 @@ users to "contact support", and there is no published
 support/abuse contact until `SUPPORT_CONTACT` is set in
 production, no terms, and no report flow.
 
-- [ ] Publish a contact channel (under the new brand, section
-  2) for support, abuse, copyright/trademark takedown, and
+- [ ] Publish a contact channel (#277; under the new brand,
+  section 2) for support, abuse, copyright/trademark takedown, and
   cheating reports: set a real, monitored `SUPPORT_CONTACT` in
   the host `.env` (the help/footer/profile links already render
   it) and verify it end to end. Replace the bare "contact
   support" strings' dead end.
-- [ ] Terms of use: upload license (right to store, run,
+- [ ] Terms of use + privacy policy (#275; no pages exist in
+  the web app today): upload license (right to store, run,
   record, and display the robot and its battles), `ai_built`
   declaration, anti-cheat consent (scanning, recording audit,
-  similarity checks), prohibited behavior, and the right to
-  remove robots/accounts.
+  similarity checks), prohibited behavior, right to remove
+  robots/accounts, account/identity data stored, retention and
+  deletion. Link from footer and registration.
 - [ ] Takedown procedure, written down before it is needed:
   report → preserve evidence (jar hash, recordings, logs) →
   freeze first (ladder participation off / soft-delete via
@@ -351,20 +406,73 @@ production, no terms, and no report flow.
 Done when: a stranger with a complaint can find where to send
 it, and the owner has a written procedure to follow.
 
-## 8. Launch sequence
+## 8. Donations — Decision + Gate (#273)
 
-1. Section 2 decision (name) — it blocks domain and published
-   policies. Section 3 is decided: open registration at launch.
-2. Section 5 decision (Phase 1 launch vs Phase 2 wait).
-3. Legacy-test cleanup (section 1) and ladder-history call.
-4. Limits tuned in production `.env`, cost ceiling owned
-   (section 4); retention policy published (section 6);
-   contact + terms + takedown live (section 7).
-5. Residuals from `docs/security-hardening.md` re-checked
+Current state: the donations card exists and fails closed —
+`web/src/lib/donations.ts` hides it unless `DONATIONS_URL` is a
+valid credential-free https URL, and the copy already says
+voluntary, hosting/maintenance only, no competitive advantage.
+No provider is chosen and there are no donations terms, refund,
+or tax notes anywhere. **Do not set `DONATIONS_URL` until this
+section closes.**
+
+- [ ] **Decision:** provider (fees, payout identity — personal
+  vs Mind The Hippo — countries/currencies, recurring vs
+  one-off, donor data shared).
+- [ ] Terms/tax note published: donations are not tax-deductible
+  charitable gifts unless counsel says otherwise; refund/
+  chargeback handling; what happens if donations exceed costs
+  or the ladder shuts down; any public accounting cadence
+  promised.
+- [ ] Card/help/terms copy matches the provider and note;
+  link verified end to end only at launch.
+
+Done when: provider + terms/tax note are recorded and the URL
+can be set deliberately on launch day.
+
+## 9. Soak, announcement, and rollback — Gate (#281)
+
+- [ ] Soak exit criteria recorded before the soak starts:
+  duration (weeks), battle volume, invalid-recording rate,
+  stall/alert history, backup/restore proof, daily cost vs
+  donations expectation, abuse attempts seen.
+- [ ] Announcement draft ready before flip day: where it posts,
+  nominative Robocode-compatibility wording that complements
+  rather than antagonizes the existing community, what is
+  promised (free ladders, voluntary donations with no
+  advantage, Phase 1 honesty from section 5, support
+  response time), and legacy-author claim FAQ.
+- [ ] Rollback criteria + steps rehearsed: flip invite gate
+  back on, kill switches (section 4), remove donations link,
+  comms template for pausing registration.
+- [ ] Post-launch watch defined: first 48 hours and first
+  weeks (registrations, 429s, queue depth, disk, cost).
+
+Done when: exit criteria, announcement, and rollback are
+written down before anyone flips a flag.
+
+## 10. Launch sequence
+
+1. Section 2 decision (name, #276) — it blocks domain,
+   published policies, support and donations identity.
+2. Section 3 auth decision (#270) implemented, with captcha
+   (#271) and email/reset (#272) done or explicitly waived.
+3. Section 5 decision (#280): Phase 1 launch vs Phase 2 wait,
+   with public wording.
+4. Legacy-test cleanup (section 1, #278) and ladder-history
+   call; soak exit criteria met (section 9, #281).
+5. Limits tuned in production `.env`, cost ceiling and kill
+   switches owned (section 4, #274); retention policy
+   published and monitoring/backups verified live (section 6,
+   #279); contact + terms/privacy + takedown live (section 7,
+   #275, #277); donations provider/terms ready (section 8,
+   #273).
+6. Residuals from `docs/security-hardening.md` re-checked
    (Mongo auth, `ADMIN_PASSWORD` removed from host `.env`,
    deploy-role trust, digest pinning).
-6. Flip `REGISTRATION_INVITE_REQUIRED=false` in the host
+7. Launch day, in order: set `DONATIONS_URL` if donations go
+   live; flip `REGISTRATION_INVITE_REQUIRED=false` in the host
    `.env`, redeploy/restart robot-service, verify open
-   registration (section 3), then announce. Registration is
-   open from publish; if abuse or cost forces a retreat, flip
-   back to `true` (invite-only) — no code change needed.
+   registration (section 3); then announce. If abuse or cost
+   forces a retreat, flip back to `true` (invite-only) and use
+   the section 4 kill switches — no code change needed.
