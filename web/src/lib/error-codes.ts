@@ -31,6 +31,10 @@ export const ERROR_MESSAGES = {
   "ladder-delete-failed": "Could not delete that ladder. Try again.",
   "invite-revoke-failed": "Could not revoke that invite. Try again.",
   "api-key-revoke-failed": "Could not revoke that API key. Try again.",
+  "github-failed": "GitHub sign-in failed. Try again.",
+  "github-unavailable": "GitHub sign-in is not available right now.",
+  "github-invite-required":
+    "New accounts are invite-only while we test. Register with an invite code, or add your code on the register page and try GitHub again.",
 } as const;
 
 export type ErrorCode = keyof typeof ERROR_MESSAGES;

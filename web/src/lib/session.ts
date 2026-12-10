@@ -27,7 +27,7 @@ function tokenMaxAge(token: string): number {
   return DEFAULT_MAX_AGE_SECONDS;
 }
 
-function cookieSecure(): boolean {
+export function cookieSecure(): boolean {
   const override = process.env.SESSION_COOKIE_SECURE;
   if (override !== undefined) {
     return override.toLowerCase() === "true";

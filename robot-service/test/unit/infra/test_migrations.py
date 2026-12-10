@@ -53,14 +53,14 @@ def _upgrade_old_schema(engine):
             'protocol_version'} <= version_columns
     # Auth hardening columns (#94).
     user_columns = {c['name'] for c in inspect(engine).get_columns('user')}
-    assert 'token_version' in user_columns
+    assert {'token_version', 'github_id', 'github_login'} <= user_columns
     key_columns = {c['name'] for c in inspect(engine).get_columns('api_key')}
     assert {'scopes', 'expires_at'} <= key_columns
     with engine.connect() as conn:
         assert conn.execute(text(
             "SELECT name FROM robot WHERE name='OldBot'")).scalar() == 'OldBot'
         assert conn.execute(text(
-            'SELECT version_num FROM alembic_version')).scalar() == '0005'
+            'SELECT version_num FROM alembic_version')).scalar() == '0006'
 
 def test_upgrade_old_schema_sqlite(tmp_path):
     _upgrade_old_schema(create_engine('sqlite:///' + str(tmp_path / 'old.db')))

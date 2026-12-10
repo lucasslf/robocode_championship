@@ -32,7 +32,8 @@ def registration_config():
     # to show/hide the invite-code field, so the UI always matches
     # the REGISTRATION_INVITE_REQUIRED gate enforced by /register.
     return jsonify(
-        invite_required=auth_service.registration_invite_required())
+        invite_required=auth_service.registration_invite_required(),
+        github_oauth_enabled=auth_service.github_oauth_enabled())
 
 
 @bp.route('/contact-config', methods=['GET'])
@@ -62,6 +63,34 @@ def login():
     user, token = auth_service.login(
         data.get('username'), data.get('password'))
     return jsonify(user=user.serialize(), token=token)
+
+
+@bp.route('/github/exchange', methods=['POST'])
+def github_exchange():
+    # Server-to-server only in practice: the web tier posts the
+    # OAuth code here after verifying its CSRF state cookie, and
+    # Caddy does not allowlist this path. An Authorization JWT
+    # (forwarded by the web tier for the account-page link flow)
+    # links the GitHub identity to that account instead of
+    # creating/logging into one; API keys cannot link.
+    data = _json_body()
+    link_user = None
+    if request.headers.get('Authorization'):
+        link_user, method = auth_service.authenticate()
+        if link_user is None or method != 'jwt':
+            raise AuthError('authentication required', status=401)
+    user, created, linked = auth_service.exchange_github_code(
+        data.get('code'),
+        data.get('redirect_uri'),
+        invite_code=data.get('invite_code'),
+        link_user=link_user,
+    )
+    return jsonify(
+        user=user.serialize(),
+        token=auth_service.token_for(user),
+        created=created,
+        linked=linked,
+    ), 201 if created else 200
 
 
 @bp.route('/password', methods=['POST'])

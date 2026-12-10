@@ -17,7 +17,13 @@ class User(db.Model):
     id = db.Column(UUID, primary_key=True, default=uuid4)
     # Stored lowercased; usernames are case-insensitive.
     username = db.Column(db.VARCHAR(32), nullable=False, unique=True)
-    password_hash = db.Column(db.VARCHAR(255), nullable=False)
+    # Null for GitHub-OAuth-only accounts (#270): no password login
+    # until the user sets one via an admin-issued reset token.
+    password_hash = db.Column(db.VARCHAR(255), nullable=True)
+    # GitHub numeric id is the stable identity (#270); login is
+    # display/link state only and may change on GitHub's side.
+    github_id = db.Column(db.BigInteger, nullable=True, unique=True)
+    github_login = db.Column(db.VARCHAR(64), nullable=True)
     role = db.Column(db.VARCHAR(16), nullable=False, default=ROLE_PLAYER)
     is_active = db.Column(db.Boolean, nullable=False, default=True)
     # Bumped on password change/reset; JWTs carry it as `tv` and are
@@ -31,6 +37,7 @@ class User(db.Model):
             'id': str(self.id),
             'username': self.username,
             'role': self.role,
+            'github_login': self.github_login,
         }
 
 

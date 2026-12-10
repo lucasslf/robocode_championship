@@ -4,13 +4,16 @@
 CREATE TABLE `user` (
   `id` varbinary(16) NOT NULL,
   `username` varchar(32) NOT NULL,
-  `password_hash` varchar(255) NOT NULL,
+  `password_hash` varchar(255) DEFAULT NULL,
+  `github_id` bigint DEFAULT NULL,
+  `github_login` varchar(64) DEFAULT NULL,
   `role` varchar(16) NOT NULL,
   `is_active` tinyint(1) NOT NULL,
   `token_version` int NOT NULL DEFAULT 0,
   `created_at` datetime NOT NULL,
   PRIMARY KEY (`id`),
-  UNIQUE KEY `uq_username` (`username`)
+  UNIQUE KEY `uq_username` (`username`),
+  UNIQUE KEY `uq_github_id` (`github_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE `invite_code` (
