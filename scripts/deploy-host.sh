@@ -637,6 +637,12 @@ prune_old_images() {
       done
   "${DOCKER[@]}" image prune -f >/dev/null 2>&1 \
     || echo "deploy: WARNING dangling image prune failed" >&2
+  # Build cache is the bigger leak: image prune does not touch it,
+  # and per-deploy compose builds grew it to 39 GB (disk alarm
+  # 2026-12-10, 81% of 58 GB). Cap retained cache; best effort.
+  "${DOCKER[@]}" builder prune -f --keep-storage 2GB >/dev/null 2>&1 \
+    || "${DOCKER[@]}" builder prune -af >/dev/null 2>&1 \
+    || echo "deploy: WARNING builder cache prune failed" >&2
 }
 
 main() {

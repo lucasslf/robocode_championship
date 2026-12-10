@@ -59,6 +59,7 @@ case "$1" in
       "lucasslf/web:deadbeefdeadbeef" "lucasslf/robot-service:local" ;;
   rmi) echo "rmi $2" >> "$S/rmi.log" ;;
   image) echo "image $*" >> "$S/rmi.log" ;;
+  builder) echo "builder $*" >> "$S/rmi.log" ;;
   compose) ;;
   *) exit 1 ;;
 esac
@@ -297,6 +298,8 @@ check "current/previous/local images kept" "no" \
      && echo yes || echo no)"
 check "dangling images pruned" "yes" \
   "$(grep -q 'image prune -f' "$STATE/rmi.log" && echo yes || echo no)"
+check "builder cache pruned with cap" "yes" \
+  "$(grep -q 'builder prune -f --keep-storage 2GB' "$STATE/rmi.log" && echo yes || echo no)"
 
 # --- drill 10: caddy recreated after compose up ---------------------
 # The prod Caddyfile is a single-file bind mount; checkout can swap
