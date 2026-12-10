@@ -703,6 +703,62 @@ export function getPublicLadderRobotDetails(
   );
 }
 
+// --- Feeder/throw detection (issue #268, admin review only) -----------
+
+export type FeederSignals = {
+  bullet_damage_share: number | null;
+  survival_share: number | null;
+  ram_damage_per_battle: number | null;
+  firsts_share: number | null;
+  forfeits: number;
+};
+
+export type FeederFlag = {
+  feeder_robot_id: string;
+  feeder_robot_name: string | null;
+  feeder_version_label: string | null;
+  beneficiary_robot_id: string;
+  beneficiary_robot_name: string | null;
+  beneficiary_version_label: string | null;
+  owner_username: string | null;
+  battles: number;
+  observed_percent: number;
+  expected_percent: number;
+  gap_points: number;
+  feeder_field_aps: number;
+  beneficiary_field_aps: number;
+  battles_below_expected: number;
+  latest_battle_id: string | null;
+  latest_battle_at: string | null;
+  signals: {
+    vs_beneficiary: FeederSignals;
+    vs_field: FeederSignals | null;
+    forfeit_reasons_vs_beneficiary: string[];
+  } | null;
+};
+
+export type FeederReport = {
+  generated_at: string;
+  thresholds: {
+    min_pairing_battles: number;
+    min_field_opponents: number;
+    min_field_battles: number;
+    min_gap_points: number;
+    max_observed_percent: number;
+    sustained_battle_gap: number;
+  };
+  robots_examined: number;
+  same_owner_pairings_examined: number;
+  flags: FeederFlag[];
+};
+
+export function getAdminFeederReport(token: string) {
+  return request<FeederReport>("/public-ladders/admin/feeder-report", {
+    service: "championship",
+    token,
+  });
+}
+
 // --- Admin janitor (slice 8) -------------------------------------------
 
 export type AdminUser = User & {

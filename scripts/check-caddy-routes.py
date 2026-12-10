@@ -81,6 +81,7 @@ EXPECTED_MATCHERS = {
         '/battles /public-ladders /public-ladders/ '
         '/public-ladders/sync /public-ladders/schedule '
         '/public-ladders/promote /public-ladders/linked-recordings '
+        '/public-ladders/admin/feeder-report '
         '/robots/versions',
     },
     'blocked_backend_regexp': {

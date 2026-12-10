@@ -12,7 +12,7 @@ import time
 
 from flask import Blueprint, jsonify, make_response, request
 
-from championship_service.domain import public_ladders
+from championship_service.domain import feeder_detection, public_ladders
 from championship_service.infra import battle_client, robot_client
 from championship_service.infra.auth import require_admin
 from championship_service.infra.kafka import championship_message_sender
@@ -205,6 +205,20 @@ def linked_recordings():
     public_ladders.try_sync_memberships()
     return jsonify(battle_ids=public_ladders
                    .linked_recording_battle_ids(limit=limit))
+
+
+@bp.route('/admin/feeder-report', methods=['GET'])
+@require_admin
+def feeder_report():
+    """Same-owner feeder/throw flags for admin review (#268).
+
+    Admin-only and never cached in the guest standings cache: the
+    flags accuse nobody publicly and trigger no automatic penalty.
+    """
+    public_ladders.try_sync_memberships()
+    response = make_response(jsonify(feeder_detection.feeder_report()))
+    response.headers['Cache-Control'] = 'no-store'
+    return response
 
 
 @bp.route('/sync', methods=['POST'])
