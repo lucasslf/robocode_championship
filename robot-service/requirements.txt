@@ -29,7 +29,7 @@ jinja2==3.1.6
     # via flask
 kafka-python-ng==2.2.3
     # via -r /tmp/direct-requirements.txt
-lazy-object-proxy==1.13.0
+lazy-object-proxy==1.13.1
     # via -r /tmp/direct-requirements.txt
 mako==1.4.3
     # via alembic
