@@ -11,7 +11,7 @@
 # scripts/fetch-battle-engine.sh, then installed into the local
 # Maven repo because battle-service depends on
 # lucasslf:battle-engine:1.2.0.
-FROM maven:3.10-eclipse-temurin-25@sha256:b4410cb65ff3657c711920266bb61a6aa66604e844a60de1524410bf90c30a3e AS build
+FROM maven:3-eclipse-temurin-27@sha256:d83a21e811015316979636601b39ad091a98b3dd544268e4ebb3521401daa6b4 AS build
 WORKDIR /build
 COPY scripts/fetch-battle-engine.sh scripts/
 RUN sh scripts/fetch-battle-engine.sh /build/battle-engine.jar \
@@ -33,7 +33,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 # Runtime stage: JRE 25 only, no build tools.
-FROM eclipse-temurin:25-jre@sha256:9d77fb5aea608a432ba5d27f56955e785b8f7f2f646672f702d1c662d4de556c
+FROM eclipse-temurin:25-jre@sha256:daac5882d913911e9e6a8636545b89fa774963a97a2f18f57825d288246ff15a
 VOLUME /tmp
 # Battle-runner slice 5 + #85: unprivileged sandbox UID pool
 # (base uid/gid 10001, nologin, no home; battles lease distinct
